@@ -422,7 +422,7 @@ function mapState(ps) {
   const taskId = task.task_id || null;
   // 附上插件记录的最近下载，便于核实「说下载成功但文件在哪」
   const downloads = Array.isArray(ps && ps.downloads) ? ps.downloads.slice(-5) : [];
-  const base = { contract_version: 'browser-agent/v1', state, task_id: taskId, downloads };
+  const base = { contract_version: 'browser-agent/v1', state, task_id: taskId, downloads, ...(task.evidence_tier ? { evidence_tier: task.evidence_tier } : {}) };
   // 诊断信息：waiting_user / failed 时把核验结论与最近模型调用带上，便于定位是哪一层不给过
   if (state === 'waiting_user' || state === 'failed') {
     const fr = task.finish_result || task.finishResult;

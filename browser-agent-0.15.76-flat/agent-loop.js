@@ -9,6 +9,9 @@ const transitionQuestions={
  next_mode:{description:'An advisory hint only. The framework independently reroutes on a fresh observation.',options:{dom:'The next target has a usable AX reference.',gui:'The next target needs visual grounding.',unknown:'The next target is unclear.'}},
  replan:{description:'Do not request replanning merely because an asynchronous operation is waiting.',options:{yes:'The present strategy is contradicted or blocked.',no:'The plan remains actionable.',unknown:'Insufficient evidence.'}}
 };
+const IRREVERSIBLE=/提交|确认|预定|预订|预约|发送|删除|支付|购买|下单|\b(?:submit|confirm|book|reserve|send|delete|pay|purchase|order)\b/i;
+const irreversibleAction=(action)=>{const a=action||{},arg=a.arguments||{};const desc=String(arg.description||arg.text||'')+' '+String(a.reason||'');
+ return IRREVERSIBLE.test(desc)||IRREVERSIBLE.test(String(a.tool||''))||arg.submit===true;};
 class AgentLoop {
  constructor({modelsForTask,planner,memory,context,finishService,emit=()=>{},save=async()=>{},publicTask}){
   Object.assign(this,{models:modelsForTask,planner,memory,context,finishService,emit,save,public:publicTask});
@@ -73,6 +76,12 @@ class AgentLoop {
  }
  async subgoal(t,o,effect){
   const step=C.currentStep(t);if(!step)return {status:'passed',reason:'所有子目标已有独立验收记录。',available:true};
+  if(t.evidence_tier==='fast'&&!irreversibleAction(t.pending_action)){
+   const code=P.subgoalEvidence(step,o);
+   if(code.status==='passed')return {...code,action_effect:effect,available:true};
+   const local=effect.status==='passed'?effect:code;
+   return {status:'unknown',step_outcome:'progress',action_effect:local,available:true,reason:'快速层可逆动作：代码证据未完全命中，交给决策模型继续推进。',fast_path:true};
+  }
   if(P.pagePending(o)||effect.status==='pending')return {status:'unknown',step_outcome:'pending',action_effect:effect,available:true,reason:'浏览器仍在处理，尚不能核实子目标。'};
   const code=P.subgoalEvidence(step,o);
   if(code.status!=='unknown')return {...code,action_effect:effect,available:true};
@@ -145,7 +154,7 @@ class AgentLoop {
   if(t.unknownEvidence!==undefined&&t.unknownEvidence===P.fingerprint(o))return this.degrade(t,o,{status:'failed',code:'EVIDENCE_UNCHANGED',reason:'补充观察没有新证据，停止重复判决；按未完成继续规划。',recheck:{status:'unchanged',model_calls:0}});
   this.emit('verifying','核查确定性动作效果、四问诊断和独立子目标');
   const effect=P.localEffect(t,o);
-  if(!t.transitionResult){
+  if(t.evidence_tier!=='fast'&&!t.transitionResult){
    t.transitionResult=await this.judge(t,'action',{...P.currentTimeContext(),original_task:t.instruction,current_subgoal:step,action:t.pending_action,action_result:t.last_result,code_effect:effect,image_order:['before','after'],before:P.evidence(t.before),after:{...P.evidence(o),snapshot_id:o.snapshot_id}},this.images(t.before,o),transitionQuestions,45000);
   }
   const subgoal=await this.subgoal(t,o,effect);
@@ -255,7 +264,7 @@ class AgentLoop {
  async finish(t,o,answer){
   const revision=t.revision||0;
   let verdict;
-  try{verdict=await this.finishService.requestFinish({taskId:t.task_id,instruction:t.instruction,plan:t.plan,answer,observation:o,downloads:t.downloads,requiresDownload:t.requires_download,navigationEvidence:P.navigationEvidence(t,o),sources:t.sources},{models:this.models(t),trace:{taskId:t.task_id,observationId:o.snapshot_id},deadlineAt:t.deadline,timeoutMs:120000});}
+  try{verdict=await this.finishService.requestFinish({taskId:t.task_id,instruction:t.instruction,plan:t.plan,answer,observation:o,downloads:t.downloads,requiresDownload:t.requires_download,navigationEvidence:P.navigationEvidence(t,o),sources:t.sources,evidenceTier:t.evidence_tier||'full'},{models:this.models(t),trace:{taskId:t.task_id,observationId:o.snapshot_id},deadlineAt:t.deadline,timeoutMs:120000});}
   catch(error){P.assertCurrent(t,revision);verdict={status:'unknown',reason:'独立终验接口不可用。',error:{code:error.safeCode||'MODEL_UNAVAILABLE'}};}
   P.assertCurrent(t,revision);t.finishResult=verdict;t.pending_action=null;
   this.memory.append(t,'finish',{observationId:o.snapshot_id,status:verdict.status,summary:verdict.reason,...(verdict.error?{errorCode:verdict.error.code}:{})});
