@@ -117,7 +117,8 @@ function navigationRequirements(instruction){
  return targets;
 }
 function matchesNavigation(target,actual){
- try{const a=new URL(target),b=new URL(actual);return a.origin===b.origin&&a.pathname.replace(/\/$/,'')===b.pathname.replace(/\/$/,'')&&[...a.searchParams].every(([k,v])=>b.searchParams.getAll(k).includes(v))&&(!a.hash||a.hash===b.hash);}catch{return false;}
+ // SPA hash 路由：目标 hash 为空路由(#/ 或 #)视为进入该应用即可，只比 origin+path；有具体路由时仍要求精确匹配。
+ try{const a=new URL(target),b=new URL(actual);const hashRoute=a.hash.replace(/[#\/\s]/g,'');return a.origin===b.origin&&a.pathname.replace(/\/$/,'')===b.pathname.replace(/\/$/,'')&&[...a.searchParams].every(([k,v])=>b.searchParams.getAll(k).includes(v))&&(!hashRoute||a.hash===b.hash);}catch{return false;}
 }
 function navigationEvidence(t,o){
  const seen=[...(t.visited_urls||[]),o?.url].filter(Boolean);
