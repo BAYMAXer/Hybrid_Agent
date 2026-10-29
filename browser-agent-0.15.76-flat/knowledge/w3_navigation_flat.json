@@ -1,0 +1,1722 @@
+[
+ {
+  "title": "首页",
+  "link": "https://w3.huawei.com/next/",
+  "description": "W3内部门户首页，汇总常用应用与导航入口"
+ },
+ {
+  "title": "网站地图",
+  "link": "https://w3.huawei.com/next/indexc.html#path=w3sys/channelsubscribe",
+  "description": "展示全部公共频道，可订阅添加至个人导航"
+ },
+ {
+  "title": "意见反馈",
+  "link": "http://w3.huawei.com/itonline/index.php?app=forum&mod=Index&act=post&class=929",
+  "description": "向IT部门反馈门户问题与改进建议"
+ },
+ {
+  "title": "用户中心",
+  "link": "https://his.huawei.com/me",
+  "description": "个人考勤工时与名下资产信息统一入口"
+ },
+ {
+  "title": "我的收藏",
+  "link": "https://w3.huawei.com/next/indexc.html#path=w3sys/bookmark",
+  "description": "管理个人收藏的常用链接与分类"
+ },
+ {
+  "title": "我要出差",
+  "link": "http://w3.huawei.com/next/indexa.html#path=travel",
+  "description": "差旅首页，办理出差申请与信息查询"
+ },
+ {
+  "title": "TIMES",
+  "link": "https://w3.huawei.com/itimesweb",
+  "description": "工时填报与考勤工时管理平台"
+ },
+ {
+  "title": "加班请假",
+  "link": "https://hr.huawei.com/apps/attendanceflow/#/myAttendance",
+  "description": "考勤查询与请假、加班申请"
+ },
+ {
+  "title": "流程查询",
+  "link": "https://w3.huawei.com/pdmcplus/#/",
+  "description": "流程数字化平台，查询流程进展"
+ },
+ {
+  "title": "新员工之家",
+  "link": "https://hr.huawei.com/apps/skillImprove/#/on-job-learner",
+  "description": "新员工在岗培养计划与任务管理"
+ },
+ {
+  "title": "深圳行政",
+  "link": "http://w3.huawei.com/info/cn/doc/viewDoc.do?did=11243663&cata=253111",
+  "description": "深圳基地行政服务指南（餐饮、班车、公寓等）"
+ },
+ {
+  "title": "费用制度",
+  "link": "https://ai.finance.huawei.com/eureka/#/liveapps/knowledgeCircle/details?circleId=K_20201214171856374",
+  "description": "费用报销相关制度与政策查询"
+ },
+ {
+  "title": "个人转账",
+  "link": "https://grzz.admin.huawei.com/",
+  "description": "个人转账申请与认购交款信息查询"
+ },
+ {
+  "title": "iAsset",
+  "link": "https://finance.huawei.com/fin/iasset",
+  "description": "资产预算编制与资产数据导入导出"
+ },
+ {
+  "title": "银行账号",
+  "link": "https://hr.huawei.com/apps/ebim/#/myBankCard",
+  "description": "个人银行账号维护与操作记录查询"
+ },
+ {
+  "title": "SSE",
+  "link": "https://efinance.huawei.com/saasone/#/sse-expensesClaim-portal",
+  "description": "SSE费用报销平台，处理报销申请与审批"
+ },
+ {
+  "title": "财经文档借阅",
+  "link": "https://ai.finance.huawei.com/eureka/#/liveapps/knowledgeCircle/details?circleId=K_20250324111459278",
+  "description": "财经文档借阅规则与流程说明"
+ },
+ {
+  "title": "任职资格",
+  "link": "https://hr.huawei.com/apps/hwcqPro#/Home",
+  "description": "任职资格(C&Q)申请与条件查看"
+ },
+ {
+  "title": "签证",
+  "link": "https://hr.huawei.com/apps/visa",
+  "description": "员工及家属签证、邀请函申请办理"
+ },
+ {
+  "title": "薪酬福利",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=newhr/waipaifuli",
+  "description": "员工薪酬与福利信息查询"
+ },
+ {
+  "title": "个人绩效",
+  "link": "https://hr.huawei.com/performance/#/targetManage/myTarget/target",
+  "description": "个人绩效目标制定与考核管理"
+ },
+ {
+  "title": "证明",
+  "link": "https://staffservice.admin.huawei.com/spa/custom/static/index.html#/main/cs/app/c0c9ef8d88a4473ba8a11c996844f5d2_rscRouting",
+  "description": "开具在职、收入等员工证明申请"
+ },
+ {
+  "title": "技能提升",
+  "link": "https://hr.huawei.com/apps/skillImprove/#/learnExam",
+  "description": "岗位学习与考试，技能认证提升"
+ },
+ {
+  "title": "应聘",
+  "link": "http://w3.huawei.com/ihrm/hometalent_index.html",
+  "description": "公司内部人才市场，岗位应聘与调动"
+ },
+ {
+  "title": "eTravel",
+  "link": "http://w3.huawei.com/etravel/index.do?callMethod=welcome&lang=zh",
+  "description": "差旅申请、审批与出差变更管理"
+ },
+ {
+  "title": "eAdmin",
+  "link": "https://w3.huawei.com/eAdmin/index.do?catalogId=-1&timestamp=1374564366514",
+  "description": "行政服务申请与审批（车辆、住房等）"
+ },
+ {
+  "title": "班车",
+  "link": "https://w3.huawei.com/next/indexa.html#path=employeeservice/adminservice/vehicle",
+  "description": "园区班车线路与站点时刻查询"
+ },
+ {
+  "title": "携物出门",
+  "link": "http://w3.huawei.com/mbs/agc/",
+  "description": "携带物资出门申请与审批"
+ },
+ {
+  "title": "访客入园",
+  "link": "https://w3.huawei.com/refmportal/reception/#/pc/CreatApplication",
+  "description": "访客入园申请与门岗接待登记"
+ },
+ {
+  "title": "卡证",
+  "link": "https://card.staffservice.admin.huawei.com/staff/#/Main/Index",
+  "description": "员工卡证办理、门禁权限与通行证申请"
+ },
+ {
+  "title": "门禁",
+  "link": "https://access.hicampus.roma.huawei.com/",
+  "description": "园区门禁权限申请与管理"
+ },
+ {
+  "title": "资产管理",
+  "link": "https://w3.huawei.com/amtracking/eam/web/",
+  "description": "公司资产台账跟踪与管理"
+ },
+ {
+  "title": "IT热线",
+  "link": "https://12345.huawei.com/",
+  "description": "12345内部服务台，IT/HR/行政问题求助"
+ },
+ {
+  "title": "会议预订",
+  "link": "https://w3.huawei.com/emeeting/#/",
+  "description": "线上会议预订与会议空间管理"
+ },
+ {
+  "title": "IT账号权限",
+  "link": "https://w3.huawei.com/iauth/#/",
+  "description": "IT系统账号权限申请与审批(iAuth)"
+ },
+ {
+  "title": "流程IT需求",
+  "link": "https://w3.huawei.com/rdicloudrequire/#/home?lang=zh_CN",
+  "description": "流程IT需求提交与进展跟踪"
+ },
+ {
+  "title": "现场服务",
+  "link": "http://w3.huawei.com/btit/ebtittools/ios/",
+  "description": "IT现场服务申请（重装系统、投诉等）"
+ },
+ {
+  "title": "流程IT社区",
+  "link": "http://3ms.huawei.com/hi/group/2028001",
+  "description": "流程IT产品问题反馈与交流社区"
+ },
+ {
+  "title": "iSales+",
+  "link": "https://isales.huawei.com/isales/",
+  "description": "销售业务数字化协同工作平台"
+ },
+ {
+  "title": "IOC",
+  "link": "https://cnbgioc.huawei.com/ltcbi/om/html_Ioc/home.html#/",
+  "description": "经营管理运营中心监控仪表盘"
+ },
+ {
+  "title": "Support",
+  "link": "http://support.huawei.com/",
+  "description": "华为运营商技术支持网站，提供文档与软件下载"
+ },
+ {
+  "title": "eBuy",
+  "link": "https://procurement.huawei.com/pr/",
+  "description": "采购申请与订单管理（办公用品、终端等）"
+ },
+ {
+  "title": "iSee",
+  "link": "https://finance.huawei.com/bireq/biportal.html",
+  "description": "经营分析报表与BI数据查询平台"
+ },
+ {
+  "title": "3MS",
+  "link": "https://3ms.huawei.com/next/map/index.html#/",
+  "description": "知识管理社区，分享文档、博客与问答"
+ },
+ {
+  "title": "e+",
+  "link": "https://eplus.huawei.com/",
+  "description": "e+数字化办公协同平台"
+ },
+ {
+  "title": "信息安全/商密",
+  "link": "https://3ms.huawei.com/hi/group/3958666?ctype=-1",
+  "description": "信息安全与商业秘密保护知识社区"
+ },
+ {
+  "title": "华为官网",
+  "link": "http://www.huawei.com/cn",
+  "description": "华为集团官网，展示产品与解决方案"
+ },
+ {
+  "title": "合规遵从",
+  "link": "https://icompliance.huawei.com/ep/#/",
+  "description": "合规赋能、规则评审与风险建模平台"
+ },
+ {
+  "title": "三朵云",
+  "link": "https://threecloud.huawei.com/index?locale=zh_CN",
+  "description": "三朵云数字化平台，个人工作空间"
+ },
+ {
+  "title": "一站式",
+  "link": "https://ugtm.huawei.com/",
+  "description": "GTM一站式业务工作门户"
+ },
+ {
+  "title": "iMSS",
+  "link": "https://imss.huawei.com/",
+  "description": "市场战略洞察与知识共享平台"
+ },
+ {
+  "title": "翻译/术语",
+  "link": "https://fanyi.huawei.com/",
+  "description": "多语言翻译与华为术语查询平台"
+ },
+ {
+  "title": "iLearning",
+  "link": "https://ilearning.huawei.com/",
+  "description": "员工在线学习与培训平台"
+ },
+ {
+  "title": "直播",
+  "link": "https://inner.welink.huawei.com/livelist/#/live/home",
+  "description": "WeLink内部直播观看与申请平台"
+ },
+ {
+  "title": "ISDP",
+  "link": "http://isdp.huawei.com/",
+  "description": "集成服务交付多项目管理平台"
+ },
+ {
+  "title": "O3",
+  "link": "https://o3community.huawei.com/",
+  "description": "内部知识共享与交流社区"
+ },
+ {
+  "title": "HWCI",
+  "link": "http://hwci.huawei.com/",
+  "description": "持续改进建议与专家求助平台"
+ },
+ {
+  "title": "心声",
+  "link": "https://xinsheng.huawei.com/next/index/#/home",
+  "description": "员工内部交流分享社区"
+ },
+ {
+  "title": "诚信之窗",
+  "link": "https://xinsheng.huawei.com/next/topic/#/subject?id=920400103708196864",
+  "description": "诚信案例通报与问责公示专题"
+ },
+ {
+  "title": "安全隐私",
+  "link": "http://w3.huawei.com/next/indexa.html?locale=zh#path=cybersecurity",
+  "description": "网络安全与隐私保护门户"
+ },
+ {
+  "title": "茶思屋",
+  "link": "https://www.chaspark.com/#/home?chasparksource=w3",
+  "description": "内部思想与知识分享平台"
+ },
+ {
+  "title": "稼先",
+  "link": "https://jx.huawei.com/",
+  "description": "内部技术专家交流社区"
+ },
+ {
+  "title": "行政服务",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=employeeservice/adminservice",
+  "description": "行政服务指南与自助服务中心"
+ },
+ {
+  "title": "IT",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=employeeservice/itservice",
+  "description": "IT服务台，内部问题自助提单"
+ },
+ {
+  "title": "道德遵从委员会",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=cec",
+  "description": "公司道德与合规遵从工作频道"
+ },
+ {
+  "title": "HR",
+  "link": "https://w3.huawei.com/next/index_hr.html?locale=zh#path=newhr",
+  "description": "人力资源服务与政策频道"
+ },
+ {
+  "title": "iLearning学习门户",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=/ilearning",
+  "description": "iLearning在线学习门户"
+ },
+ {
+  "title": "信息安全",
+  "link": "https://w3.huawei.com/next/indexa.html#path=infosafe/companysafe",
+  "description": "信息安全与商业秘密管理频道"
+ },
+ {
+  "title": "差旅",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=travel",
+  "description": "差旅政策与常用信息查询"
+ },
+ {
+  "title": "战略预备队",
+  "link": "https://w3.huawei.com/next/indexa.html#path=strategy",
+  "description": "战略预备队训战管理平台"
+ },
+ {
+  "title": "ICT战略与Marketing社区",
+  "link": "https://w3.huawei.com/next/indexa.html#path=zmcommunity",
+  "description": "ICT战略与业务发展知识社区"
+ },
+ {
+  "title": "iMSS",
+  "link": "https://w3.huawei.com/next/indexa.html#path=imss",
+  "description": "iMSS战略洞察知识频道"
+ },
+ {
+  "title": "财经Eureka",
+  "link": "https://ai.finance.huawei.com/eureka/",
+  "description": "财经文件库与知识检索平台"
+ },
+ {
+  "title": "GDE开发者社区",
+  "link": "https://w3.huawei.com/next/indexa.html#path=gde",
+  "description": "GDE开发者技术交流社区"
+ },
+ {
+  "title": "iPlatform",
+  "link": "https://w3.huawei.com/next/indexa.html#path=iplatform",
+  "description": "内部平台与工具服务频道"
+ },
+ {
+  "title": "政策文件直通车",
+  "link": "https://w3.huawei.com/next/indexa.html#path=policyexpress",
+  "description": "公司政策文件查询入口"
+ },
+ {
+  "title": "小巧灵突击队",
+  "link": "https://w3.huawei.com/next/indexa.html#path=commando",
+  "description": "小巧灵突击队专项工作频道"
+ },
+ {
+  "title": "交付项目经理",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=delivery/deliverymanager",
+  "description": "交付项目经理知识案例库"
+ },
+ {
+  "title": "连长社区",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=/cc3/cc3",
+  "description": "一线作战单元主管交流社区"
+ },
+ {
+  "title": "代表处管理白皮书",
+  "link": "http://3ms.huawei.com/hi/group/3007593?l=zh-cn",
+  "description": "代表处管理知识白皮书平台"
+ },
+ {
+  "title": "EBG交付项目经理",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=ebgpmcoe",
+  "description": "企业业务交付PM能力中心"
+ },
+ {
+  "title": "产品经理",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=sales",
+  "description": "产品经理角色频道（跳转iMSS）"
+ },
+ {
+  "title": "采购认证",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=procurement",
+  "description": "采购与供应商认证部门频道"
+ },
+ {
+  "title": "公共及政府事务部",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=pr",
+  "description": "公共及政府事务部工作频道"
+ },
+ {
+  "title": "供应链",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=supply",
+  "description": "供应链领域知识共享社区"
+ },
+ {
+  "title": "合同商务部",
+  "link": "https://w3.huawei.com/next/index.html#path=ccfm",
+  "description": "合同商务支撑平台（合同大师）"
+ },
+ {
+  "title": "慧通公司",
+  "link": "https://w3.huawei.com/next/index.html#path=/smartcom",
+  "description": "慧通会务接待与员工服务门户"
+ },
+ {
+  "title": "内部服务管理部",
+  "link": "https://w3.huawei.com/next/index.html#path=/ismd",
+  "description": "首席后勤官后勤管理频道"
+ },
+ {
+  "title": "企业业务BG",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=enterprise",
+  "description": "企业业务BG知识分享社区"
+ },
+ {
+  "title": "终端",
+  "link": "https://w3.huawei.com/next/index.html#path=/consumer",
+  "description": "终端业务部门工作频道"
+ },
+ {
+  "title": "GTS",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=gts",
+  "description": "GTS智慧分享与知识社区"
+ },
+ {
+  "title": "Strategy Marketing Dept",
+  "link": "https://w3.huawei.com/next/index.html#path=/smd",
+  "description": "战略与Marketing部门频道"
+ },
+ {
+  "title": "产品与解决方案—网络能源",
+  "link": "https://w3.huawei.com/next/index.html#path=ps/nebidding",
+  "description": "网络能源投标与咨询设计频道"
+ },
+ {
+  "title": "内部审计",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=internalaudit",
+  "description": "内部审计部门工作频道"
+ },
+ {
+  "title": "智能计算",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=ic",
+  "description": "智能计算赋能培训平台（计算学院）"
+ },
+ {
+  "title": "华为云作战",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=cloudsales",
+  "description": "华为云公有云服务官网"
+ },
+ {
+  "title": "法务MyLegal",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=legal",
+  "description": "法务事务服务平台（MyLegal）"
+ },
+ {
+  "title": "光产品线平台",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=idste",
+  "description": "光产品线部门工作频道"
+ },
+ {
+  "title": "GTS IOC",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=gtsioc",
+  "description": "GTS数字化运营平台，覆盖风险管理与运营支撑"
+ },
+ {
+  "title": "北非",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=northafrica",
+  "description": "北部非洲地区部门户，汇聚区域业务与社区信息"
+ },
+ {
+  "title": "东北欧",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=ne",
+  "description": "东北欧地区部内部门户与信息发布"
+ },
+ {
+  "title": "俄罗斯",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=russia",
+  "description": "俄罗斯地区部内部门户与信息发布"
+ },
+ {
+  "title": "拉美大区",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=latinamerica",
+  "description": "拉美地区部文件发布与任命查询平台"
+ },
+ {
+  "title": "南太平洋",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=southernpacificregio",
+  "description": "南太平洋地区部内部门户与信息发布"
+ },
+ {
+  "title": "日本代表处",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=japan",
+  "description": "日本代表处门户，含制度、服务指引与本地论坛"
+ },
+ {
+  "title": "西欧",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=westerneurope/wehome",
+  "description": "西欧地区部文件发布与查询平台"
+ },
+ {
+  "title": "中东",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=middleeast",
+  "description": "中东中亚地区部知识管理社区"
+ },
+ {
+  "title": "中国地区部",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=chinaregion",
+  "description": "中国地区部管理白皮书与社区入口"
+ },
+ {
+  "title": "南非代表处",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=certainafrica/southafricarep",
+  "description": "南非代表处门户，含行政、签证与差旅指引"
+ },
+ {
+  "title": "德国代表处",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=germanys",
+  "description": "德国代表处门户，含战略、运营与合规信息"
+ },
+ {
+  "title": "河南",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=zhengzhou",
+  "description": "河南代表处管理白皮书"
+ },
+ {
+  "title": "内蒙古",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=huhehaote",
+  "description": "内蒙古代表处管理白皮书与战地专栏"
+ },
+ {
+  "title": "新疆",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=urumqi",
+  "description": "新疆代表处管理白皮书"
+ },
+ {
+  "title": "甘肃",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=lanzhou",
+  "description": "甘肃代表处管理白皮书"
+ },
+ {
+  "title": "湖北",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=wuhan",
+  "description": "湖北代表处管理白皮书"
+ },
+ {
+  "title": "上海",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=shanghai",
+  "description": "上海代表处管理白皮书"
+ },
+ {
+  "title": "福建",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=fujian",
+  "description": "福建代表处管理白皮书"
+ },
+ {
+  "title": "河北",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=shijiazhuang",
+  "description": "河北代表处管理白皮书"
+ },
+ {
+  "title": "浙江",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=zhejiang",
+  "description": "浙江代表处管理白皮书"
+ },
+ {
+  "title": "四川",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=chengdu",
+  "description": "四川代表处管理白皮书"
+ },
+ {
+  "title": "贵州",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=guiyang",
+  "description": "贵州代表处管理白皮书"
+ },
+ {
+  "title": "安徽",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=anhui",
+  "description": "安徽代表处管理白皮书"
+ },
+ {
+  "title": "广东",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=guangdong",
+  "description": "广东代表处管理白皮书"
+ },
+ {
+  "title": "山东",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=jinan",
+  "description": "山东代表处门户，含发文、公告与业务板块"
+ },
+ {
+  "title": "山西",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=taiyuan",
+  "description": "山西代表处管理白皮书"
+ },
+ {
+  "title": "北京",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=beijing",
+  "description": "北京代表处门户，含行业发文与任命信息"
+ },
+ {
+  "title": "海南",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=haikou",
+  "description": "海南代表处管理白皮书"
+ },
+ {
+  "title": "政企连长社区",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=geccommunity",
+  "description": "中国政企销售线连长社区，行业知识分享"
+ },
+ {
+  "title": "海湾北",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=kuwait",
+  "description": "海湾北部代表处管理白皮书"
+ },
+ {
+  "title": "沙特",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=saudirep",
+  "description": "沙特代表处管理白皮书"
+ },
+ {
+  "title": "巴基斯坦",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=pakistan",
+  "description": "巴基斯坦代表处管理白皮书"
+ },
+ {
+  "title": "阿联酋",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=emirates",
+  "description": "阿联酋代表处管理白皮书"
+ },
+ {
+  "title": "德国",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=germanybps",
+  "description": "德国代表处管理白皮书"
+ },
+ {
+  "title": "意大利",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=italy",
+  "description": "意大利代表处管理白皮书"
+ },
+ {
+  "title": "荷兰办事处",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=netherlands",
+  "description": "荷兰办事处管理白皮书"
+ },
+ {
+  "title": "西班牙",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=spain",
+  "description": "西班牙代表处门户，含发文与公告信息"
+ },
+ {
+  "title": "葡萄牙办事处",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=portugal",
+  "description": "葡萄牙办事处管理白皮书"
+ },
+ {
+  "title": "法国",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=france",
+  "description": "法国代表处管理白皮书"
+ },
+ {
+  "title": "瑞士",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=switzerland",
+  "description": "瑞士华为之窗，含发文、合规与战略信息"
+ },
+ {
+  "title": "土耳其",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=turkey",
+  "description": "土耳其代表处管理白皮书"
+ },
+ {
+  "title": "乌克兰",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=ukraine",
+  "description": "乌克兰华为门户，含制度与行政服务指南"
+ },
+ {
+  "title": "波兰",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=poland",
+  "description": "波兰代表处管理白皮书"
+ },
+ {
+  "title": "丹麦办事处",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=denmark",
+  "description": "丹麦办事处管理白皮书"
+ },
+ {
+  "title": "阿尔及利亚",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=algeria",
+  "description": "阿尔及利亚代表处管理白皮书"
+ },
+ {
+  "title": "摩洛哥",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=morocco",
+  "description": "摩洛哥代表处管理白皮书"
+ },
+ {
+  "title": "科特迪瓦",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=cotedivoire",
+  "description": "科特迪瓦代表处管理白皮书"
+ },
+ {
+  "title": "喀麦隆",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=cameroon",
+  "description": "喀麦隆代表处管理白皮书"
+ },
+ {
+  "title": "埃及",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=egypt",
+  "description": "埃及代表处门户，发布制度发文与合规管理信息"
+ },
+ {
+  "title": "尼日利亚",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=nigeria",
+  "description": "尼日利亚代表处门户，集成差旅报销考勤等服务"
+ },
+ {
+  "title": "南非",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=southafrica",
+  "description": "南非代表处服务与知识管理平台"
+ },
+ {
+  "title": "肯尼亚",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=kenya",
+  "description": "肯尼亚代表处门户，发布本地制度与发文"
+ },
+ {
+  "title": "阿根廷",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=argentina",
+  "description": "阿根廷代表处门户，发布本地制度与发文"
+ },
+ {
+  "title": "巴西",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=brazil",
+  "description": "巴西代表处门户，发布本地制度与发文"
+ },
+ {
+  "title": "墨西哥",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=mexico",
+  "description": "墨西哥代表处门户，发布制度发文与合规信息"
+ },
+ {
+  "title": "秘鲁",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=peruhr",
+  "description": "秘鲁代表处人力资源服务与行政服务平台"
+ },
+ {
+  "title": "运营商HR",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=lahr",
+  "description": "拉美大区运营商业务部人力资源服务平台"
+ },
+ {
+  "title": "老挝",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=laos",
+  "description": "老挝代表处门户，发布本地制度与发文"
+ },
+ {
+  "title": "香港",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=hongkongmacau",
+  "description": "香港澳门代表处门户，发布本地制度与发文"
+ },
+ {
+  "title": "缅甸",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=myanmar",
+  "description": "缅甸代表处门户，发布本地制度与发文"
+ },
+ {
+  "title": "日本",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=en#path=japanese",
+  "description": "日本代表处门户，发布制度发文与业务指引"
+ },
+ {
+  "title": "韩国",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=en#path=korea",
+  "description": "韩国代表处门户，发布制度发文与业务指引"
+ },
+ {
+  "title": "越南",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=en#path=vietnam",
+  "description": "越南代表处门户，发布本地制度与发文"
+ },
+ {
+  "title": "欧亚地区部",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=russia2",
+  "description": "欧亚地区部门户，发布区域制度与发文"
+ },
+ {
+  "title": "电力数字化军团",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=epower",
+  "description": "电力行业知识社区，汇聚解决方案与赋能"
+ },
+ {
+  "title": "CRM变革之旅",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=crm",
+  "description": "CRM变革项目门户，传递变革资讯与进展"
+ },
+ {
+  "title": "网络安全",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=cybersecurity",
+  "description": "网络安全与隐私保护平台，发布制度通知与发文"
+ },
+ {
+  "title": "中亚HR",
+  "link": "https://w3.huawei.com/next/indexa.html?locale=zh#path=cachr",
+  "description": "中亚地区人力资源服务平台"
+ },
+ {
+  "title": "首页",
+  "link": "https://w3.huawei.com/next/indexa.html#path=home",
+  "description": "W3员工工作台首页，聚合差旅报销HR等常用服务"
+ },
+ {
+  "title": "GTS Jam",
+  "link": "http://3ms.huawei.com/hi/group/3362561?l=zh-cn",
+  "description": "GTS员工知识分享与用户需求反馈社区"
+ },
+ {
+  "title": "智能体体验中心",
+  "link": "https://playground.llm.gts.huawei.com/",
+  "description": "GTS服务智能体AI体验平台，提供智能问答与助手"
+ },
+ {
+  "title": "GTS IOC",
+  "link": "https://ioc.gts.huawei.com/portal/#/overview",
+  "description": "GTS数字化运营平台，支持指标智能问数与看板"
+ },
+ {
+  "title": "洞察",
+  "link": "http://3ms.huawei.com/hi/group/3744327",
+  "description": "行业资讯洞察社区，提供快报与精品报告"
+ },
+ {
+  "title": "文秘共享服务中心",
+  "link": "https://hrsec.starling.huawei.com/secretaryAui#/",
+  "description": "文秘服务共享平台，办理报销团购等事务"
+ },
+ {
+  "title": "财经Eureka",
+  "link": "https://ai.finance.huawei.com/eureka/#/eureka",
+  "description": "财经智能问答与文件库平台"
+ },
+ {
+  "title": "WeLink",
+  "link": "https://3ms.huawei.com/hi/group/3956545?gid=3956545&l=zh-cn",
+  "description": "华为内部即时通讯与协同办公平台"
+ },
+ {
+  "title": "ICT战略与业务发展社区",
+  "link": "http://3ms.huawei.com/hi/group/3942804",
+  "description": "ICT战略管理知识交流与经验分享社区"
+ },
+ {
+  "title": "华为商城",
+  "link": "https://www.vmall.com/?cid=903",
+  "description": "华为官方电商平台，销售手机等智能终端"
+ },
+ {
+  "title": "华为内源",
+  "link": "https://openx.huawei.com/index?source=w3ad",
+  "description": "华为内部开源软件共享与发布平台"
+ },
+ {
+  "title": "华为开源软件",
+  "link": "https://ov.rnd.huawei.com/#/portal",
+  "description": "开源软件及第三方软件与漏洞管理服务"
+ },
+ {
+  "title": "内源演习活动",
+  "link": "http://3ms.huawei.com/km/groups/3955353/blogs/details/12968873",
+  "description": "开源代码检视与内源演习活动社区"
+ },
+ {
+  "title": "战略预备总队",
+  "link": "http://ybd.huawei.com/",
+  "description": "战略预备总队训战管理平台，组织训战旅程"
+ },
+ {
+  "title": "任务管理",
+  "link": "https://wetask.welink.huawei.com/",
+  "description": "项目任务管理平台，支持任务分配与审批"
+ },
+ {
+  "title": "华为JDC",
+  "link": "https://jdc.huawei.com/jdc/refactor/portal",
+  "description": "华为内部技术交流与专家互动社区"
+ },
+ {
+  "title": "服务专区",
+  "link": "http://w3.huawei.com/next/index_hr.html#path=newhr",
+  "description": "员工服务专区，提供HR与行政服务入口"
+ },
+ {
+  "title": "变革之家",
+  "link": "http://3ms.huawei.com/hi/group/3947290",
+  "description": "管理优化与变革知识社区，汇聚架构流程发文"
+ },
+ {
+  "title": "华为图书馆",
+  "link": "http://library.huawei.com/",
+  "description": "华为图书馆，员工图书检索与借阅平台"
+ },
+ {
+  "title": "网络安全",
+  "link": "https://cspp.huawei.com/",
+  "description": "网络安全与隐私保护平台，发布制度通知与发文"
+ },
+ {
+  "title": "瑞士华为之窗",
+  "link": "https://w3.huawei.com/next/indexa.html#path=switzerland",
+  "description": "瑞士代表处门户，发布制度发文与合规信息"
+ },
+ {
+  "title": "电力数字化军团",
+  "link": "http://3ms.huawei.com/hi/group/3956709?l=zh-cn",
+  "description": "电力行业知识社区，汇聚解决方案与赋能"
+ },
+ {
+  "title": "ICT市场洞察",
+  "link": "https://imss.huawei.com/Channel/MI/Home",
+  "description": "ICT市场洞察平台，提供行业客户竞争报告"
+ },
+ {
+  "title": "AI辅助研发实践探索地图",
+  "link": "https://3ms.huawei.com/hi/index.php?app=group&mod=Core&act=showSectionData&gid=3944490&id=1862235&l=zh-cn",
+  "description": "AI辅助研发实践知识地图，分享AI研发经验"
+ },
+ {
+  "title": "个人薪酬相关",
+  "link": "http://w3.huawei.com/next/index_hr.html#path=newhr/new/payroll",
+  "description": "员工个人薪酬福利查询服务"
+ },
+ {
+  "title": "我是新员工",
+  "link": "http://w3.huawei.com/info/cn/doc/viewDoc.do?did=9286733&cata=430303",
+  "description": "新员工入职指引，介绍培养安排与服务入口"
+ },
+ {
+  "title": "我要IT支持",
+  "link": "http://w3.huawei.com/next/indexa.html#path=employeeservice/itservice",
+  "description": "华为内部IT服务求助平台，自主提单与咨询"
+ },
+ {
+  "title": "我要查询流程",
+  "link": "http://w3.huawei.com/info/cn/doc/viewDoc.do?did=1577351&cata=20327",
+  "description": "内部流程查询入口，导航各类流程办理"
+ },
+ {
+  "title": "我要办理卡证",
+  "link": "http://card.staffservice.admin.huawei.com/staff/?#/Main/Index",
+  "description": "员工卡证办理与门禁车辆通行证申请平台"
+ },
+ {
+  "title": "深圳行政服务",
+  "link": "http://w3.huawei.com/next/indexa.html#path=employeeservice/adminservice/shenzhen",
+  "description": "深圳区域行政服务事项入口导航"
+ },
+ {
+  "title": "文件会签平台",
+  "link": "https://w3.huawei.com/cfiles",
+  "description": "人力资源政策文件线上审核会签平台"
+ },
+ {
+  "title": "法务MyLegal",
+  "link": "http://w3.huawei.com/mylegal/web/#/home",
+  "description": "法务服务门户：用印、合规、知产等申请"
+ },
+ {
+  "title": "政策文件直通车",
+  "link": "https://3ms.shixizhi.huawei.com/website/PolicyCenter/index.html#/policyExpress/homePage?domainId=1994288411584880641",
+  "description": "公司政策文件查阅、建言与学习平台"
+ },
+ {
+  "title": "考勤服务导航",
+  "link": "http://w3.huawei.com/next/indexa.html#path=employeeservice/hrservice/attend",
+  "description": "考勤相关服务事项入口导航"
+ },
+ {
+  "title": "个人信息修改导航",
+  "link": "http://w3.huawei.com/next/indexa.html#path=employeeservice/hrservice/personalinfo",
+  "description": "员工个人信息修改服务入口导航"
+ },
+ {
+  "title": "电话号码修改",
+  "link": "http://w3.huawei.com/pcmp",
+  "description": "员工个人信息及联系电话维护"
+ },
+ {
+  "title": "更改班次",
+  "link": "https://hr.huawei.com/apps/attendanceflow/#/myAttendance?attendType=ShiftChange",
+  "description": "员工考勤班次变更申请与查询"
+ },
+ {
+  "title": "户籍管理导航",
+  "link": "http://w3.huawei.com/next/indexa.html#path=employeeservice/hrservice/hukou",
+  "description": "员工户籍管理服务入口导航"
+ },
+ {
+  "title": "发薪",
+  "link": "http://w3.huawei.com/next/indexa.html#path=employeeservice/hrservice/faxin",
+  "description": "员工薪资发放与工资单查询"
+ },
+ {
+  "title": "外派福利",
+  "link": "http://w3.huawei.com/next/indexa.html#path=employeeservice/hrservice/waipaifuli",
+  "description": "外派员工福利政策与申请"
+ },
+ {
+  "title": "离职服务导航",
+  "link": "http://hr.huawei.com/ngx/faces/home?_afrLoop=63095104929861&_afrWindowMode=0&_adf.ctrl-state=ys8cvw06x_4",
+  "description": "员工离职申请与手续办理服务"
+ },
+ {
+  "title": "内部人才市场",
+  "link": "http://w3.huawei.com/ihrm/hometalent_index.html#!hometalent/portal2/index.html",
+  "description": "内部岗位招聘与人才调动平台"
+ },
+ {
+  "title": "人才推荐",
+  "link": "http://w3.huawei.com/intlnt/intlntPortal.html",
+  "description": "员工内推简历与人才推荐平台"
+ },
+ {
+  "title": "校园招聘",
+  "link": "http://career.huawei.com/reccamp/#!rec/interview/intervieweeManage/intervieweeManageList.html",
+  "description": "校园招聘面试与候选人管理"
+ },
+ {
+  "title": "全球EHS事件电子流",
+  "link": "http://w3.huawei.com/bs/ehs/",
+  "description": "全球EHS安全事件上报电子流"
+ },
+ {
+  "title": "工作联络单",
+  "link": "http://w3.huawei.com/btit/ebtittools/crf/#!har/home.html",
+  "description": "跨部门工作协作联络单申请"
+ },
+ {
+  "title": "差旅平台",
+  "link": "http://w3.huawei.com/etravel/",
+  "description": "出差申请与差旅预订报销平台"
+ },
+ {
+  "title": "SSE费用报销",
+  "link": "https://efinance.huawei.com/saasone/#/sse-expensesClaim-portal?~esClaim-portal_ajcnp2=%2FMyReimbursements",
+  "description": "员工差旅及费用报销平台"
+ },
+ {
+  "title": "签证",
+  "link": "http://hr.huawei.com/visa",
+  "description": "员工签证申请与办理平台"
+ },
+ {
+  "title": "慧通机票业务处理",
+  "link": "http://itravel.huawei.com/login.html",
+  "description": "慧通机票出票与业务处理"
+ },
+ {
+  "title": "国内机票预订",
+  "link": "http://itravel.huawei.com/home",
+  "description": "国内差旅机票在线预订服务"
+ },
+ {
+  "title": "因私预订",
+  "link": "https://itravel.huawei.com/",
+  "description": "员工因私差旅预订服务"
+ },
+ {
+  "title": "eadmin",
+  "link": "https://w3.huawei.com/eAdmin/index.do?catalogId=-1&timestamp=1374658312702",
+  "description": "行政服务申请与变更办理平台"
+ },
+ {
+  "title": "行政投诉与建议申请",
+  "link": "http://app.huawei.com/refmportal/#/pc/AdminHotLineIndex",
+  "description": "行政投诉与建议提交电子流"
+ },
+ {
+  "title": "行政杂费",
+  "link": "https://app.huawei.com/iadmin/deduction/#/administrationDeductionList",
+  "description": "行政杂费录入、申报与发薪同步"
+ },
+ {
+  "title": "携物出门电子流",
+  "link": "http://w3.huawei.com/mbs/agc/#!home/index.html",
+  "description": "物品携出园区审批电子流"
+ },
+ {
+  "title": "门禁申请",
+  "link": "https://access.hicampus.roma.huawei.com/magno/render/SmartCampus__UnifiedPortal_0000000000aT0ehKmviL/MainPortal#c010000000agazOct4Ou",
+  "description": "门禁权限申请与通行管理"
+ },
+ {
+  "title": "安全/消防处罚",
+  "link": "http://lightapp.starling.huawei.com/mbs/adminfs/#/adminfs_re_penalty_application",
+  "description": "安全及消防处罚申请电子流"
+ },
+ {
+  "title": "消防责任体系管理",
+  "link": "http://lightapp.starling.huawei.com/mbs/adminfs/#/",
+  "description": "消防责任体系信息管理"
+ },
+ {
+  "title": "突发事件异常求助",
+  "link": "http://lightapp.starling.huawei.com/mbs/ismapp/#/",
+  "description": "突发事件与异常情况求助上报"
+ },
+ {
+  "title": "资产管理",
+  "link": "https://w3.huawei.com/amtracking/eam/web/login/forwardMain.do",
+  "description": "固定资产管理与跟踪查询"
+ },
+ {
+  "title": "公务车辆调度",
+  "link": "http://w3.huawei.com/eAdmin/index.do?method=welcome&catalogId=-1",
+  "description": "公务车辆申请与调度服务"
+ },
+ {
+  "title": "深港直通车",
+  "link": "http://w3.huawei.com/hsexp/",
+  "description": "深港两地车辆预约申请服务"
+ },
+ {
+  "title": "保密柜维修",
+  "link": "http://w3.huawei.com/eAdmin/sc/scRepairApply.do?method=editRepairApply&catalogId=10294",
+  "description": "保密柜维修申请电子流"
+ },
+ {
+  "title": "小型整改",
+  "link": "http://app.huawei.com/refmportal/#/pc/SmallList",
+  "description": "办公场所小型整改需求申请"
+ },
+ {
+  "title": "搬迁费用",
+  "link": "http://w3.huawei.com/mbs/embstoolsadmin/",
+  "description": "员工搬迁费用申请电子流"
+ },
+ {
+  "title": "访客入园",
+  "link": "https://w3.huawei.com/mbs/reception/#!reception/common/home.html",
+  "description": "访客入园预约申请电子流"
+ },
+ {
+  "title": "客户接待系统",
+  "link": "http://w3.huawei.com/hwcrs",
+  "description": "客户来访接待预约系统"
+ },
+ {
+  "title": "接待资源管理",
+  "link": "http://w3.huawei.com/gprr",
+  "description": "电教拍照、摄像、打印资源预约申请"
+ },
+ {
+  "title": "国会资源预定系统",
+  "link": "http://w3.huawei.com/iccrs",
+  "description": "国会中心及图书馆资源预订"
+ },
+ {
+  "title": "会务管理申请",
+  "link": "http://w3.huawei.com/mrs/",
+  "description": "会议会务管理申请电子流"
+ },
+ {
+  "title": "海外员工回国体检",
+  "link": "http://w3.huawei.com/hr/ehrtools/eissue/",
+  "description": "海外员工回国体检预约"
+ },
+ {
+  "title": "资料申请电子流",
+  "link": "http://w3.huawei.com/iscp/portal/#!/portal/iscp.das.index/iscp.das.pages.business.indexPage.index",
+  "description": "资料与文档申请电子流"
+ },
+ {
+  "title": "信函投递",
+  "link": "http://w3.huawei.com/iadmin/interservice/servlet/jumpToKd100Url?parkId=1000042606&type=TOP",
+  "description": "信函与快递寄递查询管理"
+ },
+ {
+  "title": "后勤业务用印电子流",
+  "link": "https://lightapp.starling.huawei.com/web/salb/#/newApplication",
+  "description": "后勤业务用印申请电子流"
+ },
+ {
+  "title": "固定IP申请",
+  "link": "https://console.his.huawei.com/fip_web/#/ipadressmanagement/ipAdressApply?app_id=com.huawei.network.fip&servicealias=fiptest",
+  "description": "固定IP地址申请与查询"
+ },
+ {
+  "title": "NC账号申请",
+  "link": "http://iright.huawei.com/pages/Default.aspx",
+  "description": "IT设备与账号权限申请平台"
+ },
+ {
+  "title": "短信权限申请",
+  "link": "http://roma.huawei.com/sns-eflow/#/smsPrivilege/createApply/add",
+  "description": "短信发送权限申请电子流"
+ },
+ {
+  "title": "GRE环境建设管理",
+  "link": "http://w3.huawei.com/bs/ecms/",
+  "description": "办公场地与IT装备能力申请"
+ },
+ {
+  "title": "IT服务平台--重装系统",
+  "link": "http://w3.huawei.com/next/indexa.html#path=employeeservice/itservice/scene/installos",
+  "description": "办公电脑重装系统服务申请"
+ },
+ {
+  "title": "文件传输",
+  "link": "https://etrans.huawei.com/#/home",
+  "description": "研发文件跨区域安全传输申请"
+ },
+ {
+  "title": "手机权限申请",
+  "link": "http://uchelp.huawei.com/eSpace/beforelogin/index.action?returnfeedback=6&returnfeedback=6&returnfeedback=6&language=zh_CN",
+  "description": "员工手机办公权限申请"
+ },
+ {
+  "title": "eSpace下载",
+  "link": "http://uchelp.huawei.com/eSpace/beforelogin/index.action?returnfeedback=4&CSRFToken_HW=08642aec8a1ea7cea6c384a4ce484213&language=zh_CN&returnfeedback=4",
+  "description": "eSpace即时通讯客户端下载"
+ },
+ {
+  "title": "面向对象集成解决方案沙盘",
+  "link": "http://w3.huawei.com/ect/sandbox/",
+  "description": "集成解决方案案例展示沙盘"
+ },
+ {
+  "title": "TEAMS 决策闭环平台",
+  "link": "https://teams.his.huawei.com/index.html",
+  "description": "决策事项闭环跟踪管理平台"
+ },
+ {
+  "title": "用户账号统一管理",
+  "link": "http://w3.huawei.com/eso/hidm/index.do?catalogId=-1",
+  "description": "企业用户账号统一申请与管理"
+ },
+ {
+  "title": "终端资产管理",
+  "link": "http://spes.huawei.com/hdms/simple.do?method=gotoModule&module=hdms",
+  "description": "终端设备资产登记与管理"
+ },
+ {
+  "title": "防火墙策略管理",
+  "link": "http://w3.huawei.com/firewall/simple.do?method=simpleLogin",
+  "description": "防火墙策略申请与审批"
+ },
+ {
+  "title": "安全产品帮助中心",
+  "link": "http://nshelp.huawei.com/",
+  "description": "xGate安全接入帮助与下载中心"
+ },
+ {
+  "title": "个人转账电子流",
+  "link": "https://grzz.admin.huawei.com/ieas/#!ieas/home.html",
+  "description": "个人转账及认购交款申请查询"
+ },
+ {
+  "title": "账实相符",
+  "link": "http://3ms.huawei.com/hi/group/2026897",
+  "description": "存货账实相符项目知识社区"
+ },
+ {
+  "title": "信息安全(研发)",
+  "link": "http://w3.huawei.com/next/indexa.html#path=infosafe/yanfasafe",
+  "description": "研发信息安全策略查询与申请"
+ },
+ {
+  "title": "硬件资产管理库",
+  "link": "http://w3.huawei.com/esm/ham/index.do?method=welcome",
+  "description": "硬件资产信息管理与查询"
+ },
+ {
+  "title": "OJ平台",
+  "link": "http://rnd-oj.huawei.com/exam/inLogin.jsp",
+  "description": "研发在线编程评测（OJ）平台"
+ },
+ {
+  "title": "研发工具门户",
+  "link": "https://his.huawei.com/eportal/#/?ns=rnd",
+  "description": "研发工具统一入口门户"
+ },
+ {
+  "title": "产品数据管理PDM",
+  "link": "http://pdm.huawei.com/Windchill/navigator/index.htm",
+  "description": "产品数据与部件编码管理（PDM）"
+ },
+ {
+  "title": "研发外包管理平台",
+  "link": "http://w3.huawei.com/rndomp/",
+  "description": "研发外包申请与审批管理"
+ },
+ {
+  "title": "研发文库",
+  "link": "http://3ms.huawei.com/ipd/ipd_index.html#!service/base/index.html?wenkufrom=6",
+  "description": "研发文档资料统一检索平台"
+ },
+ {
+  "title": "VMC",
+  "link": "http://vmc.rnd.huawei.com/",
+  "description": "研发软件版本管理平台（VMC）"
+ },
+ {
+  "title": "产品定价",
+  "link": "http://finance.huawei.com/efinance/pip/web/pipportal/#/",
+  "description": "产品定价管理与价格查询平台"
+ },
+ {
+  "title": "成本社区",
+  "link": "http://3ms.huawei.com/hi/group/3723",
+  "description": "产品成本与盈利交流社区"
+ },
+ {
+  "title": "道德遵从委员会",
+  "link": "http://w3.huawei.com/next/indexa.html?locale=zh#path=cec",
+  "description": "公司道德遵从委员会信息平台"
+ },
+ {
+  "title": "关于廉洁自律账户",
+  "link": "http://w3.huawei.com/info/cn/doc/viewDoc.do?did=2035471&cata=21078",
+  "description": "廉洁自律账户相关规定说明"
+ },
+ {
+  "title": "ISD业务变革项目",
+  "link": "http://w3.huawei.com/next/indexa.html#path=gts/gtsqo/isd",
+  "description": "ISD业务变革项目宣传与资料"
+ },
+ {
+  "title": "变革之家",
+  "link": "http://3ms.huawei.com/hi/group/1503437",
+  "description": "公司变革管理知识社区"
+ },
+ {
+  "title": "LTC S2/S3变革项目",
+  "link": "http://3ms.huawei.com/hi/group/1002019",
+  "description": "LTC S2/S3变革项目论坛"
+ },
+ {
+  "title": "流程文档中心",
+  "link": "http://w3.huawei.com/pdmc/",
+  "description": "公司流程文档数字化平台"
+ },
+ {
+  "title": "WEB COA编码",
+  "link": "http://w3.huawei.com/coa/#!coa/common/index.html",
+  "description": "会计科目（COA）编码查询与变更"
+ },
+ {
+  "title": "顾问交付件",
+  "link": "http://3ms.huawei.com/hi/group/3744327?l=zh-cn",
+  "description": "顾问交付件与洞察报告共享库"
+ },
+ {
+  "title": "翻译管理系统",
+  "link": "http://language.huawei.com/",
+  "description": "翻译服务申请与管理平台"
+ },
+ {
+  "title": "W3内部门户",
+  "link": "http://w3.huawei.com/next/home_zh.html",
+  "description": "华为员工内部办公门户首页"
+ },
+ {
+  "title": "管理优化报",
+  "link": "https://xinsheng.huawei.com/next/plus/#/newpaper/channel?pageType=2",
+  "description": "《管理优化报》内刊专栏"
+ },
+ {
+  "title": "华为人",
+  "link": "https://xinsheng.huawei.com/next/plus/#/newpaper/channel?pageType=1",
+  "description": "《华为人》报内刊专栏"
+ },
+ {
+  "title": "员工学习考试平台",
+  "link": "http://ilearning.huawei.com/edx/next/",
+  "description": "员工在线学习与考试平台"
+ },
+ {
+  "title": "公司术语库",
+  "link": "http://3ms.huawei.com/terminology/",
+  "description": "公司术语查询与共创平台"
+ },
+ {
+  "title": "案例平台",
+  "link": "http://3ms.huawei.com/huaweicase/",
+  "description": "公司案例分享与查询平台"
+ },
+ {
+  "title": "中国知网-华为",
+  "link": "http://cnki.huawei.com/",
+  "description": "中国知网文献检索数据库（华为版）"
+ },
+ {
+  "title": "技术案例",
+  "link": "http://3ms.huawei.com/icase",
+  "description": "技术案例与故障树知识库"
+ },
+ {
+  "title": "隐私保护知识云",
+  "link": "http://3ms.huawei.com/hi/group/3792059",
+  "description": "隐私保护知识共享社区"
+ },
+ {
+  "title": "数字化运营社区",
+  "link": "http://3ms.huawei.com/hi/group/3732825?l=zh-cn",
+  "description": "数字化运营知识与交流社区"
+ },
+ {
+  "title": "信息安全",
+  "link": "http://w3.huawei.com/next/index.html#path=/infosafe",
+  "description": "信息安全与商业秘密保护平台"
+ },
+ {
+  "title": "专利资产管理",
+  "link": "https://mypatent.huawei.com/patent/portal.jsp",
+  "description": "公司专利资产管理系统"
+ },
+ {
+  "title": "一线TOP问题直通车",
+  "link": "https://isales.huawei.com/isales/workspace/ioccommon/html/index.html#/train?versionType=PC&welink_open_uri=aDU6Ly81MzE3MDI2MTIzMTYzNTYvaHRtbC9pbmRleC5odG1sP3Nob3duYXZiYXI9MCYjL3RyYWluPyZ1cmw9",
+  "description": "一线业务问题反馈与求助平台"
+ },
+ {
+  "title": "OEC行权信息平台",
+  "link": "http://w3.huawei.com/cecappoint/",
+  "description": "干部任命行权（OEC）信息平台"
+ },
+ {
+  "title": "合同评审暨印章申请",
+  "link": "http://w3.huawei.com/seal/",
+  "description": "合同评审与印章用印申请"
+ },
+ {
+  "title": "合同配置管理",
+  "link": "http://w3.huawei.com/ccm/cc",
+  "description": "合同配置查询与管理（CPQ）"
+ },
+ {
+  "title": "合同注册",
+  "link": "http://w3.huawei.com/otc/cir",
+  "description": "合同注册登记平台（OTC-CIR）"
+ },
+ {
+  "title": "一站式合同查询",
+  "link": "http://isales.huawei.com/isales/aisearch/#/",
+  "description": "合同全文检索与批量查询平台"
+ },
+ {
+  "title": "客户关系管理平台",
+  "link": "http://isales.huawei.com/",
+  "description": "销售客户关系与商机管理平台"
+ },
+ {
+  "title": "大型展会信息系统",
+  "link": "http://w3.huawei.com/cims",
+  "description": "展会资源预订与客户团组申请管理"
+ },
+ {
+  "title": "投标iResource",
+  "link": "http://w3.huawei.com/iresourcecloud/aui/index.html#/resource/CreateApply",
+  "description": "投标项目人力与资源申请调配"
+ },
+ {
+  "title": "销服文档管理系统",
+  "link": "http://w3.huawei.com/ssdm/index.do?catalogId=-1",
+  "description": "销服体系文档存储与检索管理"
+ },
+ {
+  "title": "销服文档管理权限申请",
+  "link": "http://w3.huawei.com/ssdm/authority",
+  "description": "销服文档系统访问权限申请"
+ },
+ {
+  "title": "路标权限申请",
+  "link": "http://pdm.huawei.com/Windchill/navigator/productcat/bg.html?bg=PBI_PC_7639525&lang=zh",
+  "description": "产品路标信息查看权限申请"
+ },
+ {
+  "title": "e+",
+  "link": "http://eplus.huawei.com/",
+  "description": "销售业务经营数据分析与运作平台"
+ },
+ {
+  "title": "iResource",
+  "link": "http://w3.huawei.com/iresourcecloud/aui/index.html#/home",
+  "description": "交付服务资源信息查询与调配"
+ },
+ {
+  "title": "iResource GTS",
+  "link": "http://w3.huawei.com/iresource3/gts",
+  "description": "GTS交付资源信息管理系统"
+ },
+ {
+  "title": "iTMO",
+  "link": "http://w3.huawei.com/sd/tmo/",
+  "description": "交付技术方案评审与运作管理"
+ },
+ {
+  "title": "软件交付平台",
+  "link": "http://w3.huawei.com/sdp/#!har/guest.html",
+  "description": "企业软件产品交付与实施平台"
+ },
+ {
+  "title": "iCare",
+  "link": "http://icare.huawei.com/",
+  "description": "客户服务支持与设备维保管理"
+ },
+ {
+  "title": "存量数据管理IBMS",
+  "link": "http://w3.huawei.com/sd/ibms",
+  "description": "存量设备信息采集与账务管理"
+ },
+ {
+  "title": "问题闭环管理系统",
+  "link": "http://fracas.huawei.com/",
+  "description": "质量问题报告分析与闭环管理"
+ },
+ {
+  "title": "iBuy",
+  "link": "http://w3.huawei.com/ibuy",
+  "description": "内部物资采购下单与管理平台"
+ },
+ {
+  "title": "供应商关系管理(Global)",
+  "link": "http://erphwtc.huawei.com:8000/OA_HTML/OA.jsp?OAFunc=OAHOMEPAGE",
+  "description": "全球供应商关系协同管理平台"
+ },
+ {
+  "title": "License管理",
+  "link": "http://procurement.huawei.com/onepro/#/msq/LicenseSearch",
+  "description": "软件License查询与采购管理"
+ },
+ {
+  "title": "iPFM",
+  "link": "http://finance.huawei.com/one/pfc/#/?activeDashboardipfm=PFC",
+  "description": "项目财经信息与管控平台"
+ },
+ {
+  "title": "中国区发货地址更改",
+  "link": "http://w3.huawei.com/ect/caae/",
+  "description": "中国区发货地址变更申请管理"
+ },
+ {
+  "title": "公司内部规范库",
+  "link": "http://w3.huawei.com/ipd/tsl/#!tsl/portal/index.html",
+  "description": "公司内部技术规范与标准库"
+ },
+ {
+  "title": "实验室物料账务&核销",
+  "link": "http://w3.huawei.com/imm/",
+  "description": "实验室物料账务管理与核销"
+ },
+ {
+  "title": "配置库信息管理平台",
+  "link": "http://clim.huawei.com/Web/Default.aspx",
+  "description": "研发配置库与静态目录管理"
+ },
+ {
+  "title": "研发外包管理平台OMP",
+  "link": "http://rnd-omp.huawei.com/",
+  "description": "研发外包人员与项目协作管理"
+ },
+ {
+  "title": "缺陷跟踪系统",
+  "link": "http://dts.huawei.com/",
+  "description": "研发缺陷与问题单跟踪管理"
+ },
+ {
+  "title": "EID申请",
+  "link": "http://w3.huawei.com/eso/eid/index.do?catalogId=-1",
+  "description": "系统账号使用与角色权限申请"
+ },
+ {
+  "title": "四层交换申请",
+  "link": "http://lbs.huawei.com/hwlbs/hwlbs/index",
+  "description": "四层负载均衡策略申请管理"
+ },
+ {
+  "title": "终端样机管理平台",
+  "link": "http://w3.huawei.com/Retail/tsmp/",
+  "description": "终端样机申请与核销管理"
+ },
+ {
+  "title": "终端数据管理系统",
+  "link": "http://tcmda.huawei.com/Windchill",
+  "description": "终端产品数据管理平台"
+ },
+ {
+  "title": "非生产申购(eGo)",
+  "link": "http://w3.huawei.com/ego/",
+  "description": "非生产物资申购与采购申请"
+ },
+ {
+  "title": "供应商协同系统",
+  "link": "http://scs.huawei.com/",
+  "description": "供应商采购协同与信息管理"
+ },
+ {
+  "title": "采购绕过申请电子流",
+  "link": "http://procurement.huawei.com/onepro/#/icmbypass/wf/bypass_approval",
+  "description": "采购流程绕过审批申请"
+ },
+ {
+  "title": "OnePro",
+  "link": "http://procurement.huawei.com/onepro/#/",
+  "description": "采购一站式作业管理平台"
+ },
+ {
+  "title": "财经文档管理系统",
+  "link": "http://w3.huawei.com/udoc/fds/",
+  "description": "财经文档存储借阅与归档管理"
+ },
+ {
+  "title": "AP workflow",
+  "link": "http://fin.erp.huawei.com//fin/apwmsa/portalfront/#/",
+  "description": "应付账款业务流程管理"
+ },
+ {
+  "title": "定价集成平台",
+  "link": "https://finance.huawei.com/efinance/pip/web/pipportal/#/",
+  "description": "产品定价集成与发布管理"
+ },
+ {
+  "title": "制造外协同",
+  "link": "https://scs.huawei.com/SCSWEB/placard.jsp",
+  "description": "制造业务外部供应商协同管理"
+ },
+ {
+  "title": "Oracle HRMS系统",
+  "link": "http://hrmhwtc.huawei.com:8010/",
+  "description": "人力资源信息管理系统"
+ },
+ {
+  "title": "行政服务运作管理",
+  "link": "http://w3.huawei.com/eAdmin",
+  "description": "行政后勤服务申请与管理平台"
+ },
+ {
+  "title": "基建项目管理审批",
+  "link": "http://w3.huawei.com/bs/ecp/",
+  "description": "基建与物业工程项目审批管理"
+ },
+ {
+  "title": "华为内审平台",
+  "link": "http://w3.huawei.com/iait/",
+  "description": "内部审计工作管理平台"
+ },
+ {
+  "title": "文件",
+  "link": "https://w3.huawei.com/info/cn/browseBPA.do?id=619573",
+  "description": "ICT BG发文与政策文件浏览"
+ },
+ {
+  "title": "公告",
+  "link": "https://w3.huawei.com/info/cn/browseBPA.do?id=619583",
+  "description": "ICT BG公告栏信息发布"
+ },
+ {
+  "title": "政策•讲话",
+  "link": "https://w3.huawei.com/info/cn/browseBPA.do?id=21071&ctype=c549c1f0b8f14e619878c19e41cd0ea3,d7f54f4b13744b0092828e171fa0bfd9,96b8369243f7404b9b67c66f4d8a6254,91aad2af75fb4a189b80abc02e7d6c6b,8cf4ffaa8d134818b3956eff963e0e05",
+  "description": "公司政策文件与领导讲话发布"
+ },
+ {
+  "title": "公司文件",
+  "link": "https://w3.huawei.com/info/cn/browseBPA.do?id=21071&ctype=corp",
+  "description": "公司级正式文件发布与浏览"
+ },
+ {
+  "title": "华为公告",
+  "link": "https://w3.huawei.com/info/cn/browseBPA.do?id=19981",
+  "description": "公司官方公告与公示信息发布"
+ },
+ {
+  "title": "黄大年茶思屋",
+  "link": "https://www.chaspark.com/?lang=zh",
+  "description": "全球学术交流与科技思想平台"
+ },
+ {
+  "title": "热门博客",
+  "link": "http://3ms.huawei.com/hi/space/bloglist_TOP.html",
+  "description": "研发知识共享社区与热门博客"
+ },
+ {
+  "title": "2012网站",
+  "link": "https://2012labs.huawei.com/#/home",
+  "description": "2012实验室研究与科学家动态"
+ },
+ {
+  "title": "ITS 方案中心",
+  "link": "https://itsc-soft-lb.sd.huawei.com/itsc/portal/#/portal-page",
+  "description": "ITS 方案中心入口，可搜索并下载方案文档（如 FWM03 等）"
+ }
+]

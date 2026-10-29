@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "browser-agent": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "D:/MCP_SERVER_SF/browser-agent-mcp/browser-agent-mcp.mjs"
+      ],
+      "env": {
+        "BAGENT_WS_PORT": "17902"
+      },
+      "enabled": true,
+      "timeout": 300000
+    }
+  }
+}
