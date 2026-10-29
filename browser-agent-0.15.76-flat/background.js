@@ -919,7 +919,7 @@ function acceptTask(response) {
   if (terminal.has(response.state)) {s.state=response.state;s.paused=true;log('task','任务状态：'+response.state+'。');}
   else if (s.paused) s.state='paused';
   else if (response.state==='action_required') s.state=mutating.has(response.pending_action?.tool)&&s.permissionMode!=='auto'?'pending_confirmation':'running';
-  else if (response.state==='waiting_user') {s.paused=true;s.state='waiting_user';log('task','任务等待补充信息（可由 continue_browser_flow 提供后继续）。');}
+  else if (response.state==='waiting_user') {s.paused=true;s.state='waiting_user';log('task','任务需要补充证据或人工处理。');}
   else s.state='running';
   if(terminal.has(response.state))progress('finished',response.state==='completed'?'任务完成':'任务已结束');
   else if(s.state==='pending_confirmation')progress('approval','等待确认本次操作',s.pendingAction?.tool||'');
@@ -1366,7 +1366,6 @@ async function commandImpl(message,sender) {
     case 'resume': {
       await taskRecords.initialize();if(taskRecords.status.status!=='ready')throw Object.assign(Error(),{uiCode:'PROJECT_LOG_UNAVAILABLE'});
       await flushProjectContexts();
-      const clarify=typeof message.message==='string'?message.message.slice(0,4000):'';
       if(!s.connected||s.cancelRequested||(!s.task&&!s.request))throw Error('No resumable connected task.');
       if(terminal.has(s.task?.state))throw Error('Task is terminal.');
       await ensureModelProfiles();
@@ -1378,8 +1377,8 @@ async function commandImpl(message,sender) {
        // Discard only an unacknowledged model observation. Preserve its actual
        // browser receipt so resume reviews a dispatched action without replay.
        if(s.submission){s.result ||= s.submission.arguments.action_result||null;s.submission=null;}
-       const pending=localRuntime.tasks[s.task.task_id]?.pending_action,ledger=pending&&s.ledger[pending.action_id];const receipt=s.result||(ledger?{action_id:pending.action_id,status:ledger.status==='executing'?'uncertain':ledger.status,...(ledger.error?{error:ledger.error}:{})}:null);s.pendingAction=null;s.resumeRequest={task_id:s.task.task_id,request_id:uid(),...(receipt?{action_result:clone(receipt)}:{}),...(clarify?{message:clarify}:{})};
-      }else if(s.task?.state==='waiting_user'&&!s.submission&&!s.request)s.resumeRequest ||= {task_id:s.task.task_id,request_id:uid(),...(clarify?{message:clarify}:{})};
+       const pending=localRuntime.tasks[s.task.task_id]?.pending_action,ledger=pending&&s.ledger[pending.action_id];const receipt=s.result||(ledger?{action_id:pending.action_id,status:ledger.status==='executing'?'uncertain':ledger.status,...(ledger.error?{error:ledger.error}:{})}:null);s.pendingAction=null;s.resumeRequest={task_id:s.task.task_id,request_id:uid(),...(receipt?{action_result:clone(receipt)}:{})};
+      }else if(s.task?.state==='waiting_user'&&!s.submission&&!s.request)s.resumeRequest ||= {task_id:s.task.task_id,request_id:uid()};
       log('control','Manual resume: reconcile retained requests/results first; automatic mode continues without per-action approval.');await commit();schedule();break;
     }
     case 'cancel': {

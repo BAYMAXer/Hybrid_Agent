@@ -9,9 +9,6 @@ const transitionQuestions={
  next_mode:{description:'An advisory hint only. The framework independently reroutes on a fresh observation.',options:{dom:'The next target has a usable AX reference.',gui:'The next target needs visual grounding.',unknown:'The next target is unclear.'}},
  replan:{description:'Do not request replanning merely because an asynchronous operation is waiting.',options:{yes:'The present strategy is contradicted or blocked.',no:'The plan remains actionable.',unknown:'Insufficient evidence.'}}
 };
-const IRREVERSIBLE=/提交|确认|预定|预订|预约|发送|删除|支付|购买|下单|\b(?:submit|confirm|book|reserve|send|delete|pay|purchase|order)\b/i;
-const irreversibleAction=(action)=>{const a=action||{},arg=a.arguments||{};const desc=String(arg.description||arg.text||'')+' '+String(a.reason||'');
- return IRREVERSIBLE.test(desc)||IRREVERSIBLE.test(String(a.tool||''))||arg.submit===true;};
 class AgentLoop {
  constructor({modelsForTask,planner,memory,context,finishService,emit=()=>{},save=async()=>{},publicTask}){
   Object.assign(this,{models:modelsForTask,planner,memory,context,finishService,emit,save,public:publicTask});
@@ -34,16 +31,8 @@ class AgentLoop {
   this.record(t,o,review);t.state='waiting_user';t.waiting_reason=review.reason;t.reviewPending=true;t.nextObservationAt=null;
   return review;
  }
-
-  degrade(t,o,review){
-   // Verification cannot conclude (budget exhausted / evidence unchanged / judge unavailable):
-   // instead of stopping for a human, record a degraded review (no action replay, safety kept)
-   // and let the planner continue from the current observation.
-   this.record(t,o,{...review,degraded:true});t.reviewPending=false;t.nextObservationAt=null;
-   delete t.reviewDeadline;delete t.transitionResult;delete t.unknownEvidence;
-   return review;
-  } wait(t,o,reason){
-  if(Date.now()>=t.reviewDeadline)return this.degrade(t,o,{status:'failed',code:'REVIEW_WAIT_BUDGET',reason:'动作等待预算已耗尽，结果尚未确认；按未完成继续规划，不会重放输入。'});
+ wait(t,o,reason){
+  if(Date.now()>=t.reviewDeadline)return this.unresolved(t,o,{status:'unknown',reason:'动作等待预算已耗尽，结果尚未确认；不会重放输入。'});
   t.reviewPending=true;t.state='observing';t.nextObservationAt=Math.min(t.reviewDeadline,Date.now()+1000);
   const review={status:'pending',reason};this.record(t,o,review);return review;
  }
@@ -76,12 +65,6 @@ class AgentLoop {
  }
  async subgoal(t,o,effect){
   const step=C.currentStep(t);if(!step)return {status:'passed',reason:'所有子目标已有独立验收记录。',available:true};
-  if(t.evidence_tier==='fast'&&!irreversibleAction(t.pending_action)){
-   const code=P.subgoalEvidence(step,o);
-   if(code.status==='passed')return {...code,action_effect:effect,available:true};
-   const local=effect.status==='passed'?effect:code;
-   return {status:'unknown',step_outcome:'progress',action_effect:local,available:true,reason:'快速层可逆动作：代码证据未完全命中，交给决策模型继续推进。',fast_path:true};
-  }
   if(P.pagePending(o)||effect.status==='pending')return {status:'unknown',step_outcome:'pending',action_effect:effect,available:true,reason:'浏览器仍在处理，尚不能核实子目标。'};
   const code=P.subgoalEvidence(step,o);
   if(code.status!=='unknown')return {...code,action_effect:effect,available:true};
@@ -96,7 +79,7 @@ class AgentLoop {
  }
  async reconcileUncertain(t,o){
   const step=C.currentStep(t),effect=P.localEffect(t,o),actionId=t.pending_action?.action_id;
-  const blocked=(reason,extra={})=>this.degrade(t,o,{status:'failed',code:'DISPATCH_UNKNOWN',reason,code_effect:effect,reconciliation:{dispatch:'unknown',read_only:true,...extra}});
+  const blocked=(reason,extra={})=>this.unresolved(t,o,{status:'unknown',reason,code_effect:effect,reconciliation:{dispatch:'unknown',read_only:true,...extra}});
   if(!step||!actionId)return blocked('派发状态未知且缺少可独立验收的当前子目标，不能重放动作。');
   if(P.pagePending(o))return blocked('浏览器仍在处理，保留未知派发事实；待页面稳定后继续只读核对。');
   const selection=P.recoverySelection(step,o,t.before,t.pending_action);
@@ -124,7 +107,7 @@ class AgentLoop {
   if(t.pending_action?.plan_step_id&&(t.pending_action.plan_step_id!==step?.id||t.pending_action.plan_revision!==t.plan.revision))
    return this.unresolved(t,o,{status:'unknown',code:'ACTION_GOAL_MISMATCH',reason:'待核验动作所属目标与当前计划不一致，不能把动作结果记到另一个子目标。'});
   t.reviewDeadline ||= Math.min(t.deadline,Date.now()+(t.profiles?.verification?.protocol==='systemone'?300000:240000));
-  if(Date.now()>=t.reviewDeadline)return this.degrade(t,o,{status:'failed',code:'REVIEW_WAIT_BUDGET',reason:'动作等待预算已耗尽，结果尚未确认；按未完成继续规划，不会重放输入。'});
+  if(Date.now()>=t.reviewDeadline)return this.unresolved(t,o,{status:'unknown',reason:'动作等待预算已经耗尽，不能因再次观察或暂停而重新计时。'});
   if(t.last_result?.status==='uncertain')return this.reconcileUncertain(t,o);
   if(['rejected','failed'].includes(t.last_result?.status)){
    const review={status:'failed',reason:t.last_result.error||'执行器明确报告失败。',code:'execution_not_confirmed'};this.record(t,o,review);t.completedReviews={...(t.completedReviews||{}),[t.pending_action.action_id]:review};t.reviewPending=false;return review;
@@ -151,10 +134,10 @@ class AgentLoop {
    t.lastReadiness=readiness;
    return this.wait(t,o,'页面或下载仍在处理中，仅重新观察，不请求下一动作。');
   }
-  if(t.unknownEvidence!==undefined&&t.unknownEvidence===P.fingerprint(o))return this.degrade(t,o,{status:'failed',code:'EVIDENCE_UNCHANGED',reason:'补充观察没有新证据，停止重复判决；按未完成继续规划。',recheck:{status:'unchanged',model_calls:0}});
+  if(t.unknownEvidence!==undefined&&t.unknownEvidence===P.fingerprint(o))return this.unresolved(t,o,{status:'unknown',reason:'补充观察没有新证据，停止重复判决；请检查页面。',recheck:{status:'unchanged',model_calls:0}});
   this.emit('verifying','核查确定性动作效果、四问诊断和独立子目标');
   const effect=P.localEffect(t,o);
-  if(t.evidence_tier!=='fast'&&!t.transitionResult){
+  if(!t.transitionResult){
    t.transitionResult=await this.judge(t,'action',{...P.currentTimeContext(),original_task:t.instruction,current_subgoal:step,action:t.pending_action,action_result:t.last_result,code_effect:effect,image_order:['before','after'],before:P.evidence(t.before),after:{...P.evidence(o),snapshot_id:o.snapshot_id}},this.images(t.before,o),transitionQuestions,45000);
   }
   const subgoal=await this.subgoal(t,o,effect);
@@ -173,8 +156,8 @@ class AgentLoop {
    t.completedReviews=Object.fromEntries([...Object.entries(t.completedReviews||{}),[t.pending_action.action_id,review]].slice(-40));
    return review;
   }
-  if(!subgoal.available||subgoal.error)return this.degrade(t,o,{...review,status:'failed',code:'JUDGE_UNAVAILABLE',reason:'独立核验接口不可用；按未完成继续规划，不会重放动作。'});
-  if(subgoal.step_outcome==='pending')return this.degrade(t,o,{...review,status:'failed',code:'NO_SYSTEM_TERMINAL_STATE',reason:'模型报告仍在处理，但缺少明确系统终态；按未完成继续规划。'});
+  if(!subgoal.available||subgoal.error)return this.unresolved(t,o,{...review,reason:'独立核验接口不可用，保留未知结果；不会自动重试或重放动作。'});
+  if(subgoal.step_outcome==='pending')return this.unresolved(t,o,{...review,reason:'模型报告仍在处理，但缺少明确系统终态；保留待确认。'});
   // 子目标未完成（unknown/progress）且页面已稳定：让 planner 基于当前观察继续决策下一步，
   // 而不是进入补证循环后卡死。典型场景：聚焦输入框后尚未输入关键词，应继续决策输入动作。
   this.record(t,o,{...review,reason:'当前动作未完成子目标，继续决策下一步。'});
@@ -194,7 +177,7 @@ class AgentLoop {
  async advance(t,args){
   const revision=t.revision||0,o=C.assertObservation(args.observation);P.assertCurrent(t,revision);
   this.memory.initialize(t);
-  if(Date.now()>=t.deadline){t.state='failed';t.waiting_reason='任务总时间预算已耗尽。';t.outcome={answer:'',verification_status:'failed'};return this.public(t);}
+  if(Date.now()>=t.deadline){t.state='waiting_user';t.waiting_reason='任务总时间预算已耗尽。';return this.public(t);}
   if(!t.plan){t.plan=await this.planner.createPlan(t,null);P.assertCurrent(t,revision);t.planStepIndex=0;await this.save();}
   t.plan=C.migratePlan(t.plan,{instruction:t.instruction,requiresDownload:t.requires_download});
   t.visited_urls=[...new Set([...(t.visited_urls||[]),o.url])].slice(-100);
@@ -206,7 +189,7 @@ class AgentLoop {
   P.rememberSource(t,o);
   if(t.pendingFinish){
    if(t.pendingFinish.rechecked&&t.pendingFinish.evidence===P.fingerprint(o)){
-    t.state='completed';t.waiting_reason='';t.outcome={answer:t.pendingFinish.answer,verification_status:'unverified',unverified_reason:'终验补充观察没有新证据，跳过重复请求。'};delete t.pendingFinish;t.nextObservationAt=null;this.memory.release(t.task_id);this.progress.delete(t.task_id);return this.public(t);
+    t.state='waiting_user';t.waiting_reason='终验补充观察没有新证据，跳过重复请求；请检查结果。';t.outcome={answer:t.pendingFinish.answer,verification_status:'unknown'};delete t.pendingFinish;t.nextObservationAt=null;return this.public(t);
    }
    return this.finish(t,o,t.pendingFinish.answer);
   }
@@ -216,14 +199,13 @@ class AgentLoop {
    if(t.reviewPending||t.state==='waiting_user')return this.public(t);
    if(review.progress?.status==='stalled'){
     if(await this.replan(t,o,{status:'failed',reason:review.progress.reason},false))return this.public(t);
-    t.state='failed';t.waiting_reason='连续没有新的可核实进展，重规划预算已用尽。';t.pending_action=null;t.outcome={answer:'',verification_status:'failed'};return this.public(t);
+    t.state='waiting_user';t.waiting_reason='连续没有新的可核实进展，重规划预算已用尽。';t.pending_action=null;return this.public(t);
    }
   }
   if(!t.pending_action||review?.completed_step_id)await this.syncSatisfied(t,o);
   const route=await this.route(t,o);P.assertCurrent(t,revision);
   const observed_pages=(t.sources||[]).map(source=>({url:source.url,title:source.title,visible_text:source.visible_text?.slice(0,8000)||''}));
-  if(t.clarification){t.reviews.push({status:'clarified',scope:'clarification',step:t.step,reason:'外部调用方补充信息：'+String(args.clarification||t.clarification).slice(0,400)});t.reviews=t.reviews.slice(-60);}
-   const input={...P.currentTimeContext(),task:t.instruction,clarification:args.clarification||null,known_navigation_links:P.relevantNavigationLinks(t,t.instruction),navigation_requirements:P.navigationEvidence(t,o),plan:t.plan,observed_pages,route,allowed_origins:t.allowed_origins,observation:P.evidence(o),downloads:t.downloads,last_action:t.pending_action,action_result:t.last_result,review,tools:t.schemas};
+  const input={...P.currentTimeContext(),task:t.instruction,known_navigation_links:P.relevantNavigationLinks(t,t.instruction),navigation_requirements:P.navigationEvidence(t,o),plan:t.plan,observed_pages,route,allowed_origins:t.allowed_origins,observation:P.evidence(o),downloads:t.downloads,last_action:t.pending_action,action_result:t.last_result,review,tools:t.schemas};
   let d;
   for(let attempt=0;attempt<3;attempt++){
    try{
@@ -240,10 +222,10 @@ class AgentLoop {
    return this.finish(t,o,d.answer);
   }
   if(typeof d.wait_user==='string'){t.state='waiting_user';t.waiting_reason=d.wait_user;t.pending_action=null;return this.public(t);}
-  if(t.step>=t.max_steps){t.state='failed';t.pending_action=null;t.waiting_reason='决策动作预算已用尽。';t.outcome={answer:'',verification_status:'failed'};return this.public(t);}
+  if(t.step>=t.max_steps){t.state='waiting_user';t.pending_action=null;t.waiting_reason='决策动作预算已用尽。';return this.public(t);}
   const actionKey=JSON.stringify([d.tool,d.arguments,o.url]);
   t.repeatCount=review?.status==='passed'||t.lastActionKey!==actionKey?1:(t.repeatCount||0)+1;t.lastActionKey=actionKey;
-  if(t.repeatCount>3){if(await this.replan(t,o,{status:'failed',reason:'连续动作没有新的可核实进展，必须改变策略。'},false))return this.public(t);t.state='failed';t.pending_action=null;t.waiting_reason='重复无进展动作已停止。';t.outcome={answer:'',verification_status:'failed'};return this.public(t);}
+  if(t.repeatCount>3){if(await this.replan(t,o,{status:'failed',reason:'连续动作没有新的可核实进展，必须改变策略。'},false))return this.public(t);t.state='waiting_user';t.pending_action=null;t.waiting_reason='重复无进展动作已停止。';return this.public(t);}
   t.step++;t.pending_action={action_id:crypto.randomUUID(),observation_id:o.snapshot_id,plan_step_id:C.currentStep(t)?.id,plan_revision:t.plan.revision,tool:d.tool,arguments:d.arguments,reason:String(d.reason||d.summary||'').slice(0,500)};
   this.memory.recordAction(t,o,t.pending_action,d.summary);t.before=o;t.last_result=null;t.reviewPending=false;delete t.reviewDeadline;delete t.transitionResult;delete t.unknownEvidence;t.state='action_required';return this.public(t);
  }
@@ -264,7 +246,7 @@ class AgentLoop {
  async finish(t,o,answer){
   const revision=t.revision||0;
   let verdict;
-  try{verdict=await this.finishService.requestFinish({taskId:t.task_id,instruction:t.instruction,plan:t.plan,answer,observation:o,downloads:t.downloads,requiresDownload:t.requires_download,navigationEvidence:P.navigationEvidence(t,o),sources:t.sources,evidenceTier:t.evidence_tier||'full'},{models:this.models(t),trace:{taskId:t.task_id,observationId:o.snapshot_id},deadlineAt:t.deadline,timeoutMs:120000});}
+  try{verdict=await this.finishService.requestFinish({taskId:t.task_id,instruction:t.instruction,plan:t.plan,answer,observation:o,downloads:t.downloads,requiresDownload:t.requires_download,navigationEvidence:P.navigationEvidence(t,o),sources:t.sources},{models:this.models(t),trace:{taskId:t.task_id,observationId:o.snapshot_id},deadlineAt:t.deadline,timeoutMs:120000});}
   catch(error){P.assertCurrent(t,revision);verdict={status:'unknown',reason:'独立终验接口不可用。',error:{code:error.safeCode||'MODEL_UNAVAILABLE'}};}
   P.assertCurrent(t,revision);t.finishResult=verdict;t.pending_action=null;
   this.memory.append(t,'finish',{observationId:o.snapshot_id,status:verdict.status,summary:verdict.reason,...(verdict.error?{errorCode:verdict.error.code}:{})});
@@ -278,13 +260,7 @@ class AgentLoop {
   }
   delete t.pendingFinish;
   if(verdict.status==='failed'&&!verdict.error&&await this.replan(t,o,verdict,true))return this.public(t);
-  if(verdict.status==='unknown'&&answer&&answer.trim()){
-   // Judge cannot conclude but a concrete answer exists: deliver as unverified instead of
-   // parking the task on a human. verification_status in the MCP contract lets the calling
-   // agent decide to accept, re-run, or challenge the answer.
-   t.state='completed';t.waiting_reason='';t.outcome={answer,verification_status:'unverified',unverified_reason:(verdict.reason||'独立终验未能确认。').slice(0,300)};this.memory.release(t.task_id);this.progress.delete(t.task_id);return this.public(t);
-  }
-  t.state='failed';t.waiting_reason=verdict.reason||'独立终验仍不确定，且没有可交付答案。';t.outcome={answer:answer||'',verification_status:verdict.status==='passed'?'unknown':verdict.status};return this.public(t);
+  t.state='waiting_user';t.waiting_reason=verdict.reason||'独立终验仍不确定，请检查结果。';t.outcome={answer,verification_status:verdict.status==='passed'?'unknown':verdict.status};return this.public(t);
  }
  validateAction(t,o,d){
   const schema=t.schemas[d?.tool];if(!schema||!d.arguments||typeof d.arguments!=='object'||Array.isArray(d.arguments))throw fail('invalid_decision');

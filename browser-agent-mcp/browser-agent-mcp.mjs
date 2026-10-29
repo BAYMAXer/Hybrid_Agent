@@ -422,7 +422,7 @@ function mapState(ps) {
   const taskId = task.task_id || null;
   // 附上插件记录的最近下载，便于核实「说下载成功但文件在哪」
   const downloads = Array.isArray(ps && ps.downloads) ? ps.downloads.slice(-5) : [];
-  const base = { contract_version: 'browser-agent/v1', state, task_id: taskId, downloads, ...(task.evidence_tier ? { evidence_tier: task.evidence_tier } : {}) };
+  const base = { contract_version: 'browser-agent/v1', state, task_id: taskId, downloads };
   // 诊断信息：waiting_user / failed 时把核验结论与最近模型调用带上，便于定位是哪一层不给过
   if (state === 'waiting_user' || state === 'failed') {
     const fr = task.finish_result || task.finishResult;
@@ -443,7 +443,6 @@ function mapState(ps) {
       kind: 'complete_text',
       answer: task.outcome && typeof task.outcome.answer === 'string' ? task.outcome.answer : '',
       verification_status: task.outcome && task.outcome.verification_status ? task.outcome.verification_status : null,
-      ...(task.outcome && task.outcome.unverified_reason ? { unverified_reason: String(task.outcome.unverified_reason).slice(0, 300) } : {}),
       references: referencesOf(task),
       step: task.step || 0,
       ...(dl.length ? { downloaded_files: dl } : {}),
@@ -455,7 +454,7 @@ function mapState(ps) {
       kind: 'failed',
       error: {
         code: state === 'cancelled' ? 'CANCELED' : (ps.errorCode || 'EXECUTION_FAILED'),
-        message: ps.error || task.waiting_reason || ps.waitingMessage || (state === 'cancelled' ? '任务已取消' : '任务执行失败'),
+        message: ps.error || ps.waitingMessage || (state === 'cancelled' ? '任务已取消' : '任务执行失败'),
         retryable: false,
       },
     };
@@ -603,8 +602,7 @@ async function toolContinue(args) {
   const hasActive = ps && ps.task && ps.task.task_id && !TERMINAL.has(ps.task.state);
   const isHalted = ps && (ps.state === 'paused' || ps.state === 'waiting_user');
   if (hasActive || isHalted) {
-    const clarify = message ? { message: message.slice(0, 4000) } : {};
-    const result = await commandOrThrow('resume', clarify, 60000, 'resume', target);
+    const result = await commandOrThrow('resume', {}, 60000, 'resume', target);
     return mapState(stateFrom(result));
   }
   if (!message) throw new Error('没有可继续的任务，且未提供 raw_user_message');
