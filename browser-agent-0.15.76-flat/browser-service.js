@@ -44,6 +44,15 @@
       const target=await chrome.tabs.get(this.tabId),[active]=await chrome.tabs.query({active:true,windowId:target.windowId});
       return active?.id===this.tabId;
     }
+    // CDP 兜底截图：不受窗口是否被遮挡/最小化影响，按标签页直接渲染。
+    async cdpCapture() {
+      const target={tabId:this.tabId};
+      const shoot=async()=>{const r=await chrome.debugger.sendCommand(target,'Page.captureScreenshot',{format:'jpeg',quality:88,fromSurface:true,captureBeyondViewport:false});return r?.data?'data:image/jpeg;base64,'+r.data:null;};
+      try{const data=await shoot();if(data)return data;}catch(_){/* 没有现成会话时再尝试临时 attach */}
+      let attached=false;
+      try{await chrome.debugger.attach(target,'1.3');attached=true;}catch(_){return null;}
+      try{return await shoot();}catch(_){return null;}finally{if(attached){try{await chrome.debugger.detach(target);}catch(_){}}}
+    }
     async pdfFrameReady(dataUrl) {
       // Read-only PDF rendering heuristic. No inference or browser action.
       const bitmap=await createImageBitmap(await (await fetch(dataUrl)).blob());
@@ -65,11 +74,22 @@
       const check=()=>{this.check();if(!shouldContinue())reject('CAPTURE_DISARMED');};
       try {
         check();const tabId=this.tabId;
-        const before=await chrome.tabs.get(tabId),[active]=await chrome.tabs.query({active:true,windowId:before.windowId});
+        const before=await chrome.tabs.get(tabId);
+        // 标签不是该窗口的活动页时，先把它激活再截图：任务标签本来就是我们自己的。
+        let [active]=await chrome.tabs.query({active:true,windowId:before.windowId});
+        if(active?.id!==tabId){try{await chrome.tabs.update(tabId,{active:true});await new Promise(r=>setTimeout(r,150));}catch(_){}
+          [active]=await chrome.tabs.query({active:true,windowId:before.windowId});}
         if(active?.id!==tabId)reject('TARGET_NOT_ACTIVE');
         if(before.url!==observation.url||this.snapshotId!==observation.snapshot_id)reject('PAGE_CHANGED');
         phase='document_before';await this.verifyDocument();check();
-        phase='chrome_capture';let image=await chrome.tabs.captureVisibleTab(before.windowId,{format:'jpeg',quality:88});check();
+        phase='chrome_capture';let image=null;
+        try{image=await chrome.tabs.captureVisibleTab(before.windowId,{format:'jpeg',quality:88});}
+        catch(captureError){
+          // 窗口被遮挡/最小化时 captureVisibleTab 会失败；改用 CDP 按标签页截屏。
+          image=await this.cdpCapture();
+          if(!image)throw captureError;
+        }
+        check();
         if(waitForPdf&&/\.pdf(?:[?#]|$)|\/pdf\//i.test(observation.url)) {
           const deadline=Date.now()+10000;let ready=await this.pdfFrameReady(image);
           while(!ready&&Date.now()<deadline) {

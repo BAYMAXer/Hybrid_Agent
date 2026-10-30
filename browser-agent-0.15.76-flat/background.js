@@ -475,14 +475,19 @@ async function shareDownloadDiagnostics(){
     while(downloadDiagnosticReports.size>100)downloadDiagnosticReports.delete(downloadDiagnosticReports.keys().next().value);
   }}finally{downloadDiagnosticBusy=false;}
 }
-function downloadWaitProgress(records,now=Date.now()){
+function downloadWaitProgress(records,now=Date.now(),failures=0){
   const pending=(records||[]).filter(r=>r.state==='in_progress');
   if(pending.length){
     const destination=pending.some(r=>!r.filename&&r.total_bytes>0&&r.bytes_received>=r.total_bytes);
     const expired=pending.some(r=>Number.isFinite(Date.parse(r.started_at))&&now-Date.parse(r.started_at)>300000);
     return {stage:'downloading',label:expired?'下载等待已达上限':destination?'等待浏览器确定保存位置':'正在等待文件下载完成',detail:destination?'数据已接收，文件尚未落盘。如有“存储/另存为”窗口，请确认保存位置；不会重复点击下载。':'依据 Chrome 下载事件等待，不消耗决策步数。',expired};
   }
-  if((records||[]).some(r=>r.state==='interrupted'))return {stage:'waiting',label:'浏览器下载已中断',detail:'请检查下载列表中的中断原因；继续任务不会重放已点击动作。',expired:true};
+  if((records||[]).some(r=>r.state==='interrupted')){
+    // 第一次失败不直接停任务：把失败回执留给决策模型，让它换一个下载入口重试；
+    // 连续两次仍失败才暂停，避免在确定失败的服务端问题上烧步数。
+    const detail='下载被中断：'+(records.filter(r=>r.state==='interrupted').map(r=>r.error||'未知原因').slice(-1)[0]||'未知原因')+'。可以换一个下载入口（行内「下载」按钮、菜单项或直接地址）重试一次。';
+    return {stage:'waiting',label:'浏览器下载已中断',detail,expired:failures>=2};
+  }
   return null;
 }
 function enforceDownloadLimit(context){
@@ -501,10 +506,18 @@ async function persistDownloadChanges(){
     if(enforceDownloadLimit(context)){stoppedForSize=true;continue;}
     queueDownloadOutbox(context);
     if(context.downloadHold&&!context.downloadOutbox&&!terminal.has(context.task?.state)&&!context.cancelRequested){
-      const wait=downloadWaitProgress(context.downloads);
+      // 统计「新出现的中断回执」：第一次失败放行给模型换入口，第二次才暂停。
+      const seen=new Set(context.downloadFailureIds||[]);
+      const fresh=(context.downloads||[]).filter(r=>r.state==='interrupted'&&!seen.has(r.download_id));
+      if(fresh.length){
+        context.downloadFailureIds=[...(context.downloadFailureIds||[]),...fresh.map(r=>r.download_id)].slice(-20);
+        context.downloadFailures=(context.downloadFailures||0)+fresh.length;
+      }
+      const wait=downloadWaitProgress(context.downloads,Date.now(),context.downloadFailures||0);
       if(wait){context.progress={stage:wait.stage,label:wait.label,detail:wait.detail,at:context.progress?.stage===wait.stage?context.progress.at:new Date().toISOString()};
         context.downloadReconciliation={...context.downloadReconciliation,label:wait.label,reason:wait.detail};
         if(wait.expired&&!context.paused){context.paused=true;context.state='paused';context.error=wait.label+'。'+wait.detail;context.errorCode='DOWNLOAD_WAIT_INTERRUPTED';}
+        else if(!wait.expired&&fresh.length){context.downloadHold=false;context.state=context.task?.state==='observing'?'observing':'running';}
       }
     }
   }
@@ -522,10 +535,14 @@ async function scanScopedDownloads(){
   if(!windows.length)return;
   for(const scope of windows){const context=downloadContext(scope.taskId);
     const elapsed=now-scope.startedAt;
-    if(elapsed>=3000&&!scope.redownloaded){const blocked=scope.candidates.find(item=>item.state==='interrupted'||(item.state==='in_progress'&&!item.filename&&item.bytes_received>0));
-      if(blocked||!scope.candidates.length){scope.redownloaded=true;const url=(blocked?.finalUrl||blocked?.url||scope.networkUrls?.[0]||'').trim();
-        if(/^https?:/i.test(url)){if(blocked?.id){try{await chrome.downloads.cancel(blocked.id);}catch{}}try{await chrome.downloads.download({url,saveAs:false});diagnostic(context,'REDOWNLOAD_DIRECT');}catch(error){diagnostic(context,'REDOWNLOAD_FAILED');}}
-        else diagnostic(context,'NO_REDOWNLOAD_URL');}}
+    // 只在「确实中断且不是用户取消」时才按 URL 重下一次；绝不取消仍在进行、已拿到体积的下载。
+    // 之前的实现会在 3 秒后取消正常下载并重下，导致 PDF 等大文件被自己打断（USER_CANCELED）。
+    if(elapsed>=8000&&!scope.redownloaded){
+      const blocked=scope.candidates.find(item=>item.state==='interrupted'&&!/USER_CANCELED/i.test(String(item.error||'')));
+      if(blocked){scope.redownloaded=true;const url=(blocked.finalUrl||blocked.url||scope.networkUrls?.[0]||'').trim();
+        if(/^https?:/i.test(url)){try{await chrome.downloads.download({url,saveAs:false});diagnostic(context,'REDOWNLOAD_DIRECT');}catch(error){diagnostic(context,'REDOWNLOAD_FAILED');}}
+        else diagnostic(context,'NO_REDOWNLOAD_URL');}
+    }
     if(elapsed>=15000&&!scope.candidates.length&&!(context?.downloads||[]).some(receipt=>receipt.source_action_id===scope.actionId)&&!['SAVE_DIALOG_BLOCKED','REDOWNLOAD_DIRECT'].includes(context?.downloadDiagnostics?.reason)){diagnostic(context,'SAVE_DIALOG_BLOCKED');if(s.task?.task_id===scope.taskId&&!s.paused&&!terminal.has(s.task?.state))progress('downloading','下载可能被“另存为”对话框阻塞','请在 Chrome 设置 → 下载 中关闭“下载前询问每个文件的保存位置”，然后取消并重试任务。');}}
   const from=Math.max(now-1800000,Math.min(...windows.map(scope=>scope.startedAt))-5000);
   let items;try{items=await chrome.downloads.search({startedAfter:new Date(from).toISOString(),limit:100,orderBy:['-startTime']});}catch{return;}

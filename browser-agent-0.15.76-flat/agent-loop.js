@@ -216,6 +216,7 @@ class AgentLoop {
   })();
   const input={...P.currentTimeContext(),task:t.instruction,retry_hint,known_navigation_links:P.relevantNavigationLinks(t,t.instruction),navigation_requirements:P.navigationEvidence(t,o),plan:t.plan,observed_pages,route,allowed_origins:t.allowed_origins,observation:P.evidence(o),downloads:t.downloads,last_action:t.pending_action,action_result:t.last_result,review,tools:t.schemas};
   let d;
+  const CLICK_TOOLS=['browser_click','browser_visual_click','browser_double_click','browser_visual_double_click'];
   for(let attempt=0;attempt<3;attempt++){
    try{
     d=await this.context.decide(t,o,route,input);P.assertCurrent(t,revision);
@@ -223,9 +224,16 @@ class AgentLoop {
     else if(typeof d?.wait_user!=='string'){
      if(route.mode==='finish')throw fail('invalid_decision');
      this.validateAction(t,o,d);
+     // 同一目标已经点了 2 次且页面毫无变化：直接拒绝这次决策，逼模型换动作，而不是再点一次。
+     const prior=t.clickBudget?.[String(d.arguments?.target||'')];
+     if(CLICK_TOOLS.includes(d.tool)&&prior&&prior.count>=2&&prior.page===o.url)throw fail('repeated_target');
     }
     break;
-   }catch(error){P.assertCurrent(t,revision);if(attempt===2||!['invalid_decision','invalid_json','unobserved_navigation'].includes(error.safeCode))throw error;input.format_feedback={error:error.safeCode,instruction:'上一响应未通过格式或模式校验，没有执行。请按当前模式及schema修正，禁止旧引用、猜测路径或重复副作用。'};}
+   }catch(error){P.assertCurrent(t,revision);
+    if(attempt===2||!['invalid_decision','invalid_json','unobserved_navigation','repeated_target'].includes(error.safeCode))throw error;
+    input.format_feedback=error.safeCode==='repeated_target'
+     ?{error:'repeated_target',instruction:'该目标已被点击多次且页面没有任何变化，禁止再次点击它。必须换一种做法：改用 browser_type 直接输入值（日期/时间可输入 2026-10-31、14:00 后回车）、点击弹层里的「确定/OK」、先滚动使其可见，或直接 browser_navigate 到目标页。'}
+     :{error:error.safeCode,instruction:'上一响应未通过格式或模式校验，没有执行。请按当前模式及schema修正，禁止旧引用、猜测路径或重复副作用。'};}
   }
   if(d.finish===true){
    return this.finish(t,o,d.answer);
