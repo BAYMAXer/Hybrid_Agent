@@ -4,7 +4,8 @@
 // 用法: node run-direct.mjs [taskNo...]
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const PORT = Number(process.env.DIRECT_WS_PORT || 17903);
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -12,6 +13,96 @@ const OUT = new URL('./baseline-results.jsonl', import.meta.url).pathname.replac
 const LOG = new URL('./baseline-progress.log', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const say = (line) => { console.log(line); try { appendFileSync(LOG, line + '\n'); } catch (_) {} };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---- 运行轨迹落盘：每个任务一个目录，人可直接读 Markdown，机器可读 steps.jsonl ----
+const RUNS_ROOT = process.env.RUNS_DIR || 'D:\\MCP_SERVER_SF\\runs';
+let traceState = null;
+let currentTaskNo = null;
+
+function stampLocal(date = new Date()) {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+    .format(date).replace(/[ :]/g, '').replace('-', '').replace('-', '');
+}
+function writeImage(dir, name, dataUrl) {
+  try {
+    const m = String(dataUrl || '').match(/^data:image\/(jpeg|png);base64,(.+)$/);
+    if (!m) return null;
+    const file = `${name}.${m[1] === 'png' ? 'png' : 'jpg'}`;
+    writeFileSync(join(dir, 'shots', file), Buffer.from(m[2], 'base64'));
+    return `shots/${file}`;
+  } catch (_) { return null; }
+}
+function traceFor(data) {
+  if (traceState && traceState.taskId === data.task_id) return traceState;
+  const dir = join(RUNS_ROOT, `T${currentTaskNo || 0}-${stampLocal()}-${String(data.task_id || '').slice(0, 8)}`);
+  mkdirSync(join(dir, 'shots'), { recursive: true });
+  writeFileSync(join(dir, 'index.md'), [
+    `# 任务轨迹 · T${currentTaskNo || '?'}`,
+    '',
+    `- 任务 ID：\`${data.task_id}\``,
+    `- 指令：${String(data.instruction || '').replace(/\n/g, ' ')}`,
+    `- 开始时间：${new Date().toISOString()}`,
+    `- 目录：\`${dir}\``,
+    '',
+    '> 每一步：页面、计划步骤、动作与理由、执行结果、独立核验、模型调用、动作前后截图。',
+    '',
+  ].join('\n'));
+  traceState = { taskId: data.task_id, dir, steps: 0 };
+  return traceState;
+}
+function writeTrace(data) {
+  if (!data || !data.task_id) return;
+  try {
+    const state = traceFor(data);
+    if (data.kind === 'final') {
+      const lines = [
+        '', '',
+        `## 结束 · ${data.at || ''}`,
+        '',
+        `- **最终状态**：**${data.state || '—'}**`,
+        `- **步数**：${data.step_total ?? data.step ?? '—'}`,
+        `- **模型调用总数**：${data.calls_count ?? '—'}`,
+        data.outcome?.answer ? `- **回答**：${String(data.outcome.answer).slice(0, 800)}` : '',
+        data.outcome?.verification_status ? `- **验收**：${data.outcome.verification_status}` : '',
+        data.waiting_reason ? `- **停在这里的原因**：${data.waiting_reason}` : '',
+        '',
+      ];
+      appendFileSync(join(state.dir, 'index.md'), lines.join('\n') + '\n');
+      writeFileSync(join(state.dir, 'task.json'), JSON.stringify({ task_id: data.task_id, instruction: data.instruction, state: data.state, steps: data.step_total ?? data.step, calls: data.calls_count, outcome: data.outcome || null, waiting_reason: data.waiting_reason || null, updated_at: new Date().toISOString() }, null, 2));
+      return;
+    }
+    state.steps += 1;
+    const no = String(state.steps).padStart(2, '0');
+    const before = writeImage(state.dir, `step-${no}-before`, data.before);
+    const after = writeImage(state.dir, `step-${no}-after`, data.after);
+    const action = data.action || {};
+    const review = data.review || {};
+    const calls = (data.calls || []).map((c) => `${c.role}/${c.purpose} ${c.elapsed_ms}ms`).join('、') || '—';
+    const step = data.plan_step || {};
+    const block = [
+      '',
+      '',
+      `## 第 ${state.steps} 步 · ${data.at || ''}`,
+      '',
+      `- **页面**：${data.title ? data.title + ' — ' : ''}${data.url || ''}`,
+      `- **计划步骤**：${step.id ? '`' + step.id + '` ' : ''}${String(step.goal || '—')}`,
+      `- **动作**：\`${action.tool || '—'}\` ${action.target ? 'target=' + action.target : ''}${action.text ? ' text="' + action.text + '"' : ''}`,
+      `- **理由**：${String(action.reason || '—')}`,
+      `- **结果**：**${review.status || '—'}** · 页面有变化：${review.changed === false ? '否' : review.changed === true ? '是' : '未知'}`,
+      `- **说明**：${String(review.reason || '—')}`,
+      `- **子目标核验**：${review.subgoal || '—'}`,
+      `- **模型调用**：${calls}`,
+      '',
+      before ? `\n**动作前**\n\n![before](${before})` : '',
+      after ? `\n**动作后**\n\n![after](${after})` : '',
+    ].join('\n');
+    appendFileSync(join(state.dir, 'index.md'), block + '\n');
+    appendFileSync(join(state.dir, 'steps.jsonl'), JSON.stringify({ no: state.steps, at: data.at, url: data.url, title: data.title, plan_step: step, action, review, calls: data.calls || [], before, after }) + '\n');
+    writeFileSync(join(state.dir, 'task.json'), JSON.stringify({ task_id: data.task_id, instruction: data.instruction, steps: state.steps, last_url: data.url, updated_at: new Date().toISOString() }, null, 2));
+  } catch (error) {
+    console.log('[trace] 写入失败：' + (error?.message || error));
+  }
+}
 
 // ---------- 任务定义（与 run-baseline.mjs 一致） ----------
 const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' });
@@ -102,6 +193,7 @@ function onMessage(text) {
       const data = msg.data && (msg.data.label || msg.data.message || JSON.stringify(msg.data).slice(0, 200));
       console.log(`[dbg] <- event ${msg.event} ${String(data || '')}`.slice(0, 260));
     }
+    if (msg.event === 'trace' && msg.data) { writeTrace(msg.data); return; }
     if (msg.event === 'action' && msg.data) {
       const a = msg.data;
       console.log(`[act] step=${a.step || '-'} ${a.tool} target=${a.target || '-'} ${a.text ? 'text="' + a.text + '" ' : ''}${String(a.reason || '').slice(0, 90)}`);
@@ -177,6 +269,7 @@ function snapshot(cur) {
 
 async function runTask(t) {
   const started = Date.now();
+  currentTaskNo = t.no; traceState = null;
   const rec = { no: t.no, name: t.name, types: t.types, channel: 'direct', started_at: new Date().toISOString(), instruction: t.instruction };
   try {
     await cmd('ensureReady', {}, 90000);

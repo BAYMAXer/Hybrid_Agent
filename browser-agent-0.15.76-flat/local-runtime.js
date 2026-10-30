@@ -71,7 +71,19 @@ class Runtime {
  }
  review(...args){return this.loop.review(...args);}
  route(...args){return this.loop.route(...args);}
- public(t){return copy({contracts_version:BrowserAgentContracts.VERSION,task_id:t.task_id,instruction:t.instruction,state:t.state,step:t.step,plan_step_index:t.planStepIndex||0,replan_count:t.replanCount||0,accepted_steps:t.acceptedSteps||{},pending_action:t.reviewPending?null:t.pending_action,review_pending:!!t.reviewPending,next_observation_at:t.nextObservationAt||0,plan:t.plan,structured_memory:this.memory.context(t),outcome:t.outcome,finish_result:t.finishResult,waiting_reason:t.waiting_reason,model_calls:t.calls,reviews:t.reviews,runtime:t.runtime});}
+ public(t){
+  // 终止/等待状态各发一次「结束」轨迹，保证 0 步任务也有可读记录。
+  const key=t.state+':'+t.step;
+  if(key!==t._traceStateKey&&['completed','failed','cancelled','waiting_user'].includes(t.state)){
+   t._traceStateKey=key;
+   try{
+    const at=new Date().toLocaleString('sv-SE',{timeZone:'Asia/Shanghai',hour12:false}).replace(' ','T')+'+08:00';
+    BrowserAgentBridge?.notify?.('trace',{task_id:t.task_id,kind:'final',at,state:t.state,step:t.step,instruction:t.instruction,
+      outcome:t.outcome||null,waiting_reason:t.waiting_reason||null,step_total:t.step,
+      calls_count:(t.calls||[]).length,reviews:(t.reviews||[]).slice(-3)});
+   }catch(_){}
+  }
+  return copy({contracts_version:BrowserAgentContracts.VERSION,task_id:t.task_id,instruction:t.instruction,state:t.state,step:t.step,plan_step_index:t.planStepIndex||0,replan_count:t.replanCount||0,accepted_steps:t.acceptedSteps||{},pending_action:t.reviewPending?null:t.pending_action,review_pending:!!t.reviewPending,next_observation_at:t.nextObservationAt||0,plan:t.plan,structured_memory:this.memory.context(t),outcome:t.outcome,finish_result:t.finishResult,waiting_reason:t.waiting_reason,model_calls:t.calls,reviews:t.reviews,runtime:t.runtime});}
  interrupt(taskId,{cancel=false,receipt}={}){
   const t=this.tasks[taskId];if(!t)return;
   t.revision=(t.revision||0)+1;t.paused=true;this.controllers.get(taskId)?.abort();

@@ -20,6 +20,44 @@ class AgentLoop {
  record(t,o,review){
   this.memory.recordReview(t,o,review);
   t.reviews.push({...review,scope:'action',step:t.step});t.reviews=t.reviews.slice(-60);
+  this.trace(t,o,review);
+ }
+ // 轨迹遥测：把「这一步看到了什么、做了什么、结果如何、花了多少模型调用」连同前后截图发出去，
+ // 由本地进程落成 Markdown + 图片 + JSONL，扩展本身不再承担记录/查看职责。
+ trace(t,o,review){
+  try{
+   const bridge=globalThis.BrowserAgentBridge;
+   if(!bridge||typeof bridge.notify!=='function')return;
+   const image=observation=>{try{return P.imageOf(observation)||null;}catch(_){return null;}};
+   const args=t.pending_action?.arguments||{};
+   const localTime=new Date().toLocaleString('sv-SE',{timeZone:'Asia/Shanghai',hour12:false}).replace(' ','T')+'+08:00';
+   // 只报「这一步新增的」模型调用，避免历史累计刷屏
+   const callsFrom=Number.isInteger(t.traceCallIndex)?t.traceCallIndex:0;
+   const calls=(t.calls||[]).slice(callsFrom).map(c=>({role:c.role,purpose:c.purpose,elapsed_ms:c.elapsed_ms}));
+   t.traceCallIndex=(t.calls||[]).length;
+   const payload={
+    task_id:t.task_id,step:t.step,at:localTime,instruction:t.instruction,
+    plan_step:C.currentStep(t)||null,url:o?.url||'',title:o?.title||'',
+    action:{tool:t.pending_action?.tool||null,target:args.target||args.ref||null,text:args.text||null,reason:t.pending_action?.reason||args.reason||null},
+    review:{status:review?.status,reason:review?.reason,changed:review?.changed,
+      subgoal:review?.subgoal?.status||review?.subgoal?.action_effect?.status||null,
+      code_effect:review?.code_effect?.status||null},
+    calls
+   };
+   // 截图统一走标注版本（带 ref 红框，同时是 JPEG，体积小），失败退回原图
+   const annotator=globalThis.BrowserAgentImageAnnotator;
+   const prepare=observation=>{
+    const raw=image(observation);
+    if(!raw)return Promise.resolve(null);
+    if(!annotator||typeof annotator.annotate!=='function')return Promise.resolve(raw);
+    if(!observation?.viewport)return Promise.resolve(raw);
+    return Promise.resolve(annotator.annotate(raw,P.nodes(observation),observation.viewport)).catch(()=>raw);
+   };
+   this._traceChain=(this._traceChain||Promise.resolve()).then(async()=>{
+    const [before,after]=await Promise.all([prepare(t.before),prepare(o)]);
+    bridge.notify('trace',{...payload,before,after});
+   }).catch(()=>{});
+  }catch(_){}
  }
  unresolved(t,o,review){
   this.record(t,o,review);t.state='waiting_user';t.waiting_reason=review.reason;t.reviewPending=true;t.nextObservationAt=null;
@@ -230,6 +268,11 @@ class AgentLoop {
     }
     break;
    }catch(error){P.assertCurrent(t,revision);
+    if(error.safeCode==='repeated_target'&&attempt===2){
+     t.state='waiting_user';t.pending_action=null;
+     t.waiting_reason=`目标 ${String(d?.arguments?.target||'')} 连续被点击且页面没有任何变化，已停止重复点击。该控件可能需要先展开菜单/先滚动到可见，或应在输入框直接输入值；请人工确认页面后继续。`;
+     return this.public(t);
+    }
     if(attempt===2||!['invalid_decision','invalid_json','unobserved_navigation','repeated_target'].includes(error.safeCode))throw error;
     input.format_feedback=error.safeCode==='repeated_target'
      ?{error:'repeated_target',instruction:'该目标已被点击多次且页面没有任何变化，禁止再次点击它。必须换一种做法：改用 browser_type 直接输入值（日期/时间可输入 2026-10-31、14:00 后回车）、点击弹层里的「确定/OK」、先滚动使其可见，或直接 browser_navigate 到目标页。'}

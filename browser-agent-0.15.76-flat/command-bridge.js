@@ -112,7 +112,7 @@ let lastPush=0;
 function pushEvent(event,data){
   if(!ws||ws.readyState!==1)return;
   const now=Date.now();
-  if(event!=='state'&&event!=='action'&&now-lastPush<200)return; // 日志类节流 200ms；动作遥测不丢
+  if(event!=='state'&&event!=='action'&&event!=='trace'&&now-lastPush<200)return; // 日志类节流 200ms；动作与轨迹遥测不丢
   lastPush=now;
   emit(event,data);
 }
