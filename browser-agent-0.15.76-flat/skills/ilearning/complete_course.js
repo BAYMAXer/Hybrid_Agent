@@ -599,10 +599,42 @@ globalThis.__skillScripts['ilearning'] = {
     return after.items.find((x) => key(x) === id);
   }
 
+  // ---------------- 报名入口（课程详情页 → 报名学习 → 查看课程 → 学习页） ----------------
+  async function findVisible(re, timeoutMs) {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      const loc = page.locator('button, a, [role="button"], [class*="btn"], [class*="button"]').filter({ hasText: re }).first;
+      try { if ((await loc.count()) > 0 && (await loc.isVisible())) return loc; } catch (_) {}
+      await sleep(500);
+    }
+    return null;
+  }
+  async function ensureEnrolled() {
+    const enroll = await findVisible(/报名学习|立即报名|去报名|^报名$/, 2500);
+    if (!enroll) return;
+    try { await enroll.scrollIntoViewIfNeeded(); await enroll.click(); say('[enroll] 已点击「报名学习」'); }
+    catch (e) { say('[enroll] 报名点击失败: ' + (e?.message || e)); return; }
+    await sleep(2000);
+    // 报名确认弹窗（确定/确认/同意）
+    const confirm = await findVisible(/^(确定|确认|同意|继续)$/, 2000);
+    if (confirm) { try { await confirm.click(); say('[enroll] 已确认报名'); } catch (e) {} await sleep(2000); }
+    // 报名成功后必须再点「查看课程」进入学习页，目录才会出现
+    const view = await findVisible(/查看课程|进入课程|开始学习|去学习/, 8000);
+    if (!view) { say('[enroll] 未出现「查看课程」按钮'); return; }
+    try { await view.scrollIntoViewIfNeeded(); await view.click(); say('[enroll] 已点击「查看课程」'); }
+    catch (e) { say('[enroll] 查看课程点击失败: ' + (e?.message || e)); }
+    await sleep(3000);
+  }
+
   // ---------------- 主流程（对应 course.py run_course） ----------------
   await page.goto(courseUrl, { waitUntil: 'domcontentloaded' });
+  await ensureEnrolled();
   if (!(await waitForCatalog())) {
-    throw new Error('目录未加载，可能未登录或页面异常');
+    // 报名后可能是同一页刷新出目录，给一次重载机会
+    try { await page.reload({ waitUntil: 'domcontentloaded' }); await sleep(2000); } catch (_) {}
+  }
+  if (!(await waitForCatalog())) {
+    throw new Error('目录未加载，可能未登录、未报名或页面异常');
   }
   const initial = await extractCatalog();
   const totalLeaves = initial.items.filter((x) => !x.hasChildren).length;

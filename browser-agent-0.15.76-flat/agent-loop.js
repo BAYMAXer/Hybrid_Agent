@@ -181,6 +181,16 @@ class AgentLoop {
   if(!t.plan){t.plan=await this.planner.createPlan(t,null);P.assertCurrent(t,revision);t.planStepIndex=0;await this.save();}
   t.plan=C.migratePlan(t.plan,{instruction:t.instruction,requiresDownload:t.requires_download});
   t.visited_urls=[...new Set([...(t.visited_urls||[]),o.url])].slice(-100);
+  // 登录/单点认证墙：被 SSO 弹到 iauth/passport 等页面时，必须停下来让用户登录，不能在登录页继续点
+  const authWall=(()=>{try{const u=new URL(String(o.url||''));const h=u.hostname.toLowerCase();
+    if(/(^|\.)(iauth|sso|passport|login|signin|idp)\./.test(h))return u.href;
+    if(/(^|\/)(iauth|login|signin|sso|passport)(\/|$)/i.test(u.pathname))return u.href;
+    if(/^#?\/(login|signin)/i.test(u.hash))return u.href;
+    return null;}catch(_){return null;}})();
+  if(authWall){if(!t.loginPaused){t.loginPaused=true;t.state='waiting_user';t.pending_action=null;
+    t.waiting_reason='页面被重定向到登录/单点认证（'+authWall+'）：请在浏览器中完成登录后点击继续，登录前不会重放网页动作。';
+    return this.public(t);}}
+  else t.loginPaused=false;
   if(args.action_result){
    if(args.action_result.action_id!==t.pending_action?.action_id)throw fail('invalid_action_result');
    t.last_result=args.action_result;
@@ -226,6 +236,20 @@ class AgentLoop {
   const actionKey=JSON.stringify([d.tool,d.arguments,o.url]);
   t.repeatCount=review?.status==='passed'||t.lastActionKey!==actionKey?1:(t.repeatCount||0)+1;t.lastActionKey=actionKey;
   if(t.repeatCount>3){if(await this.replan(t,o,{status:'failed',reason:'连续动作没有新的可核实进展，必须改变策略。'},false))return this.public(t);t.state='waiting_user';t.pending_action=null;t.waiting_reason='重复无进展动作已停止。';return this.public(t);}
+  // 同一 ref 的点击预算：点一下→切标签→再点 这类交替会绕过 repeatCount，必须独立计数
+  if(['browser_click','browser_visual_click','browser_double_click','browser_visual_double_click'].includes(d.tool)){
+   const ref=String(d.arguments?.target||''),page=String(o.url||'');
+   t.clickBudget=t.clickBudget||{};
+   if(review?.status==='passed')t.clickBudget={};
+   const entry=t.clickBudget[ref];
+   if(!entry||entry.page!==page)t.clickBudget[ref]={page,count:0};
+   t.clickBudget[ref].count++;
+   if(t.clickBudget[ref].count>3){
+    t.state='waiting_user';t.pending_action=null;
+    t.waiting_reason='同一入口（'+ref+'）在页面未变化时已点击 '+t.clickBudget[ref].count+' 次仍无效果（新标签可能被拦截、需要登录或被弹层遮挡）：已停止重复点击，请检查页面后继续。';
+    return this.public(t);
+   }
+  }
   t.step++;t.pending_action={action_id:crypto.randomUUID(),observation_id:o.snapshot_id,plan_step_id:C.currentStep(t)?.id,plan_revision:t.plan.revision,tool:d.tool,arguments:d.arguments,reason:String(d.reason||d.summary||'').slice(0,500)};
   this.memory.recordAction(t,o,t.pending_action,d.summary);t.before=o;t.last_result=null;t.reviewPending=false;delete t.reviewDeadline;delete t.transitionResult;delete t.unknownEvidence;t.state='action_required';return this.public(t);
  }

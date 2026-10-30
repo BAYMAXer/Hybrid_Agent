@@ -45,10 +45,23 @@
       return envelope.value;
     }
     async send(method,params={}){
-      await this.owner.guard();let timer;
-      try{const result=await Promise.race([chrome.debugger.sendCommand({tabId:this.owner.tabId},method,params),
-        new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('NATIVE_INPUT_TIMEOUT'),{code:'NATIVE_INPUT_TIMEOUT'})),12000);})]);this.owner.check();return result;}
-      finally{clearTimeout(timer);}
+      await this.owner.guard();
+      for(let attempt=0;attempt<2;attempt++){
+        let timer;
+        try{
+          const result=await Promise.race([chrome.debugger.sendCommand({tabId:this.owner.tabId},method,params),
+            new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('NATIVE_INPUT_TIMEOUT'),{code:'NATIVE_INPUT_TIMEOUT'})),12000);})]);
+          this.owner.check();return result;
+        }catch(error){
+          // 调试器会话可能静默失效（页面崩溃/被外部 attach）：重挂一次再重试，避免整个任务暂停
+          if(error?.code!=='NATIVE_INPUT_TIMEOUT'||attempt>0)throw error;
+          // 轻量重挂：不动当前观测（避免 invalidate 后调用方读到已失效的 observation）
+          this.owner.nativeAttached=false;
+          try{await chrome.debugger.detach({tabId:this.owner.tabId});}catch(_){}
+          await this.owner.ensureNativeSession();
+          await this.owner.guard();
+        }finally{clearTimeout(timer);}
+      }
     }
     /** Skill 脚本专用：在页面里执行 JS 表达式，返回 CDP 的 result（含 type/value），供 page 垫片用。 */
     async evaluate(expression,{timeoutMs=60000}={}){

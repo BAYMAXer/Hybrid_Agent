@@ -17,7 +17,7 @@
       let feedback=reason;
       for(let attempt=0;attempt<2;attempt++){
         try{
-          const result=await this.modelsForTask(task).callDecisionModel({purpose:previousPlan?'replan':'plan',systemPrompt:BrowserAgentPrompts.plan,input:{...BrowserAgentPolicy.currentTimeContext(),task:task.instruction,revision,previousPlan,feedback,knowledge:knowledgeRefs,allowed_origins:task.allowed_origins,tools:Object.keys(task.schemas),skills:BrowserAgentSkillRegistry.list().map(s=>({id:BrowserAgentSkillRegistry.toolName(s.id),name:s.meta?.name,description:s.meta?.description}))},images:[],outputSchema:schema},{trace:{taskId:task.task_id},deadlineAt:task.deadline,timeoutMs:180000,maxOutputTokens:4096});
+          const result=await this.modelsForTask(task).callDecisionModel({purpose:previousPlan?'replan':'plan',systemPrompt:BrowserAgentPrompts.plan,input:{...BrowserAgentPolicy.currentTimeContext(),task:task.instruction,revision,previousPlan,feedback,knowledge:knowledgeRefs,allowed_origins:task.allowed_origins,tools:Object.keys(task.schemas),skills:BrowserAgentSkillRegistry.list().map(s=>({id:BrowserAgentSkillRegistry.toolName(s.id),name:s.meta?.name,description:s.meta?.description})),site_hints:BrowserAgentPlaybooks.hintsFor(task,null)},images:[],outputSchema:schema},{trace:{taskId:task.task_id},deadlineAt:task.deadline,timeoutMs:180000,maxOutputTokens:4096});
           BrowserAgentPolicy.assertCurrent(task,taskRevision);
           const plan=BrowserAgentContracts.unwrapModelResult(result);
           if(plan.objective!==task.instruction||plan.revision!==revision)throw Object.assign(Error('Planner changed the task'),{safeCode:'invalid_plan'});

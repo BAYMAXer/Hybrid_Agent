@@ -5,7 +5,7 @@
 'use strict';
 importScripts('action-errors.js','task-tab-scope.js','trace-store.js','task-records.js','project-records.js','agent-evidence.js','agent-contracts.js','page-observer.js','coordinate-guard.js','native-browser.js','executor.js','browser-service.js','browser-downloads.js','browser-proofs.js','browser-finish.js',
   'model-service.js','model-client.js','agent-policy.js','agent-prompts.js','agent-memory.js',
-  'knowledge-provider.js','agent-planner.js','agent-context.js','agent-loop.js','local-runtime.js','page-shim.js','skill-registry.js','skills/ilearning/complete_course.js','command-bridge.js');
+  'knowledge-provider.js','site-playbooks.js','agent-planner.js','agent-context.js','agent-loop.js','local-runtime.js','page-shim.js','skill-registry.js','skills/ilearning/complete_course.js','command-bridge.js');
 const {schemas, capabilities, origin, origins, allows} = BrowserAgentExecutor;
 const authHeaders=credential=>credential?{Authorization:'Bearer '+credential}:{};
 const DEFAULT_SERVER = BrowserAgentLocal.LOCAL;
@@ -143,7 +143,8 @@ function publicState() {
   const context=selectedContext(),value = clone({...s,...context});
   // Journal payloads, observations and credentials are never sent to UI broadcasts.
   for (const key of ['tabSessions','sessionId','request','submission','lastSubmission','result','resumeRequest','downloadOutbox','downloadAcks','downloadBaselineIds']) delete value[key];
-  value.ledger = Object.fromEntries(Object.entries(context.ledger||{}).map(([id,e])=>[id,{status:e.status,tool:e.action?.tool,time:e.time}]));
+  value.ledger = Object.fromEntries(Object.entries(context.ledger||{}).map(([id,e])=>[id,{status:e.status,tool:e.action?.tool,time:e.time,target:e.action?.arguments?.target||null,reason:String(e.action?.reason||'').slice(0,160)}]));
+  value.page_url = context.tabUrl||s.tabUrl||(context.task?.before?.url)||null;
   value.observationMode=context.observationMode||s.observationMode;
   value.actualObservationMode=context.captureStatus?.observationMode||null;
   value.projectLogs=taskRecords.status;
@@ -1091,6 +1092,7 @@ async function performSkill(action,run){
 }
 async function perform(action,run) {
   if (s.paused || s.downloadHold || s.cancelRequested || run!==generation) return;
+  try{BrowserAgentBridge?.notify('action',{tool:action.tool,target:action.arguments?.target||action.arguments?.url||null,text:String(action.arguments?.text||'').slice(0,80),reason:String(action.reason||'').slice(0,160),step:s.task?.step||0});}catch(_){}
   if (action.tool && action.tool.startsWith('skill:')) { await performSkill(action, run); return; }
   executor.executionGeneration=run;
   let status='rejected', error=null,causalWindow=null,downloadScope=null,layoutRejected=false,reusedDownload=null,executionReceipt=null,failureInfo=null,executionPhase='validation';
@@ -1345,7 +1347,10 @@ async function commandImpl(message,sender) {
       if(message.expectedTabId!=null&&(s.tabId!==message.expectedTabId||panelTabId!==message.expectedTabId))throw Object.assign(Error(),{uiCode:'TAB_CONTEXT_CHANGED'});
        await validatePanelTarget(message);
       const modelTab=await chrome.tabs.get(s.tabId);if(modelTab.url!==tab.url)throw Object.assign(Error(),{uiCode:'TAB_CONTEXT_CHANGED'});
-      if(newBackground){if(tab.incognito)throw Error('Use a regular browser window');const created=await chrome.tabs.create({windowId:tab.windowId,url:requestedStart,active:false});try{await switchTabContext(created.id);activateContext(created.id);tab=created;s.tabUrl=created.url||requestedStart;}catch(error){await chrome.tabs.remove(created.id).catch(()=>{});throw error;}}
+      if(newBackground){if(tab.incognito)throw Error('Use a regular browser window');const created=await chrome.tabs.create({windowId:tab.windowId,url:requestedStart,active:false});
+        // 截图/原生输入都要求标签在窗口内可见：非 DOM 观测时把任务标签置前，避免 capture_failed / NATIVE_INPUT_TIMEOUT
+        if((message.observationMode||s.observationMode||'auto')!=='dom'){try{await chrome.tabs.update(created.id,{active:true});await chrome.windows.update(tab.windowId,{focused:true});}catch(_){}}
+        try{await switchTabContext(created.id);activateContext(created.id);tab=created;s.tabUrl=created.url||requestedStart;}catch(error){await chrome.tabs.remove(created.id).catch(()=>{});throw error;}}
       s.startMode=newBackground?'new_tab':'current';s.allowBlankStart=newBackground&&requestedStart==='about:blank';
       s.modelGroundingCheckEnabled=modelProfiles?.roles?.grounding?.mode==='custom';
       s.initialNavigationRetries=0;s.recoveryCount=0;s.log=[];s.timing={startedAt:Date.now(),activeMs:0,activeSince:null,endedAt:null};s.waitingMessage='';

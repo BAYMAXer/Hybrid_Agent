@@ -3,7 +3,7 @@
  * 并把 log/progress/state 事件回推给桥。无任务状态，只做传输与鉴权。 */
 (() => {
 'use strict';
-const RECONNECT_MIN_MS=2000,RECONNECT_MAX_MS=30000,BRIDGE_WS_PORT=17902;
+const RECONNECT_MIN_MS=2000,RECONNECT_MAX_MS=30000,BRIDGE_WS_PORT=17903; // 基线直连测试期临时端口（原 17902，让位给 DSH 常驻 MCP；测完改回）
 let ws=null,backoff=RECONNECT_MIN_MS,timer=null,closedByUs=false,seq=0;
 const pending=new Map();
 let config={enabled:false,port:17901};
@@ -112,7 +112,7 @@ let lastPush=0;
 function pushEvent(event,data){
   if(!ws||ws.readyState!==1)return;
   const now=Date.now();
-  if(event!=='state'&&now-lastPush<200)return; // 日志类节流 200ms
+  if(event!=='state'&&event!=='action'&&now-lastPush<200)return; // 日志类节流 200ms；动作遥测不丢
   lastPush=now;
   emit(event,data);
 }

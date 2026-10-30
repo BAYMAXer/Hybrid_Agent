@@ -549,6 +549,12 @@
         try{
           await Promise.race([attachment,new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(failure('NATIVE_INPUT_TIMEOUT'));},10000);})]);
           this.nativeAttached=true;chrome.debugger.onDetach?.addListener(this.nativeDetachListener);
+          if(this.dialogListener){chrome.debugger.onEvent?.removeListener(this.dialogListener);this.dialogListener=null;}
+          // 原生 JS 对话框会阻塞渲染进程，使后续 CDP 命令超时：自动接受并记录
+          this.dialogListener=(source,method)=>{"use strict";if(source?.tabId!==target.tabId||method!=='Page.javascriptDialogOpening')return;
+            void chrome.debugger.sendCommand({tabId:target.tabId},'Page.handleJavaScriptDialog',{accept:true}).catch(()=>{});};
+          chrome.debugger.onEvent?.addListener(this.dialogListener);
+          void chrome.debugger.sendCommand(target,'Page.enable').catch(()=>{});
           // Observe only after Chrome's debugger infobar has stopped changing the viewport.
           let previous='',stable=0;
           for(let i=0;i<12;i++){
@@ -567,6 +573,7 @@
     async detachNativeSession(){
       if(!this.nativeAttached)return;
       this.nativeAttached=false;chrome.debugger.onDetach?.removeListener(this.nativeDetachListener);
+      if(this.dialogListener){chrome.debugger.onEvent?.removeListener(this.dialogListener);this.dialogListener=null;}
       this.invalidate();
       await chrome.debugger.detach({tabId:this.tabId}).catch(()=>{});
     }

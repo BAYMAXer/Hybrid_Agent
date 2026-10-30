@@ -423,14 +423,22 @@ function mapState(ps) {
   // 附上插件记录的最近下载，便于核实「说下载成功但文件在哪」
   const downloads = Array.isArray(ps && ps.downloads) ? ps.downloads.slice(-5) : [];
   const base = { contract_version: 'browser-agent/v1', state, task_id: taskId, downloads };
+  // 基线评测诊断字段：模型调用总次数（按 role/purpose 聚合）与最近调用明细
+  const allCalls = Array.isArray(task.model_calls || task.calls) ? (task.model_calls || task.calls) : [];
+  base.step = task.step || 0;
+  base.model_call_count = allCalls.length;
+  if (allCalls.length) {
+    const agg = {};
+    for (const c of allCalls) { const k = c.role + '/' + (c.purpose || ''); agg[k] = agg[k] || { role: c.role, purpose: c.purpose || '', count: 0, total_ms: 0 }; agg[k].count++; agg[k].total_ms += c.elapsed_ms || 0; }
+    base.model_calls_summary = Object.values(agg).sort((a, b) => b.count - a.count);
+    base.last_model_calls = allCalls.slice(-12);
+  }
   // 诊断信息：waiting_user / failed 时把核验结论与最近模型调用带上，便于定位是哪一层不给过
   if (state === 'waiting_user' || state === 'failed') {
     const fr = task.finish_result || task.finishResult;
     if (fr) base.finish_result = { status: fr.status, reason: (fr.reason || '').slice(0, 300), checks: Array.isArray(fr.checks) ? fr.checks.slice(-3) : [] };
     const reviews = task.reviews || [];
     if (reviews.length) base.recent_reviews = reviews.slice(-3).map((r) => ({ status: r.status, scope: r.scope || '', reason: String(r.reason || '').slice(0, 200) }));
-    const calls = task.model_calls || task.calls || [];
-    if (Array.isArray(calls) && calls.length) base.last_model_calls = calls.slice(-4).map((c) => ({ role: c.role, purpose: c.purpose || '', elapsed_ms: c.elapsed_ms }));
     if (task.waiting_reason) base.waiting_reason = String(task.waiting_reason).slice(0, 300);
     if (task.judge_state_preview) base.judge_state_preview = String(task.judge_state_preview).slice(0, 2000);
     if (task.outcome && task.outcome.answer) base.proposed_answer = String(task.outcome.answer).slice(0, 500);
