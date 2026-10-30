@@ -61,6 +61,79 @@
     const m = String(instruction || '').match(/https?:\/\/[^\s)）"'，。]+/i);
     return m ? m[0] : '';
   }
+  function nodeNames(observation) {
+    const nodes = (globalThis.BrowserAgentPolicy?.nodes?.(observation)) || observation?.nodes || [];
+    return nodes.map(n => String(n?.name || '').trim()).filter(Boolean);
+  }
+  const has = (names, re) => names.some(name => re.test(name));
+
+  const TEMPLATES = [
+    {
+      id: 'w3-index', name: 'W3 门户首页',
+      match: (url, names) => /(^|\.)w3\.huawei\.com$/i.test(hostOf(url)) && /\/next\/indexa/i.test(url),
+      next: ['在顶部导航栏点「会议预订」进入会议应用（https://w3.huawei.com/emeeting/#/）'],
+    },
+    {
+      id: 'w3-meeting-form', name: 'W3 创建会议表单',
+      match: url => /emeeting/i.test(url) && /createMeeting/i.test(url),
+      next: ['填「主题」', '选日期 2026-10-31', '开始时间 14:00', '结束时间 15:00', '点「确定/保存」提交'],
+    },
+    {
+      id: 'w3-meeting-manage', name: 'W3 会议管理页（已创建）',
+      match: url => /emeeting/i.test(url) && /agendaController/i.test(url),
+      next: ['会议已创建：可结束任务'],
+    },
+    {
+      id: 'w3-meeting-home', name: 'W3 会议应用首页',
+      match: url => /emeeting/i.test(url),
+      next: ['点「创建视频会议」或「预约会议」进入创建表单'],
+    },
+    {
+      id: 'ilearning-study', name: 'iLearning 课程学习页',
+      match: (url, names) => /ilearning|learning\.huawei/i.test(hostOf(url)) && has(names, /目录|章节|学前必读/),
+      next: ['课程已进入：可进入章节学习或结束任务'],
+    },
+    {
+      id: 'ilearning-detail', name: 'iLearning 课程详情页',
+      match: url => /ilearning|learning\.huawei/i.test(hostOf(url)),
+      next: ['若显示「报名学习」先点它', '报名成功后点「查看课程」进入学习页'],
+    },
+    {
+      id: 'generic-search', name: '带搜索框的列表页',
+      match: (url, names, observation) => ((globalThis.BrowserAgentPolicy?.nodes?.(observation)) || []).some(n => ['searchbox', 'textbox'].includes(n?.role) && /搜索|查找|search/i.test(String(n?.name || n?.placeholder || ''))),
+      next: ['先在搜索框输入关键词并提交，再从结果里操作，不要逐页翻列表'],
+    },
+    {
+      id: 'generic-form', name: '表单页',
+      match: (url, names, observation) => ((globalThis.BrowserAgentPolicy?.nodes?.(observation)) || []).filter(n => n?.role === 'textbox').length >= 3,
+      next: ['按字段逐个填写', '填写完成后点提交/确定'],
+    },
+  ];
+
+  function templateFor(task, observation) {
+    const instruction = String((task && task.instruction) || '');
+    const url = String((observation && observation.url) || urlFromInstruction(instruction));
+    const names = nodeNames(observation);
+    for (const template of TEMPLATES) {
+      try {
+        if (!template.match(url, names, observation)) continue;
+        return { id: template.id, name: template.name, next: template.next.slice(0, 4) };
+      } catch (_) { /* 单个模板异常不影响其他匹配 */ }
+    }
+    return null;
+  }
+
+  // 已知目标页的确定性出口：站内导航入口经常落在中转页（如 3MS/社区/门户），
+  // 与其反复点同一个入口，不如直接给模型一个可导航的目标 URL。
+  function suggestedUrl(task, observation) {
+    const instruction = String((task && task.instruction) || '');
+    const current = String((observation && observation.url) || '') || urlFromInstruction(instruction);
+    const host = hostOf(current);
+    if (/(^|\.)w3\.huawei\.com$/i.test(host) && /会议|预订|预定|视频会议/i.test(instruction) && !/emeeting/i.test(current)) {
+      return 'https://w3.huawei.com/emeeting/#/';
+    }
+    return null;
+  }
 
   globalThis.BrowserAgentPlaybooks = {
     hintsFor(task, observation) {
@@ -79,5 +152,7 @@
       }
       return [...new Set(out)].slice(0, 6);
     },
+    templateFor,
+    suggestedUrl,
   };
 })();

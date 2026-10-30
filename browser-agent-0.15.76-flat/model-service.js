@@ -174,8 +174,7 @@ const FRAMEWORK = Object.freeze({modelTimeoutMs:180000,reviewTimeoutMs:120000,je
         const deadlineAt=Math.min(options.deadlineAt??Infinity,configuredDeadline??Infinity);
         let timeoutMs=options.timeoutMs??FRAMEWORK.modelTimeoutMs;
         if(!Number.isFinite(timeoutMs)||timeoutMs<=0||options.deadlineAt!==undefined&&!Number.isFinite(options.deadlineAt))fail('INVALID_ARGUMENT');
-        if(role==='judge')timeoutMs=Math.min(timeoutMs,({readiness:FRAMEWORK.readinessJudgeMs,route:FRAMEWORK.modeJudgeMs,
-          action:FRAMEWORK.actionJudgeMs})[request.purpose]??FRAMEWORK.jevTimeoutMs);
+        if(role==='judge')timeoutMs=Math.min(timeoutMs,FRAMEWORK.jevTimeoutMs);
         if(Number.isFinite(deadlineAt)){const remaining=deadlineAt-Date.now();if(remaining<=0)fail('TIMEOUT');timeoutMs=Math.min(timeoutMs,remaining);}
         const requestDeadline=Date.now()+timeoutMs;
         const maxTokens=options.maxOutputTokens??(role==='grounding'?256:role==='judge'?4096:2048);
@@ -184,8 +183,7 @@ const FRAMEWORK = Object.freeze({modelTimeoutMs:180000,reviewTimeoutMs:120000,je
         if(!profile?.endpoint||!profile?.model)fail('NOT_CONFIGURED');
         const protocol=profile.protocol||'openai';
         if(!['openai','responses','anthropic'].includes(protocol)&&!(role==='judge'&&protocol==='systemone'))fail('UNSUPPORTED_PROTOCOL');
-        if(role==='judge')timeoutMs=Math.min(timeoutMs,({readiness:FRAMEWORK.readinessJudgeMs,route:FRAMEWORK.modeJudgeMs,
-          action:FRAMEWORK.actionJudgeMs})[request.purpose]??(protocol==='systemone'?FRAMEWORK.jevTimeoutMs:FRAMEWORK.reviewTimeoutMs));
+        if(role==='judge')timeoutMs=Math.min(timeoutMs,protocol==='systemone'?FRAMEWORK.jevTimeoutMs:FRAMEWORK.reviewTimeoutMs);
         if(signals.some(signal=>signal.aborted))fail('CANCELLED');
         timeoutMs=Math.min(timeoutMs,requestDeadline-Date.now(),deadlineAt-Date.now());
         if(timeoutMs<=0)fail('TIMEOUT');
@@ -230,7 +228,7 @@ const FRAMEWORK = Object.freeze({modelTimeoutMs:180000,reviewTimeoutMs:120000,je
     callJudgeModel(request,options={}){
       return this.#call('judge',request,options,async(profile,limits,meta)=>{
         keys(request,['purpose','input','images','questions']);
-        if(!['route','readiness','action','subgoal','task','knowledge','custom'].includes(request.purpose))fail('INVALID_ARGUMENT');
+        if(!['subgoal','task','knowledge','custom'].includes(request.purpose))fail('INVALID_ARGUMENT');
         const input=json(request.input),frames=images(request.images),questions={};
         if(!record(request.questions)||Object.keys(request.questions).length<1||Object.keys(request.questions).length>16)fail('INVALID_ARGUMENT');
         for(const [id,q]of Object.entries(request.questions)){

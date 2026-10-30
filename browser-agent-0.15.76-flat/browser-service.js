@@ -69,7 +69,7 @@
         if(active?.id!==tabId)reject('TARGET_NOT_ACTIVE');
         if(before.url!==observation.url||this.snapshotId!==observation.snapshot_id)reject('PAGE_CHANGED');
         phase='document_before';await this.verifyDocument();check();
-        phase='chrome_capture';let image=await chrome.tabs.captureVisibleTab(before.windowId,{format:'jpeg',quality:65});check();
+        phase='chrome_capture';let image=await chrome.tabs.captureVisibleTab(before.windowId,{format:'jpeg',quality:88});check();
         if(waitForPdf&&/\.pdf(?:[?#]|$)|\/pdf\//i.test(observation.url)) {
           const deadline=Date.now()+10000;let ready=await this.pdfFrameReady(image);
           while(!ready&&Date.now()<deadline) {
@@ -77,7 +77,7 @@
             await new Promise(resolve=>setTimeout(resolve,800));check();
             phase='document_before';await this.verifyDocument();
             if(!await this.isForeground())reject('TARGET_NOT_ACTIVE');
-            phase='chrome_capture';image=await chrome.tabs.captureVisibleTab(before.windowId,{format:'jpeg',quality:65});
+            phase='chrome_capture';image=await chrome.tabs.captureVisibleTab(before.windowId,{format:'jpeg',quality:88});
             ready=await this.pdfFrameReady(image);
           }
           if(!ready)onProgress({status:'timeout',kind:'pdf'});

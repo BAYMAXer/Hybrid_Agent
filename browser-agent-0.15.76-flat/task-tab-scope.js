@@ -27,6 +27,7 @@
   if(!/^https?:/.test(child.url))return {status:'rejected',reason:'unsupported_target'};
   const nav=w.navigation?.get(child.id);
   if(w.conflicts?.has(child.id))return {status:'rejected',reason:'conflicting_navigation'};
+  if(w.fallbackIds?.has(child.id))return {status:'accepted',source:'single_created_tab'};
   if(nav){
    if(nav.sourceTabId!==w.sourceTabId||nav.sourceFrameId!==0)return {status:'rejected',reason:'navigation_mismatch'};
    return {status:'accepted',source:'webNavigation'};

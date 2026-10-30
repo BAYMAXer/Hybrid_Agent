@@ -3,12 +3,6 @@
 'use strict';
 const P=BrowserAgentPolicy,C=BrowserAgentContracts;
 const fail=code=>Object.assign(Error(code),{safeCode:code});
-const transitionQuestions={
- settled:{description:'Use before/after evidence to diagnose this action only. Dispatched input is not completion.',options:{complete:'An observable stable outcome has been reached.',waiting:'The page or transfer is visibly still processing.',unknown:'Settlement cannot be established.'}},
- correct:{description:'Check the expected LOCAL effect, not the whole subgoal. Code evidence remains authoritative.',options:{yes:'The intended local effect is established.',no:'Evidence contradicts the intended local effect.',unknown:'The local effect is not established.'}},
- next_mode:{description:'An advisory hint only. The framework independently reroutes on a fresh observation.',options:{dom:'The next target has a usable AX reference.',gui:'The next target needs visual grounding.',unknown:'The next target is unclear.'}},
- replan:{description:'Do not request replanning merely because an asynchronous operation is waiting.',options:{yes:'The present strategy is contradicted or blocked.',no:'The plan remains actionable.',unknown:'Insufficient evidence.'}}
-};
 class AgentLoop {
  constructor({modelsForTask,planner,memory,context,finishService,emit=()=>{},save=async()=>{},publicTask}){
   Object.assign(this,{models:modelsForTask,planner,memory,context,finishService,emit,save,public:publicTask});
@@ -96,7 +90,7 @@ class AgentLoop {
   if(!this.acceptStep(t,o,subgoal))return blocked('只读核对尚未确认当前子目标完成；保留未知派发事实，不重放点击或输入。',{subgoal});
   const review={status:'unconfirmed',reason:'当前子目标已由新观察独立确认；原动作是否派发仍未知，未重放也未记为执行成功。',
    completed_step_id:step.id,subgoal,code_effect:effect,reconciliation:{dispatch:'unknown',read_only:true,accepted:true}};
-  this.record(t,o,review);t.reviewPending=false;t.nextObservationAt=null;delete t.unknownEvidence;delete t.reviewDeadline;delete t.transitionResult;
+  this.record(t,o,review);t.reviewPending=false;t.nextObservationAt=null;delete t.unknownEvidence;delete t.reviewDeadline;
   t.completedReviews=Object.fromEntries([...Object.entries(t.completedReviews||{}),[actionId,review]].slice(-40));
   return review;
  }
@@ -121,38 +115,36 @@ class AgentLoop {
    if(sr.ok===true){
     const review={status:'passed',reason:`技能已完成 ${sr.completedAfter}/${sr.total} 章`,code:'skill_completed',skill_result:sr};
     const accepted=this.acceptStep(t,o,review);if(accepted)review.completed_step_id=step?.id;
-    this.record(t,o,review);t.reviewPending=false;delete t.reviewDeadline;delete t.transitionResult;delete t.unknownEvidence;
+    this.record(t,o,review);t.reviewPending=false;delete t.reviewDeadline;delete t.unknownEvidence;
     t.completedReviews=Object.fromEntries([...Object.entries(t.completedReviews||{}),[t.pending_action.action_id,review]].slice(-40));return review;
    }
    const remaining=(sr.remaining||[]).slice(0,5).join('、');
    const review={status:'unknown',reason:`技能未全部完成：${sr.completedAfter}/${sr.total} 章${remaining?'；剩余：'+remaining:''}`,code:'skill_incomplete',skill_result:sr};
-   this.record(t,o,review);t.reviewPending=false;delete t.reviewDeadline;delete t.transitionResult;delete t.unknownEvidence;
+   this.record(t,o,review);t.reviewPending=false;delete t.reviewDeadline;delete t.unknownEvidence;
    t.completedReviews=Object.fromEntries([...Object.entries(t.completedReviews||{}),[t.pending_action.action_id,review]].slice(-40));return review;
   }
-  if(P.pagePending(o)){
-   const readiness=await this.judge(t,'readiness',{observation_id:o.snapshot_id,observation:P.evidence(o)},this.images(null,o),{readiness:{description:'Classify current rendering readiness. Browser loading evidence cannot be overridden.',options:{ready:'Actionable content is settled.',waiting:'Visible loading or transfer is still in progress.',unknown:'Insufficient evidence.'}}},Math.min(10000,Math.max(1,t.reviewDeadline-Date.now())));
-   t.lastReadiness=readiness;
-   return this.wait(t,o,'页面或下载仍在处理中，仅重新观察，不请求下一动作。');
-  }
+  if(P.pagePending(o))return this.wait(t,o,'页面或下载仍在处理中，仅重新观察，不请求下一动作。');
   if(t.unknownEvidence!==undefined&&t.unknownEvidence===P.fingerprint(o))return this.unresolved(t,o,{status:'unknown',reason:'补充观察没有新证据，停止重复判决；请检查页面。',recheck:{status:'unchanged',model_calls:0}});
-  this.emit('verifying','核查确定性动作效果、四问诊断和独立子目标');
+  this.emit('verifying','核查确定性动作效果和独立子目标');
   const effect=P.localEffect(t,o);
-  if(!t.transitionResult){
-   t.transitionResult=await this.judge(t,'action',{...P.currentTimeContext(),original_task:t.instruction,current_subgoal:step,action:t.pending_action,action_result:t.last_result,code_effect:effect,image_order:['before','after'],before:P.evidence(t.before),after:{...P.evidence(o),snapshot_id:o.snapshot_id}},this.images(t.before,o),transitionQuestions,45000);
-  }
+  // 「动作真的改变了页面吗」：URL / 可见文本 / 控件值三者都没变，就是没生效。
+  // 这个事实必须显式告诉决策模型，否则它只能看到「页面没变」而反复重试同一个动作。
+  const shape=observation=>{try{return JSON.stringify({u:observation?.url||'',t:String(observation?.visible_text||'').slice(0,4000),n:P.nodes(observation).map(n=>[n.ref,n.role,String(n.name||'').slice(0,80),n.value??null,n.checked??null])});}catch(_){return '';}};
+  const changed=t.before?shape(t.before)!==shape(o):true;
   const subgoal=await this.subgoal(t,o,effect);
   const local=subgoal.action_effect||effect;
   const accepted=this.acceptStep(t,o,subgoal);
   let status=subgoal.status==='failed'?'failed':local.status==='passed'?'passed':local.status==='failed'?'failed':accepted?'unconfirmed':'unknown';
-  const review={status,reason:subgoal.status==='failed'?subgoal.reason:accepted&&status==='unconfirmed'?'子目标已独立通过，该动作的局部效果未单独确认。':local.status!=='unknown'?local.reason:subgoal.reason,
-   subgoal,code_effect:effect,transition:t.transitionResult,elapsed_ms:Date.now()-started,...(accepted?{completed_step_id:step?.id}:{})};
+  const reason=subgoal.status==='failed'?subgoal.reason:accepted&&status==='unconfirmed'?'子目标已独立通过，该动作的局部效果未单独确认。':local.status!=='unknown'?local.reason:subgoal.reason;
+  const review={status,reason:!changed&&status==='unknown'?'这次操作后页面没有任何可观测变化（URL、可见文本、控件值都没变）：动作很可能没生效或被弹层遮挡。请换一种方式（换目标、先滚动到可见、用回车提交、或等待加载），不要重复同一动作。':reason,
+   changed,subgoal,code_effect:effect,elapsed_ms:Date.now()-started,...(accepted?{completed_step_id:step?.id}:{})};
   if(['passed','failed','unconfirmed'].includes(status)){
    if(!accepted&&step){
     if(!this.progress.has(t.task_id))this.progress.set(t.task_id,new BrowserAgentEvidence.StepProgress());
     while(this.progress.size>10)this.progress.delete(this.progress.keys().next().value);
     review.progress=this.progress.get(t.task_id).observe(step,P.normalizeObservation(t.before),P.normalizeObservation(o),P.normalizeAction(t.pending_action),review);
    }
-   this.record(t,o,review);t.reviewPending=false;t.nextObservationAt=null;delete t.unknownEvidence;delete t.reviewDeadline;delete t.transitionResult;
+   this.record(t,o,review);t.reviewPending=false;t.nextObservationAt=null;delete t.unknownEvidence;delete t.reviewDeadline;
    t.completedReviews=Object.fromEntries([...Object.entries(t.completedReviews||{}),[t.pending_action.action_id,review]].slice(-40));
    return review;
   }
@@ -166,13 +158,11 @@ class AgentLoop {
  }
  async route(t,o){
   if(t.plan&&!C.currentStep(t))return {mode:'finish',label:'finish',reason:'全部子目标已独立通过。'};
-  const state={...P.currentTimeContext(),original_task:t.instruction,current_goal:C.currentStep(t),observation:P.evidence(o),observation_id:o.snapshot_id};
-  const result=await this.judge(t,'route',state,this.images(null,o),{route:{description:'Choose the current target interaction mode. Unrelated DOM controls do not establish target availability.',options:{dom:'The actual intended target has a usable current AX reference.',gui:'The actual target requires screenshot grounding.',unknown:'Target availability is uncertain.'}}},15000);
-  const answer=result.answers.route||{},usable=P.nodes(o).some(node=>node.ref&&['button','link','checkbox','radio','textbox','combobox','searchbox','option'].includes(node.role)&&node.disabled!==true);
-  // 有可用 DOM 引用时优先 DOM：browser_type/browser_click 直接对 ref 操作，比视觉坐标定位可靠；
-  // 模型判 gui 但目标确有 ref（如 textbox/searchbox）时仍走 DOM，避免 visual_click 点偏后无法输入。
-  const requested=answer.value||'unknown',mode=usable?'dom':(requested==='dom'?'dom':'gui');
-  return {mode,requested_mode:requested,label:mode,fallback:requested==='unknown'||requested==='dom'&&!usable,reason:answer.reason||(mode==='gui'?'未知或缺少可用引用，降级为截图定位。':'目标可由当前DOM引用定位。'),judgment:result};
+  // 交互模式是确定性事实，不需要模型裁决：观察里有可用 AX 引用就走 DOM，否则才退回截图定位。
+  const usable=P.nodes(o).some(node=>node.ref&&['button','link','checkbox','radio','textbox','combobox','searchbox','option'].includes(node.role)&&node.disabled!==true);
+  const mode=usable?'dom':'gui';
+  return {mode,requested_mode:mode,label:mode,fallback:!usable,
+   reason:usable?'当前观察含可用 DOM 引用，直接按引用执行。':'当前观察缺少可用引用，降级为截图坐标定位。'};
  }
  async advance(t,args){
   const revision=t.revision||0,o=C.assertObservation(args.observation);P.assertCurrent(t,revision);
@@ -215,7 +205,16 @@ class AgentLoop {
   if(!t.pending_action||review?.completed_step_id)await this.syncSatisfied(t,o);
   const route=await this.route(t,o);P.assertCurrent(t,revision);
   const observed_pages=(t.sources||[]).map(source=>({url:source.url,title:source.title,visible_text:source.visible_text?.slice(0,8000)||''}));
-  const input={...P.currentTimeContext(),task:t.instruction,known_navigation_links:P.relevantNavigationLinks(t,t.instruction),navigation_requirements:P.navigationEvidence(t,o),plan:t.plan,observed_pages,route,allowed_origins:t.allowed_origins,observation:P.evidence(o),downloads:t.downloads,last_action:t.pending_action,action_result:t.last_result,review,tools:t.schemas};
+  // 同一目标被反复点击却毫无变化时，把「换招」写进决策输入，而不是等熔断后直接停。
+  const retry_hint=(()=>{
+   const budget=Object.entries(t.clickBudget||{});
+   if(!budget.length)return null;
+   budget.sort((a,b)=>(b[1]?.count||0)-(a[1]?.count||0));
+   const [ref,entry]=budget[0];
+   if(!entry||(entry.count||0)<2)return null;
+   return `目标 ${ref} 已被点击 ${entry.count} 次，页面均无变化。不要再点它：改用 browser_type 在对应输入框直接输入值（日期/时间可输入 2026-10-31、14:00 后回车），或点击弹层里的「确定/OK」按钮让选择生效，必要时先滚动使其可见。`;
+  })();
+  const input={...P.currentTimeContext(),task:t.instruction,retry_hint,known_navigation_links:P.relevantNavigationLinks(t,t.instruction),navigation_requirements:P.navigationEvidence(t,o),plan:t.plan,observed_pages,route,allowed_origins:t.allowed_origins,observation:P.evidence(o),downloads:t.downloads,last_action:t.pending_action,action_result:t.last_result,review,tools:t.schemas};
   let d;
   for(let attempt=0;attempt<3;attempt++){
    try{
@@ -240,7 +239,7 @@ class AgentLoop {
   if(['browser_click','browser_visual_click','browser_double_click','browser_visual_double_click'].includes(d.tool)){
    const ref=String(d.arguments?.target||''),page=String(o.url||'');
    t.clickBudget=t.clickBudget||{};
-   if(review?.status==='passed')t.clickBudget={};
+   if(review?.completed_step_id)t.clickBudget={};   // 只有子目标被独立确认才清零；「局部进展」不清零，防止点一下→切标签→再点绕过
    const entry=t.clickBudget[ref];
    if(!entry||entry.page!==page)t.clickBudget[ref]={page,count:0};
    t.clickBudget[ref].count++;
@@ -251,7 +250,7 @@ class AgentLoop {
    }
   }
   t.step++;t.pending_action={action_id:crypto.randomUUID(),observation_id:o.snapshot_id,plan_step_id:C.currentStep(t)?.id,plan_revision:t.plan.revision,tool:d.tool,arguments:d.arguments,reason:String(d.reason||d.summary||'').slice(0,500)};
-  this.memory.recordAction(t,o,t.pending_action,d.summary);t.before=o;t.last_result=null;t.reviewPending=false;delete t.reviewDeadline;delete t.transitionResult;delete t.unknownEvidence;t.state='action_required';return this.public(t);
+  this.memory.recordAction(t,o,t.pending_action,d.summary);t.before=o;t.last_result=null;t.reviewPending=false;delete t.reviewDeadline;delete t.unknownEvidence;t.state='action_required';return this.public(t);
  }
  async replan(t,o,verdict,finalReview){
   if((t.replanCount||0)>=3||t.step>=t.max_steps)return false;

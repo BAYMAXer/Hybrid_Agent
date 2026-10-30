@@ -80,7 +80,7 @@ export interface GroundingData {
   observationId?: string;
 }
 export interface JudgeRequest {
-  purpose: 'route' | 'readiness' | 'action' | 'subgoal' | 'task' | 'knowledge' | 'custom';
+  purpose: 'subgoal' | 'task' | 'knowledge' | 'custom';
   input: Json;
   images?: ModelImage[];
   questions: Record<string, {

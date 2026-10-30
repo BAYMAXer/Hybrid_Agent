@@ -24,7 +24,7 @@
       const memory=new BrowserAgentEvidence.StructuredMemory(task.instruction);
       for(const record of task.memory||[])if(record.kind==='review')memory.recordOutcome({step:record.step??null,subtask_id:record.planStepId,action:BrowserAgentPolicy.normalizeAction(record.action),summary:record.summary,reason:record.summary,executed:record.execution?.status==='executed'?true:record.execution?.dispatched===false||record.execution?.status==='rejected'?false:'unknown',signal:{passed:'success',failed:'failure',unconfirmed:'unconfirmed'}[record.status]||'pending',observation_id:record.observationId});
       const steps=(task.plan?.steps||[]).map((step,index)=>({...step,status:index<(task.planStepIndex||0)?'completed':index===(task.planStepIndex||0)?'running':'pending',review:task.acceptedSteps?.[step.id],observation_id:task.acceptedSteps?.[step.id]?.observation_id}));
-      return {...memory.snapshot({steps,current_index:task.planStepIndex||0}),records:task.memory.slice(-20)};
+      return {...memory.snapshot({steps,current_index:task.planStepIndex||0}),records:task.memory.slice(-5)};
     }
     observe(task,observation) {
       const dataUrl=BrowserAgentPolicy.imageOf(observation);if(!dataUrl)return;
@@ -33,9 +33,22 @@
       frames.push(frame);this.frames.set(task.task_id,frames.slice(-2));
       while(this.frames.size>10)this.frames.delete(this.frames.keys().next().value);
     }
-    images(task,observation,mode) {
+    async images(task,observation,mode) {
       const dataUrl=BrowserAgentPolicy.imageOf(observation);
-      const current=dataUrl?{imageId:observation.snapshot_id+':screenshot',observationId:observation.snapshot_id,dataUrl,label:'current'}:null;
+      let current=null;
+      if(dataUrl){
+        // 标注图：把每个可交互元素的 AX ref 画在对应位置上，模型可直接把「图上那块」与「AX 列表里的 ref」对应，
+        // 不必靠肉眼估坐标。标注失败一律回退原图，不影响主流程。
+        let painted=dataUrl;
+        try{
+          const annotator=globalThis.BrowserAgentImageAnnotator;
+          if(annotator){
+            const id=observation.snapshot_id;
+            painted=await annotator.cached(id,()=>annotator.annotate(dataUrl,BrowserAgentPolicy.nodes(observation),observation.viewport))||dataUrl;
+          }
+        }catch(_){painted=dataUrl;}
+        current={imageId:observation.snapshot_id+':screenshot',observationId:observation.snapshot_id,dataUrl:painted,label:'current'};
+      }
       const previous=mode==='gui'?(this.frames.get(task.task_id)||[]).filter(f=>f.observationId!==observation.snapshot_id).slice(-2).map((f,i,a)=>({...f,label:i===a.length-1?'previous-action':'two-actions-ago'})):[];
       return [...previous,...(current?[current]:[])];
     }

@@ -4,7 +4,7 @@
  * disarms execution and retains the exact unacknowledged submission for resume. */
 'use strict';
 importScripts('action-errors.js','task-tab-scope.js','trace-store.js','task-records.js','project-records.js','agent-evidence.js','agent-contracts.js','page-observer.js','coordinate-guard.js','native-browser.js','executor.js','browser-service.js','browser-downloads.js','browser-proofs.js','browser-finish.js',
-  'model-service.js','model-client.js','agent-policy.js','agent-prompts.js','agent-memory.js',
+  'model-service.js','model-client.js','agent-policy.js','agent-prompts.js','image-annotator.js','agent-memory.js',
   'knowledge-provider.js','site-playbooks.js','agent-planner.js','agent-context.js','agent-loop.js','local-runtime.js','page-shim.js','skill-registry.js','skills/ilearning/complete_course.js','command-bridge.js');
 const {schemas, capabilities, origin, origins, allows} = BrowserAgentExecutor;
 const authHeaders=credential=>credential?{Authorization:'Bearer '+credential}:{};
@@ -36,13 +36,23 @@ function modelEndpoint(value){
 function validateModelRoles(roles){
  if(!roles||typeof roles!=='object'||Array.isArray(roles)||Object.keys(roles).some(k=>!['decision','verification','grounding'].includes(k)))throw modelFailure();
  const clean={};for(const [role,r]of Object.entries(roles)){
-  if(!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).some(k=>!['mode','endpoint','model','api_key','clear_key','protocol','selection_policy'].includes(k)))throw modelFailure();
+  if(!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).some(k=>!['mode','endpoint','model','api_key','clear_key','protocol','selection_policy','headers','path_mode'].includes(k)))throw modelFailure();
   const fallback=role==='grounding'?'dom':'default';if(!['custom',fallback].includes(r.mode))throw modelFailure();
   if(r.mode!== 'custom'){clean[role]={mode:fallback};continue;}
   if(typeof r.model!=='string'||!r.model.trim()||r.model.length>256||/[\r\n]/.test(r.model))throw modelFailure();
   if(r.protocol!==undefined&&!['openai','systemone','responses','anthropic'].includes(r.protocol))throw modelFailure();
   if(r.protocol==='systemone'&&role!=='verification')throw modelFailure();
-  const item={mode:'custom',endpoint:modelEndpoint(r.endpoint),model:r.model.trim(),...(r.protocol?{protocol:r.protocol}:{})};
+  if(r.path_mode!==undefined&&!['exact','base'].includes(r.path_mode))throw modelFailure();
+  let headers;if(r.headers!==undefined){
+   if(!r.headers||typeof r.headers!=='object'||Array.isArray(r.headers)||Object.keys(r.headers).length>20)throw modelFailure();
+   headers={};
+   for(const [name,value]of Object.entries(r.headers)){
+    if(!/^[A-Za-z0-9-]{1,64}$/.test(name)||/^(content-length|host|connection|transfer-encoding)$/i.test(name))throw modelFailure();
+    if(typeof value!=='string'||!value||value.length>2048||/[\r\n]/.test(value))throw modelFailure();
+    headers[name]=value;
+   }
+  }
+  const item={mode:'custom',endpoint:modelEndpoint(r.endpoint),model:r.model.trim(),...(r.protocol?{protocol:r.protocol}:{}),...(r.path_mode?{path_mode:r.path_mode}:{}),...(headers?{headers}:{})};
   if(role==='verification'){if(r.selection_policy!==undefined&&!['maximum_probability','threshold'].includes(r.selection_policy))throw modelFailure();item.selection_policy=r.selection_policy||'maximum_probability';}
   if(r.api_key!==undefined){if(typeof r.api_key!=='string'||r.api_key.length>8192||/[\r\n]/.test(r.api_key))throw modelFailure();if(r.api_key)item.api_key=r.api_key;}
   if(r.clear_key!==undefined&&typeof r.clear_key!=='boolean')throw modelFailure();if(r.clear_key)item.clear_key=true;clean[role]=item;
@@ -775,6 +785,20 @@ async function settleCausalTabWindow(w,status){
         const evidence=BrowserAgentTaskTabs.assess(w,source,child);if(evidence.status==='accepted'||evidence.status==='rejected')break;
       }else if(!w.candidates.size&&Date.now()>deadline-2400)break;
       await new Promise(resolve=>setTimeout(resolve,60));
+    }
+    if(!w.candidates.size){
+      // 没有 opener / webNavigation 证据时的兜底：本次动作窗口内、同窗口、唯一新建的 http(s) 标签
+      // 视为同一任务的后续页面。必须读实时状态——onCreated 时 tab.url 往往还是空的。
+      const fresh=[];
+      for(const id of w.created.keys()){
+        if(id===w.sourceTabId)continue;
+        let tab;try{tab=await chrome.tabs.get(id);}catch{continue;}
+        if(tab.windowId!==w.windowId)continue;
+        if(!/^https?:/.test(tab.url||'')||tab.url==='about:blank')continue;
+        fresh.push(tab);
+      }
+      if(fresh.length===1){w.candidates.set(fresh[0].id,fresh[0]);w.fallbackIds=new Set([fresh[0].id]);
+        log('tab_follow','无 opener 证据，按唯一新建标签兜底接管：'+String(fresh[0].url).slice(0,80));}
     }
     if(!w.candidates.size)return;
     const assessment=w.candidates.size===1?BrowserAgentTaskTabs.assess(w,source,child):{status:'none',reason:'no_candidate'};

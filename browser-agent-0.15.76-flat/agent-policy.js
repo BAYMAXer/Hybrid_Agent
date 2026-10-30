@@ -116,8 +116,23 @@ function navigationRequirements(instruction){
  }
  return targets;
 }
+// SPA 的 hash 路由单独比较：hash 里的 path 要一致，query 参数按「目标为子集」比对，
+// 否则 #/createMeeting?a=1 与 #/createMeeting?a=1&b=2 会被误判为没到达。
+function parseHash(u){
+ const raw=String(u.hash||'').replace(/^#/,''),qi=raw.indexOf('?');
+ const path=(qi<0?raw:raw.slice(0,qi)).replace(/\/$/,'')||'/';
+ return {path,params:new URLSearchParams(qi<0?'':raw.slice(qi+1))};
+}
 function matchesNavigation(target,actual){
- try{const a=new URL(target),b=new URL(actual);return a.origin===b.origin&&a.pathname.replace(/\/$/,'')===b.pathname.replace(/\/$/,'')&&[...a.searchParams].every(([k,v])=>b.searchParams.getAll(k).includes(v))&&(!a.hash||a.hash===b.hash);}catch{return false;}
+ try{const a=new URL(target),b=new URL(actual);
+  if(a.origin!==b.origin)return false;
+  if(a.pathname.replace(/\/$/,'')!==b.pathname.replace(/\/$/,''))return false;
+  if(![...a.searchParams].every(([k,v])=>b.searchParams.getAll(k).includes(v)))return false;
+  if(!a.hash)return true;                       // 目标是应用入口，实际带上默认路由也算到达
+  const ha=parseHash(a),hb=parseHash(b);
+  if(ha.path==='/')return true;                 // 目标就是应用根路由#/，进入任意子路由都算到达
+  return ha.path===hb.path&&[...ha.params].every(([k,v])=>hb.params.getAll(k).includes(v));
+ }catch{return false;}
 }
 function navigationEvidence(t,o){
  const seen=[...(t.visited_urls||[]),o?.url].filter(Boolean);
