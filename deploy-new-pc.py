@@ -212,14 +212,9 @@ def step_holder(node: str):
     if port_listening(WS_PORT):
         warn("17902 被非同类进程占用且无 health 接口——请先处理（脚本第 2 步会尝试清理）")
     ext_dir = EXT_DIR.replace("\\", "/")
-    # cmd start 让它拥有独立控制台：stdin 不会 EOF，父进程退出不影响它。
-    # 注意必须用 Popen + DEVNULL：capture_output/run 会把管道句柄传给 start
-    # 拉起的常驻实例，Python 端等管道 EOF 永远等不到 → 脚本在第 4 步卡死。
-    subprocess.Popen(
-        f'cmd /c start "" /min cmd /c "set BAGENT_WS_PORT={WS_PORT}&& set BROWSER_AGENT_EXT_DIR={ext_dir}&& '
-        f'"{node}" "{MCP_SCRIPT}" 2> "{os.path.join(MCP_DIR, "holder.log")}"',
-        shell=True,
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # cmd start 让它拥有独立控制台：stdin 不会 EOF，父进程退出不影响它
+    run(f'cmd /c start "" /min cmd /c "set BAGENT_WS_PORT={WS_PORT}&& set BROWSER_AGENT_EXT_DIR={ext_dir}&& '
+        f'"{node}" "{MCP_SCRIPT}" 2> "{os.path.join(MCP_DIR, "holder.log")}"')
     for _ in range(15):
         time.sleep(1)
         try:
@@ -251,10 +246,7 @@ def step_verify():
             probed = True
             chrome = os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe")
             if os.path.isfile(chrome):
-                # 同 step_holder：start 拉起的 Chrome 会继承管道，必须 DEVNULL，否则卡死
-                subprocess.Popen(f'cmd /c start "" "{chrome}" about:blank', shell=True,
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL)
+                run(f'cmd /c start "" "{chrome}" about:blank')
                 print("  （已打开 Chrome 空白页唤醒扩展；若首次使用请先完成扩展加载步骤 A）")
         time.sleep(3)
     warn("插件未连上。请确认：① Chrome 已按 README 步骤 A 加载扩展并重启；② 扩展详情页里无错误")

@@ -24,26 +24,6 @@ function venusCoord(text){
 }
 const {currentTimeContext,imageOf,evidence,navigationRequirements,matchesNavigation,navigationEvidence,observedLinks,accessibilityText,relevantNavigationLinks,rememberSource,knownNavigation,failedLinkRecovery}=BrowserAgentPolicy;
 const {simpleSearchProof}=BrowserAgentFinish;
-// 详细指令检测：调用方已给出完整执行要素时，内部模型规划冗余且慢（40s+43s replan），
-// 还会发明指令里没有的验收标准。命中 → 指令原文当计划，不调 planner。
-function detailedInstruction(instruction){
- const s=String(instruction||'');
- if(s.length<40)return false;
- const hasUrl=/https?:\/\//.test(s);
- const actionWords=(s.match(/打开|点击|选择|输入|填写|找到|进入|确认|下载|导出|预定|预订|创建|勾选|提交|发送|设置/g)||[]);
- const hasFields=/(?:主题|会议名?称?|时间|标题|名称|日期|地点|参会|密钥?码?)\s*[：:]\s*\S/.test(s)||/(?:主题|会议名?称?|时间|标题|名称|日期|地点|参会|密钥?码?)[^\n，。]{0,8}[\u300c\u201c]/.test(s)||/^\s*[-*·•]\s+/m.test(s)||/^\s*\d+[.、）)]\s+/m.test(s);
- return hasUrl&&actionWords.length>=2&&hasFields;
-}
-function planFromInstruction(instruction,requiresDownload){
- const text=String(instruction||'').trim();
- let lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
- if(lines.length<=1){lines=text.split(/(?<=[。；;])/).map(x=>x.trim()).filter(x=>x.length>4);if(lines.length<=1)lines=[text];}
- if(lines.length>32)lines=lines.slice(0,32);
- const steps=lines.map((goal,i)=>({id:'s-'+(i+1),goal:goal.slice(0,2000),doneWhen:goal.slice(0,2000)}));
- const criteria=[{id:'original-task',kind:'page',description:text.slice(0,3800),required:true}];
- if(requiresDownload)criteria.push({id:'required-download',kind:'download',description:'取得与当前任务关联的真实下载完成回执。',required:true});
- return BrowserAgentContracts.validatePlan({schemaVersion:BrowserAgentContracts.PLAN_VERSION,revision:1,objective:text.slice(0,3800),steps,completion:{description:text.slice(0,3800),criteria},knowledgeRefs:[]});
-}
 
 class Runtime {
  constructor({storage,knowledgeProvider,finishService,fetcher=globalThis.fetch.bind(globalThis),emit=()=>{},keepAlive=()=>{}}){this.storage=storage;this.fetcher=fetcher;this.emit=emit;this.keepAlive=keepAlive;this.tasks={};this.inflight=new Map();this.controllers=new Map();this.loaded=false;this.modelClient=new BrowserAgentModelClient.Client({fetcher:(...args)=>this.fetcher(...args),keepAlive:()=>this.keepAlive()});
@@ -111,8 +91,7 @@ class Runtime {
    const t={task_id:crypto.randomUUID(),create_key:args.idempotency_key,instruction:args.instruction,allowed_origins:args.allowed_origins,schemas:args.tool_schemas,profiles:copy(profiles),state:'running',step:0,max_steps:Math.min(args.max_steps||40,100),deadline:Date.now()+(args.timeout_s||1800)*1000,calls:[],reviews:[],sources:[],memory:[],downloads:[],responses:{},revision:0,paused:false,runtime:args.runtime,requires_download:/(?:下载|导出|保存|download|export|save)/i.test(args.instruction.replace(/(?:不(?:需要|要求|用|必|要)?|无需)(?:下载|导出|保存)|(?:do not|don't|no need to) (?:download|export|save)/gi,''))};
    const completed=Object.values(this.tasks).filter(x=>['completed','failed','cancelled'].includes(x.state));for(const old of completed.slice(0,Math.max(0,Object.keys(this.tasks).length-5)))delete this.tasks[old.task_id];
    this.tasks[t.task_id]=t;this.memory.initialize(t);await this.save();
-   if(detailedInstruction(t.instruction)){t.plan=planFromInstruction(t.instruction,t.requires_download);t.planStepIndex=0;t.fast_plan=true;}
-   else try{t.plan=await this.planner.createPlan(t,null);t.planStepIndex=0;t.requires_download=t.requires_download||t.plan.completion.criteria.some(c=>c.required&&c.kind==='download');if(t.requires_download&&!t.plan.completion.criteria.some(c=>c.kind==='download'))t.plan.completion.criteria.push({id:'required-download',kind:'download',description:'取得与当前任务关联的真实下载完成回执。',required:true});}
+   try{t.plan=await this.planner.createPlan(t,null);t.planStepIndex=0;t.requires_download=t.requires_download||t.plan.completion.criteria.some(c=>c.required&&c.kind==='download');if(t.requires_download&&!t.plan.completion.criteria.some(c=>c.kind==='download'))t.plan.completion.criteria.push({id:'required-download',kind:'download',description:'取得与当前任务关联的真实下载完成回执。',required:true});}
    catch(error){if(!t.paused&&t.state!=='cancelled'){t.state='waiting_user';t.waiting_reason='首次纯文本规划未完成：'+(error.modelError?.message||error.safeCode||'planning_unavailable');}}
    await this.save();return this.public(t);
   }
@@ -127,7 +106,7 @@ class Runtime {
    // Receipt is a transport fact, not whole-task acceptance. Let decision handle extra requirements.
    return {task_id:t.task_id,state:t.state,download_reconciliation:{accepted:true,verification_status:'received',reason:'下载传输已完成；继续核对任务要求'}};
   }
-  if(tool==='browser_task_resume'){if(args.action_result&&args.action_result.action_id===t.pending_action?.action_id){t.last_result=copy(args.action_result);t.reviewPending=true;}t.paused=false;t.revision=(t.revision||0)+1;this.controllers.set(t.task_id,new AbortController());t.state=t.reviewPending?'observing':'running';t.waiting_reason='';if(!t.reviewPending){t.pending_action=null;t.before=null;}if(!t.plan){if(detailedInstruction(t.instruction)){t.plan=planFromInstruction(t.instruction,t.requires_download);t.planStepIndex=0;t.fast_plan=true;}else try{t.plan=await this.planner.createPlan(t,null);t.planStepIndex=0;t.requires_download ||= t.plan.completion.criteria.some(c=>c.required&&c.kind==='download');if(t.requires_download&&!t.plan.completion.criteria.some(c=>c.kind==='download'))t.plan.completion.criteria.push({id:'required-download',kind:'download',description:'取得与当前任务关联的真实下载完成回执。',required:true});}catch(error){if(!t.paused&&t.state!=='cancelled'){t.state='waiting_user';t.waiting_reason='首次纯文本规划未完成：'+(error.modelError?.message||error.safeCode||'planning_unavailable');}}}await this.save();return this.public(t);}
+  if(tool==='browser_task_resume'){if(args.action_result&&args.action_result.action_id===t.pending_action?.action_id){t.last_result=copy(args.action_result);t.reviewPending=true;}t.paused=false;t.revision=(t.revision||0)+1;this.controllers.set(t.task_id,new AbortController());t.state=t.reviewPending?'observing':'running';t.waiting_reason='';if(!t.reviewPending){t.pending_action=null;t.before=null;}if(!t.plan){try{t.plan=await this.planner.createPlan(t,null);t.planStepIndex=0;t.requires_download ||= t.plan.completion.criteria.some(c=>c.required&&c.kind==='download');if(t.requires_download&&!t.plan.completion.criteria.some(c=>c.kind==='download'))t.plan.completion.criteria.push({id:'required-download',kind:'download',description:'取得与当前任务关联的真实下载完成回执。',required:true});}catch(error){if(!t.paused&&t.state!=='cancelled'){t.state='waiting_user';t.waiting_reason='首次纯文本规划未完成：'+(error.modelError?.message||error.safeCode||'planning_unavailable');}}}await this.save();return this.public(t);}
   if(tool!=='browser_task_advance')throw fail('unsupported_tool');
   if(this.inflight.has(t.task_id))return this.inflight.get(t.task_id);
   const revision=t.revision;

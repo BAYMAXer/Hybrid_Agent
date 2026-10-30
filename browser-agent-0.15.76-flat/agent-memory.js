@@ -20,14 +20,11 @@
     recordReview(task,observation,review) {
       return this.append(task,'review',{step:task.step,planStepId:review.completed_step_id||task.pending_action?.plan_step_id,actionId:task.pending_action?.action_id,observationId:observation.snapshot_id,status:review.status,summary:review.reason||review.code||'动作核查已返回。',action:task.pending_action?JSON.parse(JSON.stringify(task.pending_action)):undefined,execution:task.last_result?JSON.parse(JSON.stringify(task.last_result)):undefined,...(review.subgoal?{subgoal:JSON.parse(JSON.stringify(review.subgoal))}:{}),...(review.code?{errorCode:review.code}:{})});
     }
-    // records：详细记录条数（含 action 参数/execution 回执/subgoal 证据，每条 ~1.5KB）。
-    // 决策输入用小值（5）：快照里的 action_history 已覆盖全部历史的压缩摘要，
-    // 详细副本只保留最近几步供连续性；public() 诊断视图用默认 20。
-    context(task,{records=20}={}){
+    context(task){
       const memory=new BrowserAgentEvidence.StructuredMemory(task.instruction);
       for(const record of task.memory||[])if(record.kind==='review')memory.recordOutcome({step:record.step??null,subtask_id:record.planStepId,action:BrowserAgentPolicy.normalizeAction(record.action),summary:record.summary,reason:record.summary,executed:record.execution?.status==='executed'?true:record.execution?.dispatched===false||record.execution?.status==='rejected'?false:'unknown',signal:{passed:'success',failed:'failure',unconfirmed:'unconfirmed'}[record.status]||'pending',observation_id:record.observationId});
       const steps=(task.plan?.steps||[]).map((step,index)=>({...step,status:index<(task.planStepIndex||0)?'completed':index===(task.planStepIndex||0)?'running':'pending',review:task.acceptedSteps?.[step.id],observation_id:task.acceptedSteps?.[step.id]?.observation_id}));
-      return {...memory.snapshot({steps,current_index:task.planStepIndex||0}),records:task.memory.slice(-records)};
+      return {...memory.snapshot({steps,current_index:task.planStepIndex||0}),records:task.memory.slice(-20)};
     }
     observe(task,observation) {
       const dataUrl=BrowserAgentPolicy.imageOf(observation);if(!dataUrl)return;
