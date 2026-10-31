@@ -365,6 +365,7 @@ function pageBridge(operation, args = {}) {
   if (operation === 'input_guard') {
     check();
     let element = active();
+    let before = String(element?.isContentEditable ? element.textContent : element?.value ?? '').trim();
     // 打字：按 ref 用 JS 直接聚焦并全选目标（与原版 native_prepare 一致，不靠物理点击）
     if (args.ref) {
       let target = state.nodes.get(args.ref)?.element;
@@ -377,19 +378,25 @@ function pageBridge(operation, args = {}) {
         if (target.matches?.('input,textarea') || target.isContentEditable) {
           try {
             target.focus({preventScroll: true});
-            // 显式清空，确保后续 insertText 是「替换」而不是「追加」（select 对部分自定义组件不生效）
-            if (target.tagName === 'INPUT' && !['checkbox','radio','file','range','color','button','submit','reset','image','hidden'].includes(target.type)) {
-              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(target, '');
-              target.dispatchEvent(new Event('input', {bubbles: true}));
-            } else if (target.tagName === 'TEXTAREA') {
-              Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(target, '');
-              target.dispatchEvent(new Event('input', {bubbles: true}));
-            } else if (target.isContentEditable) {
-              target.textContent = '';
+            // 清空之前先记住原值：后面的 dateLike 判定要靠它（清空之后值就空了，看不出是不是日期框）
+            before = String(target.value ?? target.textContent ?? '').trim();
+            // 显式清空，确保后续 insertText 是「替换」而不是「追加」（select 对部分自定义组件不生效）。
+            // clear:false 表示模型明确要在现有内容上续写（例如搜索框追加筛选词），此时保留原值。
+            if (args.clear !== false) {
+              if (target.tagName === 'INPUT' && !['checkbox','radio','file','range','color','button','submit','reset','image','hidden'].includes(target.type)) {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(target, '');
+                target.dispatchEvent(new Event('input', {bubbles: true}));
+              } else if (target.tagName === 'TEXTAREA') {
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(target, '');
+                target.dispatchEvent(new Event('input', {bubbles: true}));
+              } else if (target.isContentEditable) {
+                target.textContent = '';
+              }
             }
             target.select?.();
           } catch {}
           element = active();
+          state.lastTyped = {ref: args.ref, element: target};
         }
       }
     }
@@ -398,13 +405,73 @@ function pageBridge(operation, args = {}) {
     if (!element || (!element.matches('input,textarea') && !element.isContentEditable) ||
       (element.tagName === 'INPUT' && ['file', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'range', 'color', 'hidden'].includes(element.type))) throw new Error('INPUT_NOT_FOCUSED: 当前没有可输入控件');
     if (element.disabled || element.readOnly) throw new Error('INPUT_DISABLED: 控件不可编辑');
-    return {platform: navigator.platform, role: role(element)};
+    // dateLike：日期/时间选择器（Element Plus el-date-editor、antd picker 等）把输入文本放在
+    // 组件内部的 userInput 里，只有回车/失焦/面板选中才会写回模型值；仅派发 input+change
+    // 只改显示文本，提交时用的还是旧值（现象：日期看着对，创建却报「不能预约过去时间」）。
+    // 上层据此在输入后补一次真实回车，让组件收下值。关键：用 before（清空前的原值）判断，
+    // 只看当前值会永远是空串，日期框就会被漏判（这是上一版 auto_commit 没触发的直接原因）。
+    const current = String(element.isContentEditable ? element.textContent : element.value ?? '').trim();
+    const traits = [element.getAttribute?.('placeholder'), element.getAttribute?.('aria-label'), element.getAttribute?.('name'), element.getAttribute?.('id'), element.className, element.type].filter(Boolean).join(' ');
+    const looksMoment = value => /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(value) || /^\d{1,2}:\d{2}(?::\d{2})?$/.test(value);
+    const dateLike = Boolean(
+      element.closest?.('[class*="date-editor"],[class*="datepicker"],[class*="date-picker"],[class*="timepicker"],[class*="time-picker"],[class*="el-date"],[class*="el-time"],[class*="ant-picker"],[class*="picker-panel"]') ||
+      ['date', 'time', 'datetime-local', 'month', 'week'].includes(String(element.type || '').toLowerCase()) ||
+      /日期|时间|date|time/i.test(traits) ||
+      looksMoment(before) || looksMoment(current));
+    return {platform: navigator.platform, role: role(element), value: current, before, dateLike};
   }
   if (operation === 'press_guard') {
     check();
     const element = active();
     if (element?.tagName === 'IFRAME' || sensitive(element)) throw new Error('SENSITIVE_INPUT: 密码、验证码及 iframe 输入请手动操作');
     return {platform: navigator.platform};
+  }
+  // 输入收尾：CDP 的 Input.insertText 只改 DOM 文本，受控组件（Element/Ant 等）常在下一帧
+  // 用模型里的旧值把 input.value 覆盖回去，于是出现「框里显示对、提交的是旧值」——
+  // 典型症状就是「日期明明填了明天，创建却提示不能预约过去时间」。
+  // 这里在输入后立刻核对 DOM 值，不一致就整值重写，并补发 input + change 让组件收下新值。
+  if (operation === 'type_settle') {
+    check();
+    const wanted = String(args.text ?? '');
+    const append = args.mode === 'append';
+    const editable = element => Boolean(element?.isConnected && element.ownerDocument === document &&
+      (element.matches?.('input,textarea') || element.isContentEditable));
+    let element = args.ref ? state.nodes.get(args.ref)?.element : null;
+    if (!editable(element)) element = state.lastTyped?.element;
+    if (!editable(element)) element = active();
+    if (!editable(element)) return {applied: false, corrected: false, value: null, reason: 'INPUT_NOT_FOCUSED'};
+    const disabled = element.tagName === 'INPUT' && ['file','checkbox','radio','button','submit','reset','image','range','color','hidden'].includes(element.type);
+    if (disabled) return {applied: false, corrected: false, value: null, reason: 'INPUT_NOT_EDITABLE'};
+    const read = () => element.isContentEditable ? (element.textContent || '') : String(element.value ?? '');
+    const write = value => {
+      if (element.isContentEditable) element.textContent = value;
+      else if (element.tagName === 'TEXTAREA') Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(element, value);
+      else Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(element, value);
+      element.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+    };
+    const current = read();
+    // append 模式（clear:false / browser_insert_text）只在文本确实没进去时才补写，避免把中间插入的结果改成尾部拼接。
+    const expected = append ? (current.includes(wanted) ? current : current + wanted) : wanted;
+    let corrected = false;
+    if (current !== expected) { write(expected); corrected = true; }
+    // 显式 change：日期/时间选择器只有在 change 时才解析 userInput 并写回组件模型。
+    element.dispatchEvent(new Event('change', {bubbles: true}));
+    let value = read();
+    if (value !== expected) { write(expected); value = read(); corrected = true; }
+    state.lastTyped = {ref: args.ref, element};
+    return {applied: true, corrected, value: String(value ?? ''), expected, mode: append ? 'append' : 'replace', ref: args.ref ?? null};
+  }
+  // 只读回读：用于输入提交后确认组件没有把值回填成旧值（不写、不派发事件）。
+  if (operation === 'type_state') {
+    check();
+    const usable = element => Boolean(element?.isConnected && element.ownerDocument === document &&
+      (element.matches?.('input,textarea') || element.isContentEditable));
+    let element = args.ref ? state.nodes.get(args.ref)?.element : null;
+    if (!usable(element)) element = state.lastTyped?.element;
+    if (!usable(element)) element = active();
+    if (!usable(element)) return {value: null, editable: false};
+    const value = element.isContentEditable ? (element.textContent || '') : String(element.value ?? '');
+    return {value, editable: true, focused: document.activeElement === element};
   }
   if (operation === 'select') {
     check();

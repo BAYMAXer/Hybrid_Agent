@@ -75,9 +75,15 @@
       if(!judged.ok)return result('unknown','判定模型调用未完成，不能作为验收失败或成功。',{error:judged.error,modelMeta:judged.meta});
       const answer=judged.data?.answers?.status;
       if(!answer||!['passed','failed','pending','unknown'].includes(answer.value))return result('unknown','判定结果不符合验收格式。',{error:{code:'INVALID_RESPONSE',message:'Invalid finish judgment.',retryable:false},modelMeta:judged.meta});
-      checks.push({id:'whole-task-model',status:answer.value,reason:answer.reason});
+      // 判定模型有时只回状态不回理由（1d1523cd 就是空理由，界面只剩「已返回独立验收结果。」）；
+      // 空理由时自己拼一条，把必需完成条件和当前页面写进去，用户才知道卡在哪。
+      const judgedReason=String(answer.reason||'').trim();
+      const requiredList=plan.completion.criteria.filter(c=>c.required).map(c=>String(c.description||'').trim().slice(0,80)).filter(Boolean);
+      const fallbackReason=answer.value==='passed'?'独立验收通过。'
+       :`独立验收判为「${answer.value}」但判定模型没有给出理由；必需完成条件：${requiredList.join('；').slice(0,400)||'（计划未列出）'}；当前页面：${String(request.observation.url||'').slice(0,200)}。请核对上述条件是否真的满足。`;
+      checks.push({id:'whole-task-model',status:answer.value,reason:judgedReason||fallbackReason});
       // B computes this proof itself; A cannot pass a proposed success flag.
-      return result(answer.value,answer.reason||'已返回独立验收结果。',{modelMeta:judged.meta,...(proof?{codeProof:proof}:{})});
+      return result(answer.value,judgedReason||fallbackReason,{modelMeta:judged.meta,...(proof?{codeProof:proof}:{})});
     }
   }
   globalThis.BrowserAgentFinish={FinishService,simpleSearchProof};

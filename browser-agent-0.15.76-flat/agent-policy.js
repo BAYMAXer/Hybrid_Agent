@@ -182,6 +182,28 @@ function knownNavigation(t,o,url){
  return [...supplied,...(t.visited_urls||[]),...(t.known_links||[]),...observedLinks(o),o.url,...knowledge].some(x=>{try{return new URL(x).href===u.href;}catch{return false;}});
 }
 
+// 页面表单校验文案：出现这些提示说明「点提交」不会成功，必须先修数据。
+// 典型：日期显示正确但组件内部值没更新 → 创建时提示「在线会议不能预约过去时间」。
+const FORM_ERROR_TEXT=/(?:不能预约过去时间|不能预约过去|不能选择过去|过去时间|无效时间|时间无效|不能早于|早于开始时间|结束时间不能|开始时间不能|日期格式|格式不正确|请选择(?:开始|结束)?(?:日期|时间)|不能为空|必填项)/;
+function pageValidationError(o){
+  for(const raw of String(o?.visible_text||'').split('\n')){
+    const line=raw.trim();
+    if(!line||line.length>200)continue;
+    const match=line.match(FORM_ERROR_TEXT);
+    if(!match)continue;
+    return line.slice(match.index,match.index+48).replace(/[|｜]\s*$/,'').trim();
+  }
+  return null;
+}
+// 决策理由里用「」引起来的通常是它自认为的目标控件名；用来核对 ref 是否指对了元素。
+function quotedLabels(value){
+  const found=[];
+  for(const match of String(value||'').matchAll(/[「『"“]([^」』"”]{2,24})[」』"”]/g)){
+    const label=match[1].trim();
+    if(label&&!found.includes(label))found.push(label);
+  }
+  return found;
+}
 function failedLinkRecovery(t,o,review){
  const a=t.pending_action;
  if(t.requires_download||t.last_result?.status!=='executed'||review?.status!=='failed'||a?.tool!=='browser_click'||!t.before||o.url!==t.before.url||!/进入|打开|导航|visit|open|navigate/i.test(a.reason||'')){t.link_failure_streak=null;return null;}
@@ -194,5 +216,5 @@ function failedLinkRecovery(t,o,review){
  t.recovered_links.push(key);return {url,reason:'连续两次链接点击已派发但未跳转，独立核查均失败；改用该链接已观察到的真实 URL 导航，不再重复点击。'};
 }
 
-globalThis.BrowserAgentPolicy={currentTimeContext,imageOf,tabContext,evidence,navigationRequirements,matchesNavigation,navigationEvidence,observedLinks,accessibilityText,relevantNavigationLinks,rememberSource,knownNavigation,failedLinkRecovery,assertCurrent,nodes,normalizeObservation,normalizeAction,pagePending,fingerprint,localEffect,subgoalEvidence,preflightEvidence,preflightCandidate,recoverySelection,recoveryFingerprint,boundState};
+globalThis.BrowserAgentPolicy={currentTimeContext,imageOf,tabContext,evidence,navigationRequirements,matchesNavigation,navigationEvidence,observedLinks,accessibilityText,relevantNavigationLinks,rememberSource,knownNavigation,failedLinkRecovery,pageValidationError,quotedLabels,assertCurrent,nodes,normalizeObservation,normalizeAction,pagePending,fingerprint,localEffect,subgoalEvidence,preflightEvidence,preflightCandidate,recoverySelection,recoveryFingerprint,boundState};
 })();

@@ -1191,7 +1191,7 @@ async function perform(action,run) {
   }
   if(layoutRejected){s.recoveryCount=(s.recoveryCount||0)+1;progress('observing','重新观察并核对目标','未派发旧动作 · 自动恢复 '+s.recoveryCount+'/3');}
   else if(status==='executed')s.recoveryCount=0;
-  s.ledger[action.action_id]={status,action:clone(action),time:new Date().toISOString(),...(failureInfo?{diagnostic:clone(failureInfo.diagnostic),...(typeof failureInfo.dispatched==='boolean'?{dispatched:failureInfo.dispatched}:{})}:{}),...(downloadScope?{download_intent:downloadScope.explicit===true}:{}),...(error?{error}:{})};
+  s.ledger[action.action_id]={status,action:clone(action),time:new Date().toISOString(),...(executionReceipt?.result?{native_result:(({status,method,ok,typed_value,value_corrected,value_mismatch,auto_commit,url,title})=>({status,method,ok,typed_value,value_corrected,value_mismatch,auto_commit,url,title}))(executionReceipt.result)}:{}),...(failureInfo?{diagnostic:clone(failureInfo.diagnostic),...(typeof failureInfo.dispatched==='boolean'?{dispatched:failureInfo.dispatched}:{})}:{}),...(downloadScope?{download_intent:downloadScope.explicit===true}:{}),...(error?{error}:{})};
   s.result={...(executionReceipt?clone(executionReceipt):{}),action_id:action.action_id,status,...(failureInfo?{error_code:failureInfo.code,error_phase:failureInfo.diagnostic.phase,execution_diagnostic:clone(failureInfo.diagnostic),...(typeof failureInfo.dispatched==='boolean'?{dispatched:failureInfo.dispatched}:{})}:{}),...(error?{error}:{}),...(reusedDownload?{dispatched:false,reused_download:clone(reusedDownload),reason:'相同链接已有完成下载回执；未重复点击，请继续其他要求或请求验收。'}:{})};
   s.pendingAction=null;s.approvedAction=null;
   log('action',action.tool+': '+status+' (dispatch is not effect verification).');

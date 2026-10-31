@@ -246,19 +246,38 @@ class AgentLoop {
   // 同一目标被反复点击却毫无变化时，把「换招」写进决策输入，而不是等熔断后直接停。
   const retry_hint=(()=>{
    const budget=Object.entries(t.clickBudget||{});
-   if(!budget.length)return null;
+   const hints=[];
+   if(t.last_result?.value_mismatch===true)hints.push('上一次输入没有真正落值：输入框最终值与你输入的目标值不一致。改用 browser_type 重新输入一次（日期 YYYY-MM-DD、时间 HH:mm），输入后必须回车或用 page 的 change/失焦让组件收下值，再回读输入框确认。');
+   const pageError=P.pageValidationError(o);
+   if(pageError)hints.push(`页面当前存在校验错误：「${pageError}」。不要重复点提交按钮：先逐项核对主题、开始日期、开始时间、结束日期、结束时间，尤其确认日期/时间是否真的写进了控件（只看到输入框文本不足以证明），修正后再提交。`);
+   if(!budget.length)return hints.length?hints.join(' '):null;
    budget.sort((a,b)=>(b[1]?.count||0)-(a[1]?.count||0));
    const [ref,entry]=budget[0];
-   if(!entry||(entry.count||0)<2)return null;
-   return `目标 ${ref} 已被点击 ${entry.count} 次，页面均无变化。不要再点它：改用 browser_type 在对应输入框直接输入值（日期/时间可输入 2026-10-31、14:00 后回车），或点击弹层里的「确定/OK」按钮让选择生效，必要时先滚动使其可见。`;
+   if(entry&&(entry.count||0)>=2)hints.push(`目标 ${ref} 已被点击 ${entry.count} 次，页面均无变化。不要再点它：改用 browser_type 在对应输入框直接输入值（日期/时间可输入 2026-10-31、14:00 后回车），或点击弹层里的「确定/OK」按钮让选择生效，必要时先滚动使其可见。`);
+   return hints.length?hints.join(' '):null;
   })();
-  const input={...P.currentTimeContext(),task:t.instruction,retry_hint,known_navigation_links:P.relevantNavigationLinks(t,t.instruction),navigation_requirements:P.navigationEvidence(t,o),plan:t.plan,observed_pages,route,allowed_origins:t.allowed_origins,observation:P.evidence(o),downloads:t.downloads,last_action:t.pending_action,action_result:t.last_result,review,tools:t.schemas};
+  const input={...P.currentTimeContext(),task:t.instruction,retry_hint,known_navigation_links:P.relevantNavigationLinks(t,t.instruction),navigation_requirements:P.navigationEvidence(t,o),plan:t.plan,observed_pages,route,allowed_origins:t.allowed_origins,observation:P.evidence(o),downloads:t.downloads,last_action:t.pending_action,action_result:t.last_result,review,page_error:P.pageValidationError(o),tools:t.schemas};
   let d;
   const CLICK_TOOLS=['browser_click','browser_visual_click','browser_double_click','browser_visual_double_click'];
   for(let attempt=0;attempt<3;attempt++){
    try{
     d=await this.context.decide(t,o,route,input);P.assertCurrent(t,revision);
-    if(d?.finish===true){if(typeof d.answer!=='string'||!d.answer.trim())throw fail('invalid_decision');}
+    if(d?.finish===true){
+     if(typeof d.answer!=='string'||!d.answer.trim())throw fail('invalid_decision');
+     // 计划里还有未完成的步骤时不允许声明完成：模型经常在第 3、5 步就 finish，
+     // 整任务验收只能判证据不足（1d1523cd 就是这样卡在 waiting_user 的）。
+     // 同一个未完成步骤只拦一次，避免模型反复 finish 造成死循环。
+     const step=C.currentStep(t);
+     if(step){
+      const key='finish:'+step.id;t.finishGate=t.finishGate||{};
+      if(!t.finishGate[key]){
+       t.finishGate[key]=1;
+       const error=fail('finish_with_pending_step');
+       error.detail={step:step.id,goal:String(step.goal||'').slice(0,160),done_when:String(step.doneWhen||'').slice(0,160)};
+       throw error;
+      }
+     }
+    }
     else if(typeof d?.wait_user!=='string'){
      if(route.mode==='finish')throw fail('invalid_decision');
      this.validateAction(t,o,d);
@@ -273,9 +292,15 @@ class AgentLoop {
      t.waiting_reason=`目标 ${String(d?.arguments?.target||'')} 连续被点击且页面没有任何变化，已停止重复点击。该控件可能需要先展开菜单/先滚动到可见，或应在输入框直接输入值；请人工确认页面后继续。`;
      return this.public(t);
     }
-    if(attempt===2||!['invalid_decision','invalid_json','unobserved_navigation','repeated_target'].includes(error.safeCode))throw error;
-    input.format_feedback=error.safeCode==='repeated_target'
+    if(attempt===2||!['invalid_decision','invalid_json','unobserved_navigation','repeated_target','target_name_mismatch','form_error_pending','finish_with_pending_step'].includes(error.safeCode))throw error;
+    input.format_feedback=error.safeCode==='target_name_mismatch'
+     ?{error:'target_name_mismatch',instruction:`ref=${error.detail?.ref} 指向的控件实际名称是「${error.detail?.actual}」，与这次决策声称的「${error.detail?.claimed}」不一致。请重新核对该控件名称/href 后再决定；要找的是「${error.detail?.claimed}」，不要点这个 ref。`}
+     :error.safeCode==='form_error_pending'
+     ?{error:'form_error_pending',instruction:`页面正在报「${error.detail?.error}」，现在点「${error.detail?.target}」只会得到同样的报错，本次未执行。必须先修正字段：核对开始/结束日期与开始/结束时间四个输入框的完整值是否与任务目标完全一致；如果显示正确但仍报错，说明值没有写进控件，改用 browser_type 重新输入该字段（clear:true），输入后回车或用失焦让控件收下值，再提交。`}
+     :error.safeCode==='repeated_target'
      ?{error:'repeated_target',instruction:'该目标已被点击多次且页面没有任何变化，禁止再次点击它。必须换一种做法：改用 browser_type 直接输入值（日期/时间可输入 2026-10-31、14:00 后回车）、点击弹层里的「确定/OK」、先滚动使其可见，或直接 browser_navigate 到目标页。'}
+     :error.safeCode==='finish_with_pending_step'
+     ?{error:'finish_with_pending_step',instruction:`计划里还有未完成的步骤 ${error.detail?.step}（${error.detail?.goal}），这次 finish 没有执行。请先完成这一步并拿到页面证据（doneWhen：${error.detail?.done_when}）——例如结束日期/结束时间还没改成目标值，或者还没点「创建/提交」按钮真正提交。确认该步骤已完成、并能给出对应页面证据后，再请求 finish。`}
      :{error:error.safeCode,instruction:'上一响应未通过格式或模式校验，没有执行。请按当前模式及schema修正，禁止旧引用、猜测路径或重复副作用。'};}
   }
   if(d.finish===true){
@@ -340,6 +365,31 @@ class AgentLoop {
   const schema=t.schemas[d?.tool];if(!schema||!d.arguments||typeof d.arguments!=='object'||Array.isArray(d.arguments))throw fail('invalid_decision');
   if(['browser_switch_tab','browser_close_tab'].includes(d.tool)&&!(o.task_tabs||[]).some(tab=>(tab.tab_id??tab.id)===d.arguments.tab_id))throw fail('invalid_decision');
   if(['browser_navigate','browser_new_tab'].includes(d.tool)){let u;try{u=new URL(d.arguments.url);}catch{throw fail('invalid_decision');}if((!t.allowed_origins.includes('*')&&!t.allowed_origins.includes(u.origin))||!['http:','https:'].includes(u.protocol)||u.username||u.password)throw fail('invalid_decision');if(!P.knownNavigation(t,o,u.href))throw fail('unobserved_navigation');}
+  // 目标身份核对：决策理由写「会议预订」，ref 却指到相邻的「政策文件直通车」，
+  // 会让整轮任务跑偏（01dc6ab8 就是这样白跑 29 秒）。名称明显对不上时拒绝一次，
+  // 并把该 ref 的真实名称回报给模型，让它重新核对；同一组合只拦一次，避免死循环。
+  if(['browser_click','browser_visual_click','browser_double_click','browser_visual_double_click'].includes(d.tool)){
+   const ref=String(d.arguments?.target||'');
+   const node=P.nodes(o).find(n=>n.ref===ref);
+   const name=String(node?.name||'').trim();
+   const quoted=P.quotedLabels(`${d.reason||''} ${d.summary||''}`).filter(label=>label.length>=2&&label.length<=16);
+   if(node&&name&&quoted.length&&!quoted.some(label=>name.includes(label)||label.includes(name))){
+    const key=`${d.tool}:${ref}:${quoted.join('|')}`;t.nameGuard=t.nameGuard||{};
+    if(!t.nameGuard[key]){t.nameGuard[key]=1;const error=fail('target_name_mismatch');error.detail={ref,actual:name,claimed:quoted[0]};throw error;}
+   }
+  }
+  // 页面已在报校验错误时，重复点同一个提交按钮只会复现同一条报错。
+  // 先拦一次，逼模型去修字段（尤其是「看着对但没写进控件」的日期/时间）。
+  if(['browser_click','browser_visual_click','browser_double_click','browser_visual_double_click'].includes(d.tool)){
+   const ref=String(d.arguments?.target||'');
+   const node=P.nodes(o).find(n=>n.ref===ref);
+   const name=String(node?.name||'').replace(/\s+/g,'');
+   const errorText=P.pageValidationError(o);
+   if(node&&/^(?:创建|提交|确定|确认|保存|预[订定]|发布|立即创建|完成)$/.test(name)&&errorText){
+    const key=`${o.url}|${ref}|${errorText}`;t.submitGuard=t.submitGuard||{};
+    if(!t.submitGuard[key]){t.submitGuard[key]=1;const error=fail('form_error_pending');error.detail={ref,target:name,error:errorText};throw error;}
+   }
+  }
  }
 }
 globalThis.BrowserAgentStrategy={AgentLoop};

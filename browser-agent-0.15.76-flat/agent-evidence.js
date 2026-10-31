@@ -181,6 +181,24 @@ const object = value => value && typeof value === 'object' && !Array.isArray(val
 const text = value => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const stateNames = new Set(['checked', 'selected', 'expanded', 'disabled', 'focused']);
 const checkedRoles = new Set(['checkbox','radio','switch','menuitemcheckbox','menuitemradio']);
+// 地址验收与导航守卫（agent-policy.matchesNavigation）保持同一套语义：
+// 同源 + 同路径 + query 为目标子集 + hash 路由按段比对（目标为应用根路由 #/ 时，进入任意子路由都算到达）。
+// 旧实现用 href 严格相等，SPA 一旦带上默认子路由就永远判不过；反过来只比域名又会把
+// 「同站的其它页面」误判成已到达（本次 01dc6ab8 就是被 w3.huawei.com/next/indexa.html 骗过）。
+function hashParts(value){
+  const raw=String(value||'').replace(/^#/,''),qi=raw.indexOf('?');
+  const path=(qi<0?raw:raw.slice(0,qi)).replace(/\/$/,'')||'/';
+  return {path,params:new URLSearchParams(qi<0?'':raw.slice(qi+1))};
+}
+function sameTarget(expected,actual){
+  if(expected.origin!==actual.origin)return false;
+  if(expected.pathname.replace(/\/$/,'')!==actual.pathname.replace(/\/$/,''))return false;
+  if(![...expected.searchParams].every(([key,value])=>actual.searchParams.getAll(key).includes(value)))return false;
+  if(!expected.hash)return true;
+  const left=hashParts(expected.hash),right=hashParts(actual.hash);
+  if(left.path==='/')return true;
+  return left.path===right.path&&[...left.params].every(([key,value])=>right.params.getAll(key).includes(value));
+}
 function observedState(node,key){
   if(key==='selected'&&checkedRoles.has(node.role)){
     // Planners often call a radio choice "selected". The browser's checked
@@ -229,8 +247,23 @@ function codeReview(step, observation) {
     if (['url_equals', 'url_host'].includes(predicate.kind) && observation?.url) {
       try {
         const actual = new URL(observation.url);
-        const matches = predicate.kind === 'url_equals' ? actual.href === new URL(predicate.url).href : actual.hostname.toLowerCase() === predicate.host.toLowerCase();
-        status = matches ? 'passed' : 'unknown'; reason = matches ? '核对当前页面实际地址' : '当前页面地址与预期不符，交由独立语义核查'; evidence = matches ? [observation.url] : [];
+        if (predicate.kind === 'url_host') {
+          const matches = actual.hostname.toLowerCase() === predicate.host.toLowerCase();
+          status = matches ? 'passed' : 'unknown'; reason = matches ? '核对当前页面实际地址' : '当前页面地址与预期不符，交由独立语义核查'; evidence = matches ? [observation.url] : [];
+        } else {
+          const expected = new URL(predicate.url);
+          const matches = sameTarget(expected, actual);
+          if (matches) {
+            status = 'passed'; reason = '核对当前页面实际地址'; evidence = [observation.url];
+          } else if (expected.origin === actual.origin && expected.pathname.replace(/\/$/, '') !== actual.pathname.replace(/\/$/, '')) {
+            // 同站不同页面：这是确定性证据，不能交给语义核验去「猜」已到达。
+            status = 'failed'; reason = `当前页面路径与目标地址不同（现在是 ${actual.pathname}${actual.hash}），尚未到达子目标要求的页面`;
+          } else {
+            const hashDiffers = expected.origin === actual.origin && Boolean(expected.hash) && hashParts(expected.hash).path !== '/' && hashParts(expected.hash).path !== hashParts(actual.hash).path;
+            status = hashDiffers ? 'failed' : 'unknown';
+            reason = hashDiffers ? `当前页面路由与目标地址不同（现在是 ${actual.pathname}${actual.hash}），尚未到达子目标要求的页面` : '当前页面地址与预期不符，交由独立语义核查';
+          }
+        }
       } catch { /* missing/invalid observation remains unknown */ }
     } else if (predicate.kind === 'text_present') {
       const needle = text(predicate.text);

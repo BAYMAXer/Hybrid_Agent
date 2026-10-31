@@ -76,6 +76,27 @@
         return result.result||{type:'undefined'};
       }finally{clearTimeout(timer);}
     }
+    /** 输入后强制「落值」：CDP insertText 之后核对并重写 DOM 值，避免受控组件把旧值覆盖回去
+     *  （现象：输入框显示新值，提交时用的却是旧日期/旧时间）。mode='append' 对应 clear:false。
+     *  每次写入后隔 200ms 再只读回读一次，确保不是「刚写完就被组件回填」。 */
+    async settleType(ref,text,mode){
+      const wanted=String(text??'');
+      let last=null,corrected=false;
+      for(let attempt=0;attempt<3;attempt++){
+        try{last=await this.bridge('type_settle',{...this.args(),...(ref?{ref}:{}),text:wanted,mode:mode==='append'?'append':'replace'});}
+        catch(_){return {value:null,corrected:false,mismatch:false,skipped:true};}
+        corrected=corrected||last?.corrected===true;
+        if(!last||last.applied===false)break;
+        await new Promise(resolve=>setTimeout(resolve,200));
+        let confirmed=null;
+        try{confirmed=await this.bridge('type_state',{...this.args(),...(ref?{ref}:{})});}
+        catch(_){return {value:last.value,corrected,mismatch:false,skipped:true};}
+        const settled=String(confirmed?.value??'');
+        if(settled===String(last.expected??wanted))return {value:settled,corrected,mismatch:false};
+        // 组件把值回填成旧值：再写一次，最多三轮
+      }
+      return {value:last?.value??null,corrected,mismatch:true};
+    }
     async observe(){
       await this.owner.ensureNativeSession();const epoch=this.owner.epoch;
       const id=crypto.randomUUID(),snapshot=await this.bridge('observe',{observation_id:id}),o={...snapshot,observation_id:id};
@@ -194,17 +215,27 @@
                 await input('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:i});
                 await input('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',clickCount:i});}}
               if(typing){
-                await this.bridge('input_guard',{...this.args(),ref:args.target});
+                const guard=await this.bridge('input_guard',{...this.args(),ref:args.target,clear:args.clear!==false});
                 await input('Input.insertText',{text:args.text});
-                if(args.submit===true){await key('Enter');}
+                // 日期/时间选择器只认回车（或失焦）来解析 userInput；不补这一次回车，
+                // 输入框会显示新日期而组件内部仍是旧值，提交时报「不能预约过去时间」。
+                const autoCommit=args.submit!==true&&guard?.dateLike===true;
+                if(args.submit===true||autoCommit)await key('Enter');
+                if(autoCommit)detail.auto_commit='enter';
+                const settled=await this.settleType(args.target,args.text,args.clear===false?'append':'replace');
+                detail.typed_value=settled.value;detail.value_corrected=settled.corrected;detail.value_mismatch=settled.mismatch;
               }else await this.bridge('native_attention',{...guardArgs,mode:'remember'}).catch(()=>{});
             }
             detail={...detail,x:p.x,y:p.y};
           }
         }else if(action.tool==='browser_insert_text'){
-          await this.bridge('input_guard',this.args());
+          const guard=await this.bridge('input_guard',{...this.args(),clear:args.clear!==false});
           await input('Input.insertText',{text:args.text});
-          if(args.submit===true){await key('Enter');}
+          const autoCommit=args.submit!==true&&guard?.dateLike===true;
+          if(args.submit===true||autoCommit)await key('Enter');
+          if(autoCommit)detail.auto_commit='enter';
+          const settled=await this.settleType(undefined,args.text,args.clear===true?'replace':'append');
+          detail.typed_value=settled.value;detail.value_corrected=settled.corrected;detail.value_mismatch=settled.mismatch;
         }else if(action.tool==='browser_press_key'){
           await this.bridge('press_guard',this.args());await key(args.key);
         }else if(action.tool==='browser_scroll'){

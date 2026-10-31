@@ -14,11 +14,34 @@
     completion:{type:'object',required:['description','criteria'],additionalProperties:false,properties:{description:string,criteria:{type:'array',minItems:1,maxItems:12,items:{type:'object',required:['id','kind','description','required'],additionalProperties:false,properties:{id:{type:'string',minLength:1,maxLength:64},kind:{enum:['page','download']},description:string,required:{type:'boolean'},download:downloadSchema}}}}},
     knowledgeRefs:{type:'array',maxItems:20,items:{type:'object',required:['id','summary'],additionalProperties:false,properties:{id:{type:'string',minLength:1,maxLength:128},summary:string,source:{type:'string',maxLength:4096}}}}
   }};
+  // 只校验域名（url_host）无法证明「已打开目标页面」：起始页常年与目标同域
+  // （本次 01dc6ab8 起始就在 w3.huawei.com/next/indexa.html，导航步被前置核验直接判过，一次导航都没发）。
+  // 步骤文本里已经写明精确网址时，把域名条件升级为地址条件；地址匹配语义见
+  // agent-evidence.js sameTarget（同源+同路径+hash 根路由宽容），不会因为 SPA 默认子路由而永假。
+  function urlInText(value) {
+    const match = String(value || '').match(/https?:\/\/[^\s<>"'`，。；！？、（）【】]+/);
+    if (!match) return null;
+    const trimmed = match[0]
+      .replace(/(\/)(?=在(?:这个|该|此)(?:网页|页面|网站)(?:上)?(?:找到|查找|搜索|点击|选择|打开|帮我|进行|完成)).*$/, '$1')
+      .replace(/[),.;!?]+$/, '');
+    try { const u = new URL(trimmed); return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password ? u.href : null; } catch { return null; }
+  }
+  function strengthenNavigation(plan) {
+    for (const step of plan.steps) {
+      const verification = Array.isArray(step?.verification) ? step.verification : [];
+      if (!verification.some(p => p.kind === 'url_host') || verification.some(p => p.kind === 'url_equals')) continue;
+      const target = urlInText(`${step.goal || ''} ${step.doneWhen || ''}`);
+      if (!target) continue;
+      const upgraded = verification.map(p => p.kind === 'url_host' ? {kind: 'url_equals', url: target} : p);
+      try { step.verification = BrowserAgentEvidence.normalizeVerification(upgraded); } catch { /* keep the original plan shape */ }
+    }
+  }
   function validatePlan(plan) {
     const text=x=>typeof x==='string'&&x.trim().length>0;
     if(!plan||plan.schemaVersion!==PLAN_VERSION||!Number.isInteger(plan.revision)||plan.revision<1||!text(plan.objective)||!Array.isArray(plan.steps)||!plan.steps.length||plan.steps.length>32||!plan.completion||!text(plan.completion.description)||!Array.isArray(plan.completion.criteria)||!plan.completion.criteria.length||plan.completion.criteria.length>12)fail('invalid_plan');
     if(plan.steps.some(s=>!s||!text(s.id)||!text(s.goal)||!text(s.doneWhen))||new Set(plan.steps.map(s=>s.id)).size!==plan.steps.length)fail('invalid_plan');
     for(const step of plan.steps)if(step.verification!==undefined){try{BrowserAgentEvidence.normalizeVerification(step.verification);}catch{fail('invalid_plan');}}
+    strengthenNavigation(plan);
     const criteria=plan.completion.criteria;
     if(criteria.some(c=>!c||!text(c.id)||!['page','download'].includes(c.kind)||!text(c.description)||typeof c.required!=='boolean')||new Set(criteria.map(c=>c.id)).size!==criteria.length||!criteria.some(c=>c.required))fail('invalid_plan');
     if(!Array.isArray(plan.knowledgeRefs)||plan.knowledgeRefs.length>20||plan.knowledgeRefs.some(k=>!text(k?.id)||!text(k?.summary)))fail('invalid_plan');
