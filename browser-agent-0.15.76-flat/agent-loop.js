@@ -69,16 +69,25 @@ class AgentLoop {
   const review={status:'pending',reason};this.record(t,o,review);return review;
  }
  acceptStep(t,o,review){
-  const step=C.currentStep(t);if(!step||review.status!=='passed'||P.pagePending(o))return false;
+  const step=C.currentStep(t);if(!step||review.status!=='passed'||(review.method!=='browser_download'&&P.pagePending(o)))return false;
   t.acceptedSteps ||= {};t.acceptedSteps[step.id]={...review,observation_id:o.snapshot_id};t.planStepIndex++;
   t.checkpoints=[...(t.checkpoints||[]),{stepId:step.id,goal:step.goal,observation:P.evidence(o)}].slice(-32);
   return true;
  }
- async syncSatisfied(t,o){
+  // 当前步骤的下载证据：只看本步骤 download_complete 谓词指向的完成条件。
+  // 已被其它已验收步骤消费过的回执不再重复计入，避免一个文件满足两条下载要求。
+  downloadReview(t){
+   const step=C.currentStep(t),action=t.pending_action;
+   const bound=action&&action.plan_step_id===step?.id&&action.plan_revision===t.plan?.revision;
+   const used=new Set(Object.entries(t.acceptedSteps||{}).filter(([id])=>id!==step?.id).flatMap(([,review])=>review.method==='browser_download'?review.downloadIds||[]:[]));
+   return BrowserAgentDownloads.stepEvidence(step,t.plan,(t.downloads||[]).filter(item=>!used.has(item.download_id)),t.task_id,bound?{actionId:action.action_id}:{});
+  }
+  async syncSatisfied(t,o){
   let semanticCalls=0;const observationEvidence=P.recoveryFingerprint(null,o,null,null);
   for(let count=0;count<32;count++){
-   const step=C.currentStep(t);let proof=P.preflightEvidence(step,o);if(!step)break;
-   if(proof.status!=='passed'&&semanticCalls===0&&t.preflightFrameEvidence!==observationEvidence&&P.preflightCandidate(step,o)){
+   const step=C.currentStep(t);if(!step)break;
+   const download=this.downloadReview(t);let proof=download||P.preflightEvidence(step,o);
+   if(!download&&proof.status!=='passed'&&semanticCalls===0&&t.preflightFrameEvidence!==observationEvidence&&P.preflightCandidate(step,o)){
     const key=t.plan.revision+':'+step.id,signature=P.recoveryFingerprint(step,o,null,null),prior=t.preflightChecks?.[key];
     if(!prior||prior.evidence!==signature&&prior.attempts<2&&!prior.unavailable){
      const result=await this.judge(t,'subgoal',{...P.currentTimeContext(),phase:'precondition',original_task:t.instruction,current_subgoal:step,
@@ -97,6 +106,8 @@ class AgentLoop {
  }
  async subgoal(t,o,effect){
   const step=C.currentStep(t);if(!step)return {status:'passed',reason:'所有子目标已有独立验收记录。',available:true};
+  // 下载步骤由浏览器回执判定，页面文字不参与，也不花判定调用。
+  const download=this.downloadReview(t);if(download)return {...download,action_effect:effect,available:true};
   if(P.pagePending(o)||effect.status==='pending')return {status:'unknown',step_outcome:'pending',action_effect:effect,available:true,reason:'浏览器仍在处理，尚不能核实子目标。'};
   const code=P.subgoalEvidence(step,o);
   if(code.status!=='unknown')return {...code,action_effect:effect,available:true};
@@ -134,12 +145,22 @@ class AgentLoop {
  }
  async review(t,o){
   const prior=t.completedReviews?.[t.pending_action?.action_id];
-  if(prior){t.reviewPending=false;return prior;}
+  // 之前记为未完成/未确认、但下载此刻已完成：必须重新核验，不能复用旧结论。
+  if(prior&&(prior.completed_step_id||this.downloadReview(t)?.status!=='passed')){t.reviewPending=false;return prior;}
   const step=C.currentStep(t),started=Date.now();
   if(t.pending_action?.plan_step_id&&(t.pending_action.plan_step_id!==step?.id||t.pending_action.plan_revision!==t.plan.revision))
    return this.unresolved(t,o,{status:'unknown',code:'ACTION_GOAL_MISMATCH',reason:'待核验动作所属目标与当前计划不一致，不能把动作结果记到另一个子目标。'});
   t.reviewDeadline ||= Math.min(t.deadline,Date.now()+(t.profiles?.verification?.protocol==='systemone'?300000:240000));
+  const download=this.downloadReview(t);
+  if(download?.status==='passed'){
+   this.acceptStep(t,o,download);
+   const review={status:'passed',method:'browser_download',reason:download.reason,completed_step_id:step.id,subgoal:download};
+   this.record(t,o,review);t.reviewPending=false;t.nextObservationAt=null;delete t.unknownEvidence;delete t.reviewDeadline;
+   t.completedReviews=Object.fromEntries([...Object.entries(t.completedReviews||{}),[t.pending_action.action_id,review]].slice(-40));return review;
+  }
   if(Date.now()>=t.reviewDeadline)return this.unresolved(t,o,{status:'unknown',reason:'动作等待预算已经耗尽，不能因再次观察或暂停而重新计时。'});
+  if(download?.status==='pending')return this.wait(t,o,download.reason);
+  if(download?.status==='failed')return this.unresolved(t,o,{...download,reason:download.reason+' 不重复触发下载。'});
   if(t.last_result?.status==='uncertain')return this.reconcileUncertain(t,o);
   if(['rejected','failed'].includes(t.last_result?.status)){
    const review={status:'failed',reason:t.last_result.error||'执行器明确报告失败。',code:'execution_not_confirmed'};this.record(t,o,review);t.completedReviews={...(t.completedReviews||{}),[t.pending_action.action_id]:review};t.reviewPending=false;return review;
@@ -241,6 +262,24 @@ class AgentLoop {
    }
   }
   if(!t.pending_action||review?.completed_step_id)await this.syncSatisfied(t,o);
+  // 当前步骤的下载还在进行/已经失败：先等或先停，不要为此再点一次下载入口。
+  const waitingDownload=this.downloadReview(t);
+  if(waitingDownload&&['pending','failed'].includes(waitingDownload.status)){
+   if(t.pending_action?.plan_step_id!==C.currentStep(t)?.id){t.pending_action=null;t.last_result=null;}
+   t.reviewDeadline ||= Math.min(t.deadline,Date.now()+300000);
+   if(waitingDownload.status==='pending')this.wait(t,o,waitingDownload.reason);
+   else this.unresolved(t,o,{...waitingDownload,reason:waitingDownload.reason+' 不重复触发下载。'});
+   return this.public(t);
+  }
+  // 纯下载任务（必需完成条件全是 download）在回执齐了以后不需要模型再表态。
+  const required=t.plan.completion.criteria.filter(c=>c.required);
+  if(!C.currentStep(t)&&required.length&&required.every(c=>c.kind==='download')&&t.plan.steps.every(step=>t.acceptedSteps?.[step.id]?.status==='passed')){
+   const proof=BrowserAgentDownloads.evaluateAll(required,t.downloads,t.task_id);
+   if(proof.status==='passed'){
+    const names=(t.downloads||[]).filter(item=>proof.downloadIds.includes(item.download_id)).map(item=>item.filename).filter(Boolean);
+    return this.finish(t,o,'下载完成'+(names.length?'：'+[...new Set(names)].join('、'):'。'));
+   }
+  }
   const route=await this.route(t,o);P.assertCurrent(t,revision);
   const observed_pages=(t.sources||[]).map(source=>({url:source.url,title:source.title,visible_text:source.visible_text?.slice(0,8000)||''}));
   // 同一目标被反复点击却毫无变化时，把「换招」写进决策输入，而不是等熔断后直接停。
@@ -333,7 +372,11 @@ class AgentLoop {
   const revision=t.revision||0,previous=t.plan,completed=previous.steps.slice(0,t.planStepIndex||0);
   const next=await this.planner.createPlan(t,null,{previousPlan:previous,reason:{...verdict,finalReview,completed_steps:completed}});P.assertCurrent(t,revision);
   const keys=new Set(next.steps.map(step=>step.goal.trim().toLowerCase()));
-  const retained=completed.filter(step=>!finalReview||!keys.has(step.goal.trim().toLowerCase()));
+  const sameDownload=(a,b)=>a?.kind==='download'&&b?.kind==='download'&&
+   (a.download?.filename||'')===(b.download?.filename||'')&&(a.download?.url||'')===(b.download?.url||'')&&(a.download?.minCount||1)===(b.download?.minCount||1);
+  // 完成条件被改写时，旧步骤的下载验收不能顺延；新步骤仍可复用同一份任务回执重新核对。
+  const retained=completed.filter(step=>(!finalReview||!keys.has(step.goal.trim().toLowerCase()))&&
+   (step.verification||[]).every(p=>p.kind!=='download_complete'||sameDownload(previous.completion.criteria.find(c=>c.id===p.criterion_id),next.completion.criteria.find(c=>c.id===p.criterion_id))));
   const remaining=next.steps.filter(step=>!retained.some(old=>old.goal.trim().toLowerCase()===step.goal.trim().toLowerCase()));
   if(!remaining.length||retained.length+remaining.length>32)return false;
   next.steps=[...retained,...remaining.map((step,i)=>({...step,id:`repair-${next.revision}-${i+1}`}))];
@@ -345,12 +388,12 @@ class AgentLoop {
  async finish(t,o,answer){
   const revision=t.revision||0;
   let verdict;
-  try{verdict=await this.finishService.requestFinish({taskId:t.task_id,instruction:t.instruction,plan:t.plan,answer,observation:o,downloads:t.downloads,requiresDownload:t.requires_download,navigationEvidence:P.navigationEvidence(t,o),sources:t.sources},{models:this.models(t),trace:{taskId:t.task_id,observationId:o.snapshot_id},deadlineAt:t.deadline,timeoutMs:120000});}
+  try{verdict=await this.finishService.requestFinish({taskId:t.task_id,instruction:t.instruction,plan:t.plan,answer,observation:o,downloads:t.downloads,requiresDownload:t.requires_download,navigationEvidence:P.navigationEvidence(t,o),sources:t.sources,verifiedSteps:Object.entries(t.acceptedSteps||{}).filter(([,review])=>review.status==='passed'&&review.observation_id).map(([id])=>id)},{models:this.models(t),trace:{taskId:t.task_id,observationId:o.snapshot_id},deadlineAt:t.deadline,timeoutMs:120000});}
   catch(error){P.assertCurrent(t,revision);verdict={status:'unknown',reason:'独立终验接口不可用。',error:{code:error.safeCode||'MODEL_UNAVAILABLE'}};}
   P.assertCurrent(t,revision);t.finishResult=verdict;t.pending_action=null;
   this.memory.append(t,'finish',{observationId:o.snapshot_id,status:verdict.status,summary:verdict.reason,...(verdict.error?{errorCode:verdict.error.code}:{})});
   t.reviews.push({status:verdict.status,reason:verdict.reason,scope:'final',step:t.step});t.reviews=t.reviews.slice(-60);
-  if(verdict.status==='passed'&&!P.pagePending(o)){delete t.pendingFinish;t.state='completed';t.waiting_reason='';t.outcome={answer,verification_status:'passed'};this.memory.release(t.task_id);this.progress.delete(t.task_id);return this.public(t);}
+  if(verdict.status==='passed'&&(verdict.codeProof?.kind==='browser_download'||!P.pagePending(o))){delete t.pendingFinish;t.state='completed';t.waiting_reason='';t.outcome={answer,verification_status:'passed'};this.memory.release(t.task_id);this.progress.delete(t.task_id);return this.public(t);}
   if(verdict.status==='pending'&&!verdict.error&&(t.pendingFinish?.polls||0)<3&&Date.now()<t.deadline){
    t.pendingFinish={answer,polls:(t.pendingFinish?.polls||0)+1};t.state='observing';t.nextObservationAt=Math.min(t.deadline,Date.now()+1000);return this.public(t);
   }

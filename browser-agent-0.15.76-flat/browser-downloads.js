@@ -31,5 +31,48 @@
     if(candidates.some(item=>item.state==='interrupted'))return {status:'failed',reason:'下载被浏览器报告为中断。若点击后弹出了“另存为/文件夹选择”对话框，请在 Chrome 设置 → 下载 中关闭“下载前询问每个文件的保存位置”，然后取消并重试任务。',downloadIds:complete.map(item=>item.download_id)};
     return {status:'unknown',reason:'缺少满足文件、数量或来源要求的下载完成证据。',downloadIds:complete.map(item=>item.download_id)};
   }
-  globalThis.BrowserAgentDownloads={receipt,evaluate,matchesName};
+  // 多条件汇总：任一 failed 即 failed；否则 pending > unknown > passed。
+  // checks 保留每条完成条件的独立结论，finish 的 evidence.downloadIds 取并集。
+  function evaluateAll(criteria,items,taskId) {
+    const list=(criteria||[]).filter(criterion=>criterion&&criterion.kind==='download');
+    if(!list.length)return null;
+    const checks=[],downloadIds=[];
+    for(const criterion of list) {
+      const verdict=evaluate(criterion.download||{},items,taskId);
+      checks.push({id:criterion.id,status:verdict.status,reason:verdict.reason});
+      downloadIds.push(...(verdict.downloadIds||[]));
+    }
+    const rank={passed:0,unknown:1,pending:2,failed:3};
+    const worst=checks.reduce((worst,check)=>rank[check.status]>rank[worst]?check.status:worst,'passed');
+    const reasons=[...new Set(checks.filter(check=>check.status!=='passed').map(check=>check.reason).filter(Boolean))];
+    return {status:worst,checks,downloadIds:[...new Set(downloadIds)],
+      reason:worst==='passed'?'本次任务的下载已由浏览器报告 complete。':reasons.slice(0,2).join(' ')||'下载完成证据不足。'};
+  }
+  // 把计划步骤里的 download_complete 谓词换算成下载回执证据。
+  // 步骤用 criterion_id 指向 completion.criteria 里的下载条件，这里复用同一套
+  // evaluate 语义（来源/task 归属/完成状态/大小限制），避免两处口径不一致。
+  // actionId 只在「待核验动作就属于当前步骤」时传入：此时只认这次动作产生的回执；
+  // 重规划后动作归属丢失时（不传 actionId）退化为整个任务范围内匹配。
+  function stepEvidence(step,plan,items,taskId,options) {
+    const predicates=(step?.verification||[]).filter(predicate=>predicate&&predicate.kind==='download_complete');
+    if(!predicates.length)return null;
+    const criteria=(plan?.completion?.criteria||[]).filter(criterion=>criterion&&criterion.kind==='download');
+    const actionId=options?.actionId;
+    const scoped=actionId?(items||[]).filter(item=>item.source_action_id===actionId):(items||[]);
+    const checks=[],downloadIds=[];
+    for(const predicate of predicates) {
+      const criterion=criteria.find(item=>item.id===predicate.criterion_id);
+      if(!criterion){checks.push({id:predicate.criterion_id,status:'unknown',reason:`下载完成条件 ${predicate.criterion_id} 不在计划的 completion 里，无法核对。`});continue;}
+      const verdict=evaluate(criterion.download||{},scoped,taskId);
+      checks.push({id:criterion.id,status:verdict.status,reason:verdict.reason});
+      downloadIds.push(...(verdict.downloadIds||[]));
+    }
+    const rank={passed:0,unknown:1,pending:2,failed:3};
+    const worst=checks.reduce((worst,check)=>rank[check.status]>rank[worst]?check.status:worst,'passed');
+    const reason=checks.find(check=>check.status===worst)?.reason||'下载完成证据不足。';
+    return {method:'browser_download',status:worst,checks,downloadIds:[...new Set(downloadIds)],
+      criterionIds:[...new Set(checks.map(check=>check.id))],
+      reason:worst==='passed'?`步骤下载回执已确认：${[...new Set(downloadIds)].length} 个文件完成。`:reason};
+  }
+  globalThis.BrowserAgentDownloads={receipt,evaluate,evaluateAll,stepEvidence,matchesName};
 })();

@@ -41,7 +41,7 @@ export interface Plan {
   revision: number;
   /** 原始任务始终优先；计划不能增加用户未要求的工作。 */
   objective: string;
-  steps: Array<{ id: string; goal: string; doneWhen: string; verification?: Array<{kind:'visual'|'url_equals'|'url_host'|'text_present'|'element_state';url?:string;host?:string;text?:string;name?:string;role?:string;states?:Record<string,boolean>}> }>;
+  steps: Array<{ id: string; goal: string; doneWhen: string; verification?: Array<{kind:'visual'|'url_equals'|'url_host'|'text_present'|'element_state'|'download_complete';url?:string;host?:string;text?:string;name?:string;role?:string;states?:Record<string,boolean>;criterion_id?:string}> }>;
   completion: { description: string; criteria: CompletionCriterion[] };
   knowledgeRefs: Array<{ id: string; summary: string; source?: string }>;
 }
@@ -107,6 +107,8 @@ export interface FinishRequest {
   /** 集成层根据已观察 URL / 导航回执提供，不能来自模型自报。 */
   navigationEvidence: Array<{ url: string; observed: boolean }>;
   sources?: Array<{ url: string; title?: string; visible_text?: string }>;
+  /** 已独立验收通过（且有观察证据）的计划步骤 id；纯下载任务据此确认前置操作真的做完。 */
+  verifiedSteps?: string[];
 }
 export interface FinishResult {
   status: Verdict;

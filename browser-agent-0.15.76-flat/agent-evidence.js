@@ -214,9 +214,9 @@ function normalizeVerification(value) {
   if (!Array.isArray(value) || value.length < 1 || value.length > 8) throw new Error('PLAN_FORMAT: verification 需要 1–8 个验收条件');
   return value.map(item => {
     if (!object(item)) throw new Error('PLAN_FORMAT: 验收条件必须是对象');
-    const field = {url_equals: 'url', url_host: 'host', text_present: 'text', element_state: 'name'}[item.kind];
+    const field = {url_equals: 'url', url_host: 'host', text_present: 'text', element_state: 'name', download_complete: 'criterion_id'}[item.kind];
     if (item.kind === 'visual') return {kind: 'visual'};
-    if (!field) throw new Error('PLAN_FORMAT: 浏览器支持 visual、url_equals、url_host、text_present、element_state；本地文件或桌面条件不可用');
+    if (!field) throw new Error('PLAN_FORMAT: 浏览器支持 visual、url_equals、url_host、text_present、element_state、download_complete；本地文件或桌面条件不可用');
     const operand = item[field] ?? (item.kind !== 'element_state' ? item.value : undefined);
     if (typeof operand !== 'string' || !operand.trim() || operand.length > 1000 ||
         (item.value !== undefined && (item.kind === 'element_state' || typeof item.value !== 'string' || item.value.trim() !== operand.trim()))) {
@@ -244,6 +244,9 @@ function codeReview(step, observation) {
   const nodes = (observation?.nodes || []).filter(object);
   const checks = (step.verification || [{kind: 'visual'}]).map(predicate => {
     let status = 'unknown', reason = '需要独立语义核查', evidence = [];
+    // 下载完成条件只由 chrome.downloads 回执判定（BrowserAgentDownloads），
+    // 页面证据既不能证明也不能否证；这里固定留 unknown，交给下载核验路径。
+    if (predicate.kind === 'download_complete') return {kind: 'download_complete', status: 'unknown', reason: '下载完成条件只由浏览器下载回执判定，页面证据不参与。', evidence: []};
     if (['url_equals', 'url_host'].includes(predicate.kind) && observation?.url) {
       try {
         const actual = new URL(observation.url);
