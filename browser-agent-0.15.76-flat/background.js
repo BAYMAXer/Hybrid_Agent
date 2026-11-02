@@ -314,6 +314,10 @@ function scopedEventSource(item,scope){
 function diagnostic(context,reason,item){
   const windows=downloadWindows.filter(w=>w.taskId===context.task?.task_id&&w.explicit);
   context.downloadDiagnostics={reason,filename:safeBaseName(item?.filename),state:item?.state||'unknown',at:new Date().toISOString(),expected_filenames:[...new Set(windows.flatMap(w=>w.filenames||[]).map(safeBaseName))].slice(0,4),scoped_window_count:windows.length,has_source_referrer:Boolean(item?.referrer),completed_candidate:item?.state==='complete'};
+  // 归因结论必须进任务日志：否则「文件已落盘、回执被丢弃」在记录里完全看不到，只能靠翻
+  // Chrome 下载库反推。reference 里的 code 就是 log 里的原因码。
+  const labels={MATCHED:'下载回执已归因',MULTIPLE_SCOPES:'同一时刻有多个窗口可归属（跨任务，已放弃）',NO_TAB_PROVENANCE:'下载没有可归因的窗口或来源页',NO_WINDOW:'下载已落盘，但当时没有任何动作窗口可归因',DOWNLOAD_CANDIDATE_WAITING:'检测到候选下载，等待完成后核对',AMBIGUOUS_DOWNLOAD_INTENT:'候选下载的窗口跨任务',REDOWNLOAD_DIRECT:'按 URL 直连重下',REDOWNLOAD_FAILED:'直连重下失败',NO_REDOWNLOAD_URL:'无可重下的 URL',STUCK_SAVEDIALOG_RESTARTED:'另存为卡死，已取消并直连重下',STUCK_RESTART_FAILED:'另存为卡死重下失败',SAVE_DIALOG_BLOCKED:'下载疑似被另存为对话框阻塞'};
+  try{context.log=[...(context.log||[]),{time:new Date().toISOString(),kind:'download',message:(labels[reason]||reason)+'：'+String(item?.filename||item?.url||'(无文件名)').slice(0,160)}].slice(-200);}catch(_){}
 }
 function downloadReceipt(item, scope, attribution) {
   return BrowserAgentDownloads.receipt(item,scope,attribution);
@@ -379,19 +383,21 @@ function scopedFilenameBound(item,scope){
   return eligible.length===1&&eligible[0]===scope;
 }
 function blobBound(item,scope){return String(item.url||item.finalUrl||'').startsWith('blob:')&&scopedFilenameBound(item,scope);}
-function recordDownload(item, scope) {
-  const context=downloadContext(scope.taskId);if(!context||!Number.isInteger(item?.id))return;
-  const started=Date.parse(item.startTime);if(!Number.isFinite(started)||started<scope.startedAt-(scope.recovered?5000:250)||started>scope.expiresAt)return;
+function recordDownload(item, scope, provenance) {
+  const context=downloadContext(scope.taskId);if(!context||!Number.isInteger(item?.id))return false;
+  const started=Date.parse(item.startTime);if(!Number.isFinite(started)||started<scope.startedAt-(scope.recovered?5000:250)||started>scope.expiresAt)return false;
   const exact=!!scope.expectedUrl&&[item.url,item.finalUrl].includes(scope.expectedUrl);
   const tabRequest=(scope.networkUrls||[]).some(url=>[item.url,item.finalUrl].includes(url));
   const scoped=scopedFilenameBound(item,scope);
   const isBlob=String(item.url||item.finalUrl||'').startsWith('blob:');
   if(!isBlob){
     let allowed=false;try{allowed=allows(scope.allowed,item.finalUrl||item.url);}catch{}
-    if(!allowed&&!tabRequest&&!scoped)return;
-    if(!tabRequest&&!scoped&&!matchesDownloadReferrer(item,scope)&&!(exact&&!item.referrer))return;
+    if(!allowed&&!tabRequest&&!scoped)return false;
+    if(!tabRequest&&!scoped&&!matchesDownloadReferrer(item,scope)&&!(exact&&!item.referrer))return false;
   }
   const receipt=downloadReceipt(item,scope,exact?'exact_url':tabRequest?'tab_request':scoped?'task_event':isBlob?'task_event':'temporal');
+  // 归因出处：blob_origin = 页面自己生成的 blob（服务端异步导出），只靠站点归属 + 时间窗认领
+  if(provenance)receipt.provenance=provenance;
   // 卡死自救时由框架主动 cancel 的条目：标掉 canceled_by_framework，等待判定/失败计数都跳过它
   if((scope.canceledByUs||[]).includes(item.id))receipt.canceled_by_framework=true;
   context.downloads ||= [];const index=context.downloads.findIndex(r=>r.download_id===item.id);
@@ -400,7 +406,9 @@ function recordDownload(item, scope) {
     context.downloads[index]={...old,...receipt,attribution:rank[old.attribution]>rank[receipt.attribution]?old.attribution:receipt.attribution,state:old.state==='complete'?'complete':receipt.state};
   }
   context.downloads=context.downloads.slice(-20);diagnostic(context,receipt.attribution==='temporal'?'NO_TAB_PROVENANCE':'MATCHED',item);queueDownloadOutbox(context);
+  return true;
 }
+function taskWantsDownload(task){return !!((task?.plan?.completion?.criteria||[]).some(criterion=>criterion.kind==='download')||task?.required_download||task?.requires_download);}
 function beginDownloadWindow(action) {
   if(!s.task?.task_id)return null;
   const now=Date.now();downloadWindows=downloadWindows.filter(w=>w.expiresAt>now).slice(-19);
@@ -410,7 +418,10 @@ function beginDownloadWindow(action) {
   for(const previous of downloadWindows)if(previous.taskId===s.task.task_id&&previous.tabId===s.tabId)previous.requestUntil=Math.min(previous.requestUntil??previous.expiresAt,now);
   if(!['browser_click','browser_press_key','browser_visual_click'].includes(action.tool))return null;
   const intent=scopeIntent(action);
-  const scope={taskId:s.task.task_id,actionId:action.action_id,tabId:s.tabId,pageUrl:s.tabUrl,allowed:[...s.allowedOrigins],startedAt:now,expiresAt:now+(intent.explicit?120000:12000),expectedUrl:null,networkUrls:[],requestIds:[],candidates:[],explicit:intent.explicit,filenames:intent.filenames};downloadWindows.push(scope);return scope;
+  // 窗口宽度看任务意图，不看按钮文案：「确定」「导出」这类按钮不带下载关键字，但服务端
+  // 异步导出（会议 AI 听）的文件可能几秒到几十秒后才由页面自己生成 blob 落盘。
+  const wantsDownload=taskWantsDownload(s.task);
+  const scope={taskId:s.task.task_id,actionId:action.action_id,tabId:s.tabId,pageUrl:s.tabUrl,allowed:[...s.allowedOrigins],startedAt:now,expiresAt:now+(intent.explicit||wantsDownload?120000:12000),expectedUrl:null,networkUrls:[],requestIds:[],candidates:[],explicit:intent.explicit,filenames:intent.filenames};downloadWindows.push(scope);return scope;
 }
 function resolveDownloadIntent(scope,result) {
   if(!scope)return;const intent=result?.downloadIntent;if(intent&&typeof intent.url==='string'){
@@ -430,17 +441,40 @@ function holdDownloadCandidate(item){
   context.downloadReconciliation={status:'candidate_pending',label:item.state==='complete'?'已检测浏览器下载完成，来源或文件名待核对':'已检测浏览器下载，正在等待完成；不会重复点击'};
   diagnostic(context,scopes.length>1?'AMBIGUOUS_DOWNLOAD_INTENT':'DOWNLOAD_CANDIDATE_WAITING',item);
 }
+// 同一任务的两次连续点击会留下两个重叠窗口（选「语音转文字」+ 点「确定」），而下载只可能
+// 属于离它最近的那一次动作——原来「不是唯一就丢弃」的规则会把这类回执整条扔掉，表现为
+// 「文件下到了，但记录里 downloads 永远是空」。跨任务重叠才真的无法判定，此时仍然放弃：
+// 错归属比丢回执更糟。
+function pickDownloadScope(list){
+  if(!list.length)return null;
+  if(list.length===1)return list[0];
+  if(new Set(list.map(scope=>scope.taskId)).size>1)return 'ambiguous';
+  return list.reduce((best,scope)=>scope.startedAt>best.startedAt?scope:best);
+}
 function correlateDownloadItem(item){
   holdDownloadCandidate(item);
   const timed=downloadWindows.filter(w=>Date.parse(item.startTime)>=w.startedAt-(w.recovered?5000:250)&&Date.parse(item.startTime)<=w.expiresAt);
-  const exact=timed.filter(w=>w.expectedUrl&&[item.url,item.finalUrl].includes(w.expectedUrl));
-  if(exact.length===1){recordDownload(item,exact[0]);return;}if(exact.length>1)return;
-  const tabBound=timed.filter(w=>(w.networkUrls||[]).some(url=>[item.url,item.finalUrl].includes(url)));
-  if(tabBound.length===1){recordDownload(item,tabBound[0]);return;}if(tabBound.length>1)return;
-  const scoped=timed.filter(w=>scopedFilenameBound(item,w));if(scoped.length===1){recordDownload(item,scoped[0]);return;}
+  const blob=String(item.url||item.finalUrl||'').startsWith('blob:');
+  if(!timed.length){
+    // 落盘的下载在时间上不属于任何动作窗口：不能认领，但必须在任务日志里留下痕迹，
+    // 否则记录里只剩 downloads 为空，无法判断是「没下」还是「下了没归因」。
+    const source=blob?String(item.url||item.finalUrl||'').slice(5):String(item.finalUrl||item.url||'');
+    const context=downloadContexts().find(candidate=>{try{return candidate?.task?.task_id&&!terminal.has(candidate.task.state)&&allows(candidate.allowedOrigins||candidate.task.allowed_origins||[],source);}catch(_){return false;}});
+    if(context)diagnostic(context,'NO_WINDOW',item);
+    return;
+  }
+  const stages=[w=>Boolean(w.expectedUrl)&&[item.url,item.finalUrl].includes(w.expectedUrl),
+    w=>(w.networkUrls||[]).some(url=>[item.url,item.finalUrl].includes(url)),
+    w=>scopedFilenameBound(item,w)];
+  for(const test of stages){
+    const chosen=pickDownloadScope(timed.filter(test));
+    if(chosen==='ambiguous')return;
+    if(chosen&&recordDownload(item,chosen))return;
+  }
   const temporal=timed.filter(w=>matchesDownloadReferrer(item,w)||!item.referrer);
-  if(temporal.length===1)recordDownload(item,temporal[0]);
-  else for(const scope of timed){const context=downloadContext(scope.taskId);if(context)diagnostic(context,temporal.length>1?'MULTIPLE_SCOPES':'NO_TAB_PROVENANCE',item);}
+  const chosen=pickDownloadScope(temporal);
+  if(chosen&&chosen!=='ambiguous'&&recordDownload(item,chosen,blob?'blob_origin':'temporal_window'))return;
+  for(const scope of timed){const context=downloadContext(scope.taskId);if(context)diagnostic(context,chosen==='ambiguous'?'MULTIPLE_SCOPES':'NO_TAB_PROVENANCE',item);}
 }
 function recordTabRequest(details, attachmentOnly=false){
   if(!Number.isInteger(details?.tabId)||details.tabId<0||!Number.isFinite(details.timeStamp)||typeof details.url!=='string'||typeof details.requestId!=='string'||!details.requestId)return false;
@@ -548,7 +582,7 @@ async function captureDownloadBaseline(context){
 }
 async function scanScopedDownloads(){
   if(!chrome.downloads?.search)return;
-  const now=Date.now(),windows=downloadWindows.filter(scope=>scope.explicit&&scope.expiresAt>=now&&downloadContext(scope.taskId)&&!terminal.has(downloadContext(scope.taskId).task?.state));
+  const now=Date.now(),windows=downloadWindows.filter(scope=>{const context=downloadContext(scope.taskId);return (scope.explicit||taskWantsDownload(context?.task))&&scope.expiresAt>=now&&context&&!terminal.has(context.task?.state);});
   if(!windows.length)return;
   for(const scope of windows){const context=downloadContext(scope.taskId);
     const elapsed=now-scope.startedAt;
@@ -571,7 +605,16 @@ async function scanScopedDownloads(){
   const from=Math.max(now-1800000,Math.min(...windows.map(scope=>scope.startedAt))-5000);
   let items;try{items=await chrome.downloads.search({startedAfter:new Date(from).toISOString(),limit:100,orderBy:['-startTime']});}catch{return;}
   for(const item of items||[]){
-    const stamp=Date.parse(item.startTime),scopes=windows.filter(scope=>stamp>=scope.startedAt-(scope.recovered?5000:250)&&stamp<=scope.expiresAt&&!downloadContext(scope.taskId).downloadBaselineIds?.includes(item.id)&&scopedEventSource(item,scope)&&(scope.filenames||[]).some(name=>matchesExpectedDownloadName(item.filename,name)));
+    const stamp=Date.parse(item.startTime),blob=String(item.url||item.finalUrl||'').startsWith('blob:');
+    const scopes=windows.filter(scope=>{
+      if(stamp<scope.startedAt-(scope.recovered?5000:250)||stamp>scope.expiresAt)return false;
+      if(downloadContext(scope.taskId).downloadBaselineIds?.includes(item.id))return false;
+      if(!scopedEventSource(item,scope))return false;
+      if((scope.filenames||[]).some(name=>matchesExpectedDownloadName(item.filename,name)))return true;
+      // 服务端异步导出的文件由页面自己生成 blob，既没有文件名线索也没有 referrer：
+      // 只要 blob 的来源站点在任务授权范围内且落在动作时间窗内，就交给窗口唯一性裁决。
+      return blob;
+    });
     if(!scopes.length)continue;
     for(const scope of scopes){const index=scope.candidates.findIndex(candidate=>candidate.id===item.id);if(index<0)scope.candidates.push(clone(item));else scope.candidates[index]=clone(item);scope.candidates=scope.candidates.slice(-20);}
     correlateDownloadItem(item);
