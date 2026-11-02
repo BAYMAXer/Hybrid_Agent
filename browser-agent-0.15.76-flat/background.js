@@ -406,6 +406,17 @@ function recordDownload(item, scope, provenance) {
     context.downloads[index]={...old,...receipt,attribution:rank[old.attribution]>rank[receipt.attribution]?old.attribution:receipt.attribution,state:old.state==='complete'?'complete':receipt.state};
   }
   context.downloads=context.downloads.slice(-20);diagnostic(context,receipt.attribution==='temporal'?'NO_TAB_PROVENANCE':'MATCHED',item);queueDownloadOutbox(context);
+  // 迟到的回执：终验可能已经把任务停在「补充观察没有新证据」上，此时唯一能改变判决的
+  // 就是这份新证据。把它拉回 observing 再验一次，否则慢导出的文件永远等不到第二次判决
+  // （用户只能看到「没有新证据」，而证据恰好刚到）。
+  if(receipt.state==='complete'&&resumeForLateReceipt(context))progress('observing','收到迟到的下载回执','已按新回执重新验收，不需要重做动作。');
+  return true;
+}
+function resumeForLateReceipt(context){
+  const task=context?.task;
+  if(!task||task.state!=='waiting_user')return false;
+  if(!/(终验|验收)/.test(String(task.waiting_reason||'')))return false;
+  task.state='observing';task.waiting_reason='';task.outcome=null;task.pendingFinish=null;task.nextObservationAt=0;
   return true;
 }
 function taskWantsDownload(task){return !!((task?.plan?.completion?.criteria||[]).some(criterion=>criterion.kind==='download')||task?.required_download||task?.requires_download);}
@@ -451,13 +462,40 @@ function pickDownloadScope(list){
   if(new Set(list.map(scope=>scope.taskId)).size>1)return 'ambiguous';
   return list.reduce((best,scope)=>scope.startedAt>best.startedAt?scope:best);
 }
+// 动作窗口只是「精确归因」用的：服务端异步导出可能几分钟后才由页面生成 blob 落盘，
+// 一旦超出窗口就再也认领不回来。任务级的兜底：只要任务本身声明了下载交付物、下载的来源
+// 站点在该任务授权范围内、并且下载发生在该任务的某次点击之后（用真实台账里的点击时间做
+// 锚点，不依赖内存状态，SW 重启也不丢），就认领给这个任务；跨任务同时成立时仍然拒绝。
+function correlateByTaskScope(item){
+  const stamp=Date.parse(item.startTime);if(!Number.isFinite(stamp))return false;
+  const blob=String(item.url||item.finalUrl||'').startsWith('blob:'),source=blob?String(item.url||item.finalUrl||'').slice(5):String(item.finalUrl||item.url||'');
+  const matched=[];
+  for(const context of downloadContexts()){
+    const task=context?.task;if(!task?.task_id||terminal.has(task.state))continue;
+    const wants=taskWantsDownload(task)||((context.downloads||[]).some(receipt=>receipt.state==='complete'));
+    if(!wants)continue;
+    if((context.downloads||[]).some(receipt=>receipt.download_id===item.id))continue;
+    const clicks=Object.values(context.ledger||{}).map(entry=>/^browser_(?:visual_)?click$|^browser_press_key$/.test(String(entry?.action?.tool||''))?Date.parse(entry.time):NaN).filter(time=>Number.isFinite(time)&&time<=stamp+250).sort((a,b)=>b-a);
+    if(!clicks.length)continue;
+    if(stamp-clicks[0]>1800000)continue; // 半小时之外的下载不再往任务上算
+    try{if(!allows(context.allowedOrigins||task.allowed_origins||[],source))continue;}catch(_){continue;}
+    matched.push({context,startedAt:clicks[0],actionId:Object.entries(context.ledger||{}).find(([,entry])=>Number.isFinite(Date.parse(entry.time))&&Date.parse(entry.time)===clicks[0])?.[0]||null});
+  }
+  if(matched.length!==1)return false;
+  const {context,startedAt,actionId}=matched[0];
+  // pageUrl 取条目自己的 referrer：来源站点已在上面按 allowed_origins 校验过，
+  // 这里只是让 recordDownload 的 referrer 一致性检查不会因为页面早已跳走而误杀。
+  const scope={taskId:context.task.task_id,actionId,tabId:context.tabId,pageUrl:String(item.referrer||context.tabUrl||''),allowed:[...(context.allowedOrigins||context.task.allowed_origins||[])],startedAt,expiresAt:Math.max(startedAt+1800000,stamp+1000),expectedUrl:null,networkUrls:[],requestIds:[],candidates:[],explicit:false,filenames:[]};
+  return recordDownload(item,scope,blob?'blob_origin+task_scope':'task_scope');
+}
 function correlateDownloadItem(item){
   holdDownloadCandidate(item);
   const timed=downloadWindows.filter(w=>Date.parse(item.startTime)>=w.startedAt-(w.recovered?5000:250)&&Date.parse(item.startTime)<=w.expiresAt);
   const blob=String(item.url||item.finalUrl||'').startsWith('blob:');
   if(!timed.length){
-    // 落盘的下载在时间上不属于任何动作窗口：不能认领，但必须在任务日志里留下痕迹，
-    // 否则记录里只剩 downloads 为空，无法判断是「没下」还是「下了没归因」。
+    // 没有存活的动作窗口（导出流程很慢、或 SW 刚重启）时退到任务级归因；
+    // 仍然认领不了才留痕，否则记录里只剩 downloads 为空，无法判断是「没下」还是「下了没归因」。
+    if(correlateByTaskScope(item))return;
     const source=blob?String(item.url||item.finalUrl||'').slice(5):String(item.finalUrl||item.url||'');
     const context=downloadContexts().find(candidate=>{try{return candidate?.task?.task_id&&!terminal.has(candidate.task.state)&&allows(candidate.allowedOrigins||candidate.task.allowed_origins||[],source);}catch(_){return false;}});
     if(context)diagnostic(context,'NO_WINDOW',item);
@@ -474,7 +512,12 @@ function correlateDownloadItem(item){
   const temporal=timed.filter(w=>matchesDownloadReferrer(item,w)||!item.referrer);
   const chosen=pickDownloadScope(temporal);
   if(chosen&&chosen!=='ambiguous'&&recordDownload(item,chosen,blob?'blob_origin':'temporal_window'))return;
-  for(const scope of timed){const context=downloadContext(scope.taskId);if(context)diagnostic(context,chosen==='ambiguous'?'MULTIPLE_SCOPES':'NO_TAB_PROVENANCE',item);}
+  if(chosen==='ambiguous'){
+    // 跨任务的窗口重叠：不猜归属，但必须留痕（原来这里连日志都没有）
+    for(const scope of timed){const context=downloadContext(scope.taskId);if(context)diagnostic(context,'MULTIPLE_SCOPES',item);}
+    return;
+  }
+  for(const scope of timed){const context=downloadContext(scope.taskId);if(context)diagnostic(context,'NO_TAB_PROVENANCE',item);}
 }
 function recordTabRequest(details, attachmentOnly=false){
   if(!Number.isInteger(details?.tabId)||details.tabId<0||!Number.isFinite(details.timeStamp)||typeof details.url!=='string'||typeof details.requestId!=='string'||!details.requestId)return false;
