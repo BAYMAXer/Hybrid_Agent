@@ -379,6 +379,12 @@ class AgentLoop {
   const input={...P.currentTimeContext(),task:t.instruction,retry_hint,known_navigation_links:P.relevantNavigationLinks(t,t.instruction),navigation_requirements:P.navigationEvidence(t,o),plan:t.plan,observed_pages,route,allowed_origins:t.allowed_origins,observation:P.evidence(o),downloads:t.downloads,last_action:t.pending_action,action_result:t.last_result,review,page_error:P.pageValidationError(o),tools:t.schemas};
   let d;
   const CLICK_TOOLS=['browser_click','browser_visual_click','browser_double_click','browser_visual_double_click'];
+  // 导航被拦时给模型可点的入口，而不是只说一句「不允许」：模型手里没有 href 的菜单项
+  // 只能靠猜网址，猜一次被拦一次，三次决策就耗尽了。
+  const navCandidates=(()=>{try{
+    const links=[...new Set([...P.relevantNavigationLinks(t,t.instruction),(P.observedLinks?P.observedLinks(o):[])])];
+    return links.filter(url=>{try{return (t.allowed_origins||[]).includes('*')||(t.allowed_origins||[]).includes(new URL(url).origin);}catch{return false;}}).slice(0,5);
+  }catch{return [];}})();
   for(let attempt=0;attempt<3;attempt++){
    try{
     d=await this.context.decide(t,o,route,input);P.assertCurrent(t,revision);
@@ -434,6 +440,8 @@ class AgentLoop {
      ?{error:'finish_with_pending_step',instruction:`计划里还有未完成的步骤 ${error.detail?.step}（${error.detail?.goal}），这次 finish 没有执行。请先完成这一步并拿到页面证据（doneWhen：${error.detail?.done_when}）——例如结束日期/结束时间还没改成目标值，或者还没点「创建/提交」按钮真正提交。确认该步骤已完成、并能给出对应页面证据后，再请求 finish。`}
      :error.safeCode==='finish_without_download'
      ?{error:'finish_without_download',instruction:'禁止结束：本任务要求下载文件，但浏览器还没有任何属于本任务的下载完成回执。「PDF 已在页面中打开」不等于「已下载」。请继续执行能真正触发下载的动作：在 PDF 查看器页面点击下载按钮（框架会自动改走直连下载、不弹另存为）；若当前页没有下载入口，回到搜索结果找 [PDF] 入口或可下载链接；如果确认是服务端异步导出（文件稍后到「会议空间/我的导出」才能取），请改为在页面证据里确认导出已提交并说明文件获取位置，再请求 finish。'}
+     :error.safeCode==='unobserved_navigation'
+     ?{error:'unobserved_navigation',instruction:`这次导航没有执行：目标「${String(error.detail?.url||'').slice(0,200)}」既不在当前页面已出现的链接里，也不在任务给定的网址中，框架禁止凭猜测直接跳到深层网址（当前页：${String(o.url||'').slice(0,160)}）。请改为点击页面上的入口进入目标页${navCandidates.length?`，本页可跳转的链接：${navCandidates.join('、')}`:'；如果本页没有入口，先返回上一级列表页或点开菜单再观察'}。不要重复导航到同一个未观察的网址。`}
      :{error:error.safeCode,instruction:'上一响应未通过格式或模式校验，没有执行。请按当前模式及schema修正，禁止旧引用、猜测路径或重复副作用。'};}
   }
   if(d.finish===true){
@@ -510,11 +518,15 @@ class AgentLoop {
      answer=answer.replace(/\s*$/,'')+'\n文件已保存到：'+unique.join('\n');
     }
     delete t.pendingFinish;t.state='completed';t.waiting_reason='';t.outcome={answer,verification_status:'passed'};this.memory.release(t.task_id);this.progress.delete(t.task_id);return this.public(t);}
+  // 计划里还有没验收的步骤时，终验的 unknown 不是「结果不可判定」，而是「根本没做完」：
+  // 标记成 steps_pending，交给 advance 退回当前步骤继续执行，而不是停下来等人工
+  // （17ce73c0 就是在填完开始时间后直接 finish，剩下 4 步没做却停在「验收 unknown」）。
+  const finishPendingStep=C.currentStep(t)?'steps_pending':undefined;
   if(verdict.status==='pending'&&!verdict.error&&(t.pendingFinish?.polls||0)<3&&Date.now()<t.deadline){
-   t.pendingFinish={answer,polls:(t.pendingFinish?.polls||0)+1};t.state='observing';t.nextObservationAt=Math.min(t.deadline,Date.now()+1000);return this.public(t);
+   t.pendingFinish={answer,polls:(t.pendingFinish?.polls||0)+1,blocking:verdict.blocking||finishPendingStep};t.state='observing';t.nextObservationAt=Math.min(t.deadline,Date.now()+1000);return this.public(t);
   }
   if(verdict.status==='unknown'&&!verdict.error){
-   const prior=t.pendingFinish;if(!prior?.rechecked){t.pendingFinish={answer,reason:verdict.reason,blocking:verdict.blocking,rechecked:true,evidence:P.fingerprint(o)};t.state='observing';t.nextObservationAt=Date.now();return this.public(t);}
+   const prior=t.pendingFinish;if(!prior?.rechecked){t.pendingFinish={answer,reason:verdict.reason,blocking:verdict.blocking||finishPendingStep,rechecked:true,evidence:P.fingerprint(o)};t.state='observing';t.nextObservationAt=Date.now();return this.public(t);}
   }
   delete t.pendingFinish;
   if(verdict.status==='failed'&&!verdict.error&&await this.replan(t,o,verdict,true))return this.public(t);
@@ -523,7 +535,7 @@ class AgentLoop {
  validateAction(t,o,d){
   const schema=t.schemas[d?.tool];if(!schema||!d.arguments||typeof d.arguments!=='object'||Array.isArray(d.arguments))throw fail('invalid_decision');
   if(['browser_switch_tab','browser_close_tab'].includes(d.tool)&&!(o.task_tabs||[]).some(tab=>(tab.tab_id??tab.id)===d.arguments.tab_id))throw fail('invalid_decision');
-  if(['browser_navigate','browser_new_tab'].includes(d.tool)){let u;try{u=new URL(d.arguments.url);}catch{throw fail('invalid_decision');}if((!t.allowed_origins.includes('*')&&!t.allowed_origins.includes(u.origin))||!['http:','https:'].includes(u.protocol)||u.username||u.password)throw fail('invalid_decision');if(!P.knownNavigation(t,o,u.href))throw fail('unobserved_navigation');}
+  if(['browser_navigate','browser_new_tab'].includes(d.tool)){let u;try{u=new URL(d.arguments.url);}catch{throw fail('invalid_decision');}if((!t.allowed_origins.includes('*')&&!t.allowed_origins.includes(u.origin))||!['http:','https:'].includes(u.protocol)||u.username||u.password)throw fail('invalid_decision');if(!P.knownNavigation(t,o,u.href)){const error=fail('unobserved_navigation');error.detail={url:String(u.href||'').slice(0,300)};throw error;}}
   // 目标身份核对：决策理由写「会议预订」，ref 却指到相邻的「政策文件直通车」，
   // 会让整轮任务跑偏（01dc6ab8 就是这样白跑 29 秒）。名称明显对不上时拒绝一次，
   // 并把该 ref 的真实名称回报给模型，让它重新核对；同一组合只拦一次，避免死循环。

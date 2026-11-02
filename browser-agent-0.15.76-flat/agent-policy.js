@@ -175,6 +175,14 @@ function rememberSource(t,o){
 function knownNavigation(t,o,url){
  let u;try{u=new URL(url);}catch{return false;}
  if(u.pathname==='/'&&!u.search&&!u.hash)return true;
+ // 同一文档内的 hash 路由（SPA 内部跳转）：只有 # 之后不同，不产生新的服务器请求，
+ // 也跳不出当前页面，风险只是可能落到空路由、下一步观察就能发现。会议系统、门户这类
+ // 应用的「创建/列表」页几乎都是这种 hash 路由，原先要求精确 href 匹配会把正常的
+ // 「跳转页面」全拦掉（模型只能对着毫无 href 的菜单项干点）。
+ try{
+  const current=new URL(o?.url||'');
+  if(current.origin===u.origin&&current.pathname===u.pathname&&current.search===u.search&&u.hash&&current.href!==u.href)return true;
+ }catch{}
  const supplied=[...String(t.instruction).matchAll(/https?:\/\/[^\s<>"'`，。；！？、（）【】]+/g)].map(m=>instructionUrl(m[0]));
  // 规划阶段知识库检索出的候选网址（plan.knowledgeRefs 的 id/source）视为已知导航目标，
  // 支撑「指令无明确网址、靠知识库冷启动导航」的场景。
