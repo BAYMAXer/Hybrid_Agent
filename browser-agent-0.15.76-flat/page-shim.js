@@ -84,30 +84,56 @@
       async waitForEvent(type) {
         if (type !== 'popup') return null;
         check();
-        return new Promise((resolve) => {
+        // 记录调用前的标签页：有些站点用 window.open / rel=noopener 打开考试页，Chrome 不会
+        // 给出 openerTabId，只认 opener 关系会一直等不到，最后 resolve(null)，脚本就会
+        // 报「Cannot read properties of null (reading 'waitForLoadState')」。
+        let before = null;
+        try { before = new Set((await chrome.tabs.query({})).map(t => t.id)); } catch (_) {}
+        return new Promise((resolve, reject) => {
           let settled = false;
-          const listener = (tab) => {
-            if (settled) return;
-            if (tab.id !== tabId && tab.openerTabId === tabId) {
-              settled = true; chrome.tabs.onCreated.removeListener(listener); clearTimeout(timer);
-              (async () => {
-                try {
-                  await waitTabLoad(tab.id);
-                  const popupUrl = (await chrome.tabs.get(tab.id)).url;
-                  const popupEvaluate = await attachCdpEvaluate(tab.id);
-                  const popup = createPageShim({
-                    evaluate: popupEvaluate,
-                    navigate: async (url) => { await chrome.tabs.update(tab.id, { url }); await waitTabLoad(tab.id); },
-                    getUrl: () => popupUrl,
-                    close: async () => { try { await chrome.tabs.remove(tab.id); } catch (_) {} try { chrome.debugger.detach({ tabId: tab.id }); } catch (_) {} },
-                    tabId: tab.id, hooks,
-                  });
-                  resolve(popup);
-                } catch (e) { resolve(null); }
-              })();
-            }
+          const settle = () => {
+            settled = true;
+            try { chrome.tabs.onCreated.removeListener(listener); } catch (_) {}
+            clearTimeout(timer);
+            clearInterval(poll);
           };
-          const timer = setTimeout(() => { if (settled) return; settled = true; chrome.tabs.onCreated.removeListener(listener); resolve(null); }, 60000);
+          const adopt = (id) => {
+            if (settled || id === tabId) return;
+            settle();
+            (async () => {
+              try {
+                await waitTabLoad(id);
+                const popupUrl = (await chrome.tabs.get(id)).url;
+                const popupEvaluate = await attachCdpEvaluate(id);
+                resolve(createPageShim({
+                  evaluate: popupEvaluate,
+                  navigate: async (url) => { await chrome.tabs.update(id, { url }); await waitTabLoad(id); },
+                  getUrl: () => popupUrl,
+                  close: async () => { try { await chrome.tabs.remove(id); } catch (_) {} try { chrome.debugger.detach({ tabId: id }); } catch (_) {} },
+                  tabId: id, hooks,
+                }));
+              } catch (e) {
+                reject(Object.assign(new Error('popup_attach_failed: ' + (e?.message || e)), { safeCode: 'popup_attach_failed' }));
+              }
+            })();
+          };
+          const listener = (tab) => {
+            if (settled || !tab || tab.id === tabId) return;
+            if (tab.openerTabId === tabId || (before && !before.has(tab.id))) adopt(tab.id);
+          };
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settle();
+            reject(Object.assign(new Error('popup_timeout'), { safeCode: 'popup_timeout' }));
+          }, 45000);
+          // onCreated 有时先于监听注册：每 0.7 秒补一次快照比对
+          const poll = setInterval(async () => {
+            if (settled || !before) return;
+            try {
+              const fresh = (await chrome.tabs.query({})).find(t => t.id !== tabId && !before.has(t.id));
+              if (fresh) adopt(fresh.id);
+            } catch (_) {}
+          }, 700);
           chrome.tabs.onCreated.addListener(listener);
         });
       },

@@ -1252,6 +1252,29 @@ async function pump() {
     if(nextRunnable()!==null)schedule(150);
   }
 }
+// 技能里写死的答题请求 → 转发到决策模型。必须复用 model-client：它按 profile 拼网关鉴权头
+// （X-HW-APPKEY/X-HW-ID）、处理 thinking 开关和协议差异。之前这里手拼 Authorization，把网关
+// 头整个丢掉了，网关直接 401，技能拿到的响应体没有 choices，只会记一句「Qwen answer service
+// unavailable」，于是每道章节小测都被跳过。
+function skillAnswerFetch(profile,{fetcher,clientFactory}={}){
+  const passthrough=fetcher||globalThis.fetch.bind(globalThis);
+  const make=clientFactory||(()=>new BrowserAgentModelClient.Client({fetcher:passthrough}));
+  return async(url,opts)=>{
+    if(!String(url).includes('10.90.50.146'))return passthrough(url,opts);
+    let payload={};
+    try{payload=JSON.parse(opts?.body||'{}');}catch(_){}
+    const messages=Array.isArray(payload.messages)?payload.messages:null;
+    if(!messages)return passthrough(url,opts);
+    try{
+      const {content}=await make().completion(profile,messages,{maxTokens:payload.max_tokens||2048,timeoutMs:120000,purpose:'answer'});
+      return new Response(JSON.stringify({choices:[{message:{content:String(content||'')}}]}),{status:200,headers:{'Content-Type':'application/json'}});
+    }catch(cause){
+      // 失败必须带着原因抛出：技能会把它写进 [qwen-error]，否则只剩一句笼统的 unavailable。
+      const code=String(cause?.safeCode||cause?.message||'failed');
+      throw Object.assign(new Error('answer_service_'+code+(cause?.status?' '+cause.status:'')),{safeCode:'skill_model_'+code});
+    }
+  };
+}
 async function performSkill(action,run){
   const skillId=action.tool.slice('skill:'.length);
   const skill=BrowserAgentSkillRegistry.get(skillId);
@@ -1279,29 +1302,11 @@ async function performSkill(action,run){
           close:async()=>{},
           tabId:s.tabId,hooks,
         });
-        // 写死的 Qwen 答题请求 → 转发到决策模型
+        // 写死的 Qwen 答题请求 → 转发到决策模型（复用 model-client 的鉴权头与协议处理）
         const originalFetch=globalThis.fetch;
         const decisionProfile=t?.profiles?.decision;
         const decisionEndpoint=decisionProfile?BrowserAgentLocal.modelEndpoint(decisionProfile):null;
-        if(decisionEndpoint){
-          globalThis.fetch=async(url,opts)=>{
-            if(String(url).includes('10.90.50.146')){
-              try{
-                const body=JSON.parse(opts?.body||'{}');
-                if(decisionProfile.model)body.model=decisionProfile.model;
-                // 禁用思考，让决策模型直接输出 JSON 答案（对齐 model-client.completion 的 chat_template_kwargs）
-                body.chat_template_kwargs={enable_thinking:false};
-                body.enable_thinking=false;
-                // 补 max_tokens，避免答题 JSON 输出到一半被截断
-                if(!body.max_tokens)body.max_tokens=2048;
-                body.stream=false;
-                const headers={'Content-Type':'application/json',...(decisionProfile.api_key?{Authorization:'Bearer '+decisionProfile.api_key}:{})};
-                return await originalFetch(decisionEndpoint,{...opts,headers,body:JSON.stringify(body)});
-              }catch(_){}
-            }
-            return originalFetch(url,opts);
-          };
-        }
+        if(decisionEndpoint){globalThis.fetch=skillAnswerFetch(decisionProfile,{fetcher:originalFetch});}
         const originalConsoleLog=console.log;
         console.log=(...args)=>{try{const text=args.map(a=>typeof a==='string'?a:(a&&typeof a==='object'?JSON.stringify(a):String(a))).join(' ');if(text)hooks.report(text);}catch(_){}};
         try{
