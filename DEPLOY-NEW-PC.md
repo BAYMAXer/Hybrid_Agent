@@ -34,7 +34,7 @@ python deploy-new-pc.py
 
 脚本自动完成（详见脚本内注释）：
 
-1. **环境检查** — Node / Python 版本
+1. **环境检查** — Node / Python 版本；并校验扩展声明的桥端口是否包含 17902（防止两侧端口漂移）
 2. **清理旧冲突** — 杀旧 `bagent_daemon`、删 `BrowserAgentBridge` 计划任务（它们会抢 17902 端口，是"插件连不上"的头号原因）
 3. **注册项目日志组件** — 自动识别扩展 ID 并写注册表
 4. **拉起 17902 持有实例** — 带 `BROWSER_AGENT_EXT_DIR` 指向本机扩展目录（修掉硬编码路径）
@@ -45,7 +45,7 @@ python deploy-new-pc.py
 ### 第 2 步：Chrome 收尾（Chrome 安全模型限制，脚本代劳不了）
 
 1. `chrome://extensions` → 右上角开 **开发者模式**
-2. **加载已解压的扩展程序** → 选 `browser-agent-0.15.76-flat` 目录
+2. **加载已解压的扩展程序** → 选 `browser-agent-0.15.76-flat` 目录（脚本会自动查找 `browser-agent*` 里带 `manifest.json` 的最新目录，改版本号也能用）
 3. **完全重启 Chrome**（native-host 注册表只在启动时读）
 
 > 扩展加载后，其侧栏「设置」里三个模型角色默认已指向内网端点（decision=Qwen3.6-27B、grounding=UI-Venus-2-9B、verification=systemone），同内网免配置、免 API key。建议点一次「测试连接」确认可达。
@@ -76,6 +76,8 @@ node browser-agent-mcp\send-task.mjs "打开百度首页，告诉我页面上有
 | `wait` 被 MCP 客户端超时打断 | 客户端 `timeout`/`toolCallTimeoutMs` 必须 > 240000（wait 最长窗口 240s） |
 | 双实例抢端口 | 不用手动处理：新实例会自动请求旧实例退出（takeover 机制），只对同类生效，不会误杀别的进程 |
 | 改了扩展代码不生效 | 调 MCP 工具 `browser_reload_extension` 远程重载，或去 `chrome://extensions` 手动刷新 |
+| 插件连到了 17903（测试端口） | 扩展会依次尝试 `17902 → 17903`：17902 没进程时才回落到 17903。正式机器上只要 `deploy-new-pc.py` 拉起了持有实例就会走 17902 |
+| 换了 Node 安装位置 | 脚本按 PATH → Program Files → Program Files(x86) → LocalAppData → GTS 内置顺序自动找，找不到才会报错 |
 
 ## 两份代码的对应关系
 

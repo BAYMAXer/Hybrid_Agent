@@ -5,7 +5,8 @@
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const PORT = Number(process.env.DIRECT_WS_PORT || 17903);
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -15,7 +16,7 @@ const say = (line) => { console.log(line); try { appendFileSync(LOG, line + '\n'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- 运行轨迹落盘：每个任务一个目录，人可直接读 Markdown，机器可读 steps.jsonl ----
-const RUNS_ROOT = process.env.RUNS_DIR || 'D:\\MCP_SERVER_SF\\runs';
+const RUNS_ROOT = process.env.RUNS_DIR || resolve(dirname(fileURLToPath(import.meta.url)), '..', 'runs');
 let traceState = null;
 let currentTaskNo = null;
 

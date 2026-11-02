@@ -25,3 +25,7 @@ Desktop.ini
 *.local.json
 .env
 env.local
+
+# 运行轨迹（截图体积大，本地生成，不入库）
+runs/
+

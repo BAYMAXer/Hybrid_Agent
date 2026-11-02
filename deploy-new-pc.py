@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -31,11 +32,27 @@ import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EXT_DIR = os.path.join(HERE, "browser-agent-0.15.76-flat")
-NATIVE_DIR = os.path.join(EXT_DIR, "native-host")
+NATIVE_DIR_NAME = "native-host"
 MCP_DIR = os.path.join(HERE, "browser-agent-mcp")
 MCP_SCRIPT = os.path.join(MCP_DIR, "browser-agent-mcp.mjs")
 WS_PORT = 17902
+
+
+def resolve_ext_dir() -> str:
+    """扩展目录名带版本号（browser-agent-0.15.76-flat）：换版本后不该让部署脚本失效。"""
+    exact = os.path.join(HERE, "browser-agent-0.15.76-flat")
+    if os.path.isfile(os.path.join(exact, "manifest.json")):
+        return exact
+    try:
+        cands = [os.path.join(HERE, n) for n in os.listdir(HERE) if n.startswith("browser-agent")]
+        cands = [c for c in cands if os.path.isfile(os.path.join(c, "manifest.json"))]
+    except OSError:
+        cands = []
+    return sorted(cands)[-1] if cands else exact
+
+
+EXT_DIR = resolve_ext_dir()
+NATIVE_DIR = os.path.join(EXT_DIR, NATIVE_DIR_NAME)
 
 ok = lambda t: print(f"  [OK] {t}")
 warn = lambda t: print(f"  [!!] {t}")
@@ -49,10 +66,11 @@ def find_node() -> str | None:
     if n:
         return n
     candidates = [
-        r"D:\node-v21.7.1-win-x64\node.exe",
-        os.path.expandvars(r"%LOCALAPPDATA%\Programs\GTS-Network-Agent\resources\node_runtime\node.exe"),
         os.path.expandvars(r"%ProgramFiles%\nodejs\node.exe"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\nodejs\node.exe"),
         os.path.expandvars(r"%LOCALAPPDATA%\Programs\nodejs\node.exe"),
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\GTS-Network-Agent\resources\node_runtime\node.exe"),
+        r"D:\node-v21.7.1-win-x64\node.exe",
     ]
     for c in candidates:
         if os.path.isfile(c):
@@ -80,6 +98,31 @@ def run(cmd, **kw) -> subprocess.CompletedProcess:
 
 
 # ---------------------------------------------------------------- steps
+def find_chrome() -> str | None:
+    """Chrome 可能是系统安装、32 位安装或当前用户安装，逐个试。"""
+    for c in (
+        os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+    ):
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+def bridge_ports() -> list[int]:
+    """读扩展里声明的桥端口，确保部署的 17902 在候选列表里（防止两边端口漂移）。"""
+    path = os.path.join(EXT_DIR, "command-bridge.js")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            m = re.search(r"BRIDGE_WS_PORTS=\[([0-9,\s]+)\]", f.read())
+        if m:
+            return [int(x) for x in m.group(1).split(",") if x.strip()]
+    except OSError:
+        pass
+    return []
+
+
 def step_env(node_needed=True) -> str | None:
     step("1/7 环境检查")
     if sys.version_info >= (3, 10):
@@ -97,9 +140,25 @@ def step_env(node_needed=True) -> str | None:
         node = find_node()
         if node:
             r = run([node, "--version"])
-            ok(f"Node {r.stdout.strip()}  ({node})")
+            ver = r.stdout.strip()
+            ok(f"Node {ver}  ({node})")
+            try:
+                major = int(ver.lstrip("v").split(".")[0])
+                if major < 18:
+                    warn(f"Node 主版本 {major} < 18，部分脚本可能无法运行，建议升级")
+            except ValueError:
+                pass
         else:
             warn("未找到 Node（>=18）。装 Node 或 GTS 后重跑本脚本。")
+    ports = bridge_ports()
+    if not ports:
+        warn("未能从 command-bridge.js 读到 BRIDGE_WS_PORTS——扩展与脚本的端口可能不一致")
+    elif WS_PORT not in ports:
+        warn(f"扩展候选端口 {ports} 不含 {WS_PORT}，插件将连不上本脚本拉起的桥")
+    else:
+        ok(f"扩展桥端口 {ports}（与本脚本的 {WS_PORT} 一致）")
+    if not os.path.isfile(os.path.join(NATIVE_DIR, "project_logs_host.bat")):
+        warn(f"缺少 native-host 启动器 {os.path.join(NATIVE_DIR, 'project_logs_host.bat')}")
     return node
 
 
@@ -244,10 +303,12 @@ def step_verify():
         if not probed:
             # 插件 SW 可能休眠：启动一次 Chrome 空白页触发扩展重连（服务端 30s 内也会自动拉起）
             probed = True
-            chrome = os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe")
-            if os.path.isfile(chrome):
+            chrome = find_chrome()
+            if chrome:
                 run(f'cmd /c start "" "{chrome}" about:blank')
                 print("  （已打开 Chrome 空白页唤醒扩展；若首次使用请先完成扩展加载步骤 A）")
+            else:
+                warn("未找到 chrome.exe——请手动打开 Chrome 唤醒扩展")
         time.sleep(3)
     warn("插件未连上。请确认：① Chrome 已按 README 步骤 A 加载扩展并重启；② 扩展详情页里无错误")
     return False
