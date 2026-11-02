@@ -49,15 +49,31 @@ class AgentLoop {
    const prepare=observation=>{
     const raw=image(observation);
     if(!raw)return Promise.resolve(null);
-    if(!annotator||typeof annotator.annotate!=='function')return Promise.resolve(raw);
-    if(!observation?.viewport)return Promise.resolve(raw);
-    return Promise.resolve(annotator.annotate(raw,P.nodes(observation),observation.viewport)).catch(()=>raw);
+    if(!annotator)return Promise.resolve(raw);
+    // 复用决策链已算好的标注结果（按 snapshot_id 缓存），避免同一帧被重复绘制
+    const key=observation?.snapshot_id;
+    const annotateKey=key&&typeof annotator.cached==='function'?key+':trace':null;
+    const annotate=annotateKey
+      ? Promise.resolve(annotator.cached(annotateKey,()=>this.annotateForTrace(annotator,raw,observation))).then(url=>url||raw)
+      : Promise.resolve(this.annotateForTrace(annotator,raw,observation)).catch(()=>raw);
+    // 轨迹只保留缩略图（长边 720 / JPEG 0.6），否则一步两张原图会把消息通道堵死
+    return annotate.then(url=>typeof annotator.thumbnail==='function'?annotator.thumbnail(url,720,0.6).catch(()=>url):url);
    };
+   const MAX_IMAGE_CHARS=300000;
+   // 上一步的图还没处理完就只发文本：图像处理绝不能堆在消息通道上，否则 getState 都会超时
+   if(this._tracePending){payload.before=null;payload.after=null;bridge.notify('trace',payload);return;}
+   this._tracePending=true;
    this._traceChain=(this._traceChain||Promise.resolve()).then(async()=>{
-    const [before,after]=await Promise.all([prepare(t.before),prepare(o)]);
+    let [before,after]=await Promise.all([prepare(t.before),prepare(o)]);
+    if(before&&before.length>MAX_IMAGE_CHARS)before=null;
+    if(after&&after.length>MAX_IMAGE_CHARS)after=null;
     bridge.notify('trace',{...payload,before,after});
-   }).catch(()=>{});
-  }catch(_){}
+   }).catch(()=>{}).then(()=>{this._tracePending=false;});
+  }catch(_){this._tracePending=false;}
+ }
+ annotateForTrace(annotator,raw,observation){
+  if(!observation?.viewport||typeof annotator.annotate!=='function')return raw;
+  return annotator.annotate(raw,P.nodes(observation),observation.viewport);
  }
  unresolved(t,o,review){
   this.record(t,o,review);t.state='waiting_user';t.waiting_reason=review.reason;t.reviewPending=true;t.nextObservationAt=null;
@@ -163,7 +179,12 @@ class AgentLoop {
   if(download?.status==='failed')return this.unresolved(t,o,{...download,reason:download.reason+' 不重复触发下载。'});
   if(t.last_result?.status==='uncertain')return this.reconcileUncertain(t,o);
   if(['rejected','failed'].includes(t.last_result?.status)){
-   const review={status:'failed',reason:t.last_result.error||'执行器明确报告失败。',code:'execution_not_confirmed'};this.record(t,o,review);t.completedReviews={...(t.completedReviews||{}),[t.pending_action.action_id]:review};t.reviewPending=false;return review;
+   // 「未派发」的遮挡/失效类失败是无风险的：把可执行的事实交回模型换目标重试，
+   // 不要升级成 waiting_user 把整个任务停掉（加载遮罩、弹层都会短暂遮挡）。
+   const blockedCodes=['OCCLUDED_TARGET','HIDDEN_TARGET','TARGET_OBSCURED','TARGET_MISSING','TARGET_UNAVAILABLE','STALE_REF','STALE_OBSERVATION','COORDINATE_UNVERIFIED','LAYOUT_CHANGED','DOCUMENT_CHANGED','TARGET_NOT_ACTIVE'];
+   const hint=t.last_result?.dispatched===false&&blockedCodes.includes(t.last_result?.error_code)
+    ?'（动作未派发，请换一个目标 ref、先关闭遮挡层或等待加载完成后再试）':'';
+   const review={status:'failed',reason:(t.last_result.error||'执行器明确报告失败。')+hint,code:'execution_not_confirmed'};this.record(t,o,review);t.completedReviews={...(t.completedReviews||{}),[t.pending_action.action_id]:review};t.reviewPending=false;return review;
   }
   if(t.last_result?.method==='skill'){
    const sr=t.last_result.result||{};
@@ -208,7 +229,13 @@ class AgentLoop {
    return review;
   }
   if(!subgoal.available||subgoal.error)return this.unresolved(t,o,{...review,reason:'独立核验接口不可用，保留未知结果；不会自动重试或重放动作。'});
-  if(subgoal.step_outcome==='pending')return this.unresolved(t,o,{...review,reason:'模型报告仍在处理，但缺少明确系统终态；保留待确认。'});
+  if(subgoal.step_outcome==='pending'){
+   // 瞬态 pending（结果列表还在加载等）不应整任务停摆：与 wait() 一样进入 1 秒后的
+   // 重新观察，由等待预算兜底；只有预算耗尽才升级 waiting_user。
+   t.reviewPending=true;t.state='observing';t.nextObservationAt=Math.min(t.reviewDeadline||t.deadline,Date.now()+1000);
+   const pendingReview={...review,status:'pending',reason:'子目标仍在处理中，稍后自动重新观察页面进展；不重放动作。'};
+   this.record(t,o,pendingReview);return pendingReview;
+  }
   // 子目标未完成（unknown/progress）且页面已稳定：让 planner 基于当前观察继续决策下一步，
   // 而不是进入补证循环后卡死。典型场景：聚焦输入框后尚未输入关键词，应继续决策输入动作。
   this.record(t,o,{...review,reason:'当前动作未完成子目标，继续决策下一步。'});
@@ -219,9 +246,12 @@ class AgentLoop {
   if(t.plan&&!C.currentStep(t))return {mode:'finish',label:'finish',reason:'全部子目标已独立通过。'};
   // 交互模式是确定性事实，不需要模型裁决：观察里有可用 AX 引用就走 DOM，否则才退回截图定位。
   const usable=P.nodes(o).some(node=>node.ref&&['button','link','checkbox','radio','textbox','combobox','searchbox','option'].includes(node.role)&&node.disabled!==true);
-  const mode=usable?'dom':'gui';
-  return {mode,requested_mode:mode,label:mode,fallback:!usable,
-   reason:usable?'当前观察含可用 DOM 引用，直接按引用执行。':'当前观察缺少可用引用，降级为截图坐标定位。'};
+  if(usable)return {mode:'dom',requested_mode:'dom',label:'dom',reason:'当前观察含可用 DOM 引用，直接按引用执行。'};
+   // 截图暂不可用（截图通道降级为 DOM-only）时不能选 gui：否则 decide 直接抛
+   // grounding_image_missing 把任务暂停。DOM 快照仍可用，先走 dom 让决策继续；
+   // 真正需要视觉定位的目标会因 ref 缺失被拒并重新观察。
+  if(!P.imageOf(o))return {mode:'dom',requested_mode:'dom',label:'dom',fallback:true,reason:'当前无截图可用（截图通道暂不可用），暂用 DOM 引用继续；缺少可交互引用时会重新观察。'};
+  return {mode:'gui',requested_mode:'gui',label:'gui',fallback:true,reason:'当前观察缺少可用引用，降级为截图坐标定位。'};
  }
  async advance(t,args){
   const revision=t.revision||0,o=C.assertObservation(args.observation);P.assertCurrent(t,revision);
@@ -236,9 +266,21 @@ class AgentLoop {
     if(/(^|\/)(iauth|login|signin|sso|passport)(\/|$)/i.test(u.pathname))return u.href;
     if(/^#?\/(login|signin)/i.test(u.hash))return u.href;
     return null;}catch(_){return null;}})();
-  if(authWall){if(!t.loginPaused){t.loginPaused=true;t.state='waiting_user';t.pending_action=null;
-    t.waiting_reason='页面被重定向到登录/单点认证（'+authWall+'）：请在浏览器中完成登录后点击继续，登录前不会重放网页动作。';
-    return this.public(t);}}
+  if(authWall){
+   // SSO 自动跳转链（portal → login → uniportal → 自动转回）不是真登录墙：会话有效时浏览器
+   // 几百毫秒就自己跳走。只有页面上真的出现可见的用户名/密码输入框才需要人工登录；
+   // 否则视为瞬态中转，1.5 秒后自动重新观察让链条走完，约 20 秒仍未离开才兜底暂停。
+   const hasCredentialField=P.nodes(o).some(n=>['textbox','searchbox'].includes(n.role)&&n.visible!==false&&/(?:账号|账户|用户名|密码|password|username|account|user name|工号)/i.test(n.name||''));
+   if(hasCredentialField){if(!t.loginPaused){t.loginPaused=true;t.state='waiting_user';t.pending_action=null;
+     t.waiting_reason='页面被重定向到登录/单点认证（'+authWall+'），且页面存在登录输入框：请在浏览器中完成登录后点击继续，登录前不会重放网页动作。';
+     return this.public(t);}}
+   else{
+    t.authTransient=(t.authTransient&&authWall===t.authTransient.url)?{url:authWall,since:t.authTransient.since}:{url:authWall,since:Date.now()};
+    if(Date.now()-t.authTransient.since>20000){t.loginPaused=true;t.state='waiting_user';t.pending_action=null;
+     t.waiting_reason='单点认证跳转超过 20 秒未完成（'+authWall+'）：请检查浏览器是否需要人工登录后点击继续。';
+     return this.public(t);}
+    t.state='observing';t.nextObservationAt=Math.min(t.deadline,Date.now()+1500);return this.public(t);
+   }}
   else t.loginPaused=false;
   if(args.action_result){
    if(args.action_result.action_id!==t.pending_action?.action_id)throw fail('invalid_action_result');
@@ -248,7 +290,14 @@ class AgentLoop {
   P.rememberSource(t,o);
   if(t.pendingFinish){
    if(t.pendingFinish.rechecked&&t.pendingFinish.evidence===P.fingerprint(o)){
-    t.state='waiting_user';t.waiting_reason='终验补充观察没有新证据，跳过重复请求；请检查结果。';t.outcome={answer:t.pendingFinish.answer,verification_status:'unknown'};delete t.pendingFinish;t.nextObservationAt=null;return this.public(t);
+    // 终验失败原因若明确指向「缺少下载回执」，重新观察同一页面永远等不到证据：
+    // 把失败反馈给 planner，让决策模型实际触发下载动作（而不是把「打开 PDF」当下载）。
+    // 重规划预算耗尽才停在等待用户。
+    const noDownload=String(t.pendingFinish.reason||'').includes('下载');
+    if(noDownload&&await this.replan(t,o,{status:'failed',reason:'终验拦截：'+t.pendingFinish.reason+'。当前页面只是打开了 PDF，尚未产生浏览器下载回执；请实际触发下载（PDF 查看器页面会由框架直连下载，不弹另存为）。'},true)){
+     t.outcome=null;delete t.pendingFinish;t.nextObservationAt=null;return this.public(t);
+    }
+    t.state='waiting_user';t.waiting_reason='终验补充观察没有新证据，跳过重复请求；请检查结果。';t.outcome={answer:t.pendingFinish.reason,verification_status:'unknown'};delete t.pendingFinish;t.nextObservationAt=null;return this.public(t);
    }
    return this.finish(t,o,t.pendingFinish.answer);
   }
@@ -292,7 +341,7 @@ class AgentLoop {
    if(!budget.length)return hints.length?hints.join(' '):null;
    budget.sort((a,b)=>(b[1]?.count||0)-(a[1]?.count||0));
    const [ref,entry]=budget[0];
-   if(entry&&(entry.count||0)>=2)hints.push(`目标 ${ref} 已被点击 ${entry.count} 次，页面均无变化。不要再点它：改用 browser_type 在对应输入框直接输入值（日期/时间可输入 2026-10-31、14:00 后回车），或点击弹层里的「确定/OK」按钮让选择生效，必要时先滚动使其可见。`);
+   if(entry&&(entry.count||0)>=2)hints.push(`目标 ${ref} 已被点击 ${entry.count} 次，页面均无变化。不要再点它：改用 browser_type 在对应输入框直接输入值（日期/时间先试直接输入，只读时点开日历选择后必须点「确定/OK」让值落回输入框），或点击弹层里的「确定/OK」按钮让选择生效，必要时先滚动使其可见。`);
    return hints.length?hints.join(' '):null;
   })();
   const input={...P.currentTimeContext(),task:t.instruction,retry_hint,known_navigation_links:P.relevantNavigationLinks(t,t.instruction),navigation_requirements:P.navigationEvidence(t,o),plan:t.plan,observed_pages,route,allowed_origins:t.allowed_origins,observation:P.evidence(o),downloads:t.downloads,last_action:t.pending_action,action_result:t.last_result,review,page_error:P.pageValidationError(o),tools:t.schemas};
@@ -316,6 +365,17 @@ class AgentLoop {
        throw error;
       }
      }
+     // 下载类任务的硬前置：计划明确要求下载、但本任务还没有任何完成回执时禁止 finish。
+     // 模型经常把「PDF 已在查看器中打开」当成「已下载」。只在计划里真的存在必需下载条件时
+     // 才启用：会议 AI 听这类服务端异步导出的 requires_download 由指令正则带出，浏览器永远
+     // 不会产生回执，硬拦会让任务永远无法结束。
+     // 同一目标只拦一次：决策重试预算只有 3 次，拦满就没机会真的去下载；再往后的机会
+     // 由终验 unknown + pendingFinish 的「缺下载」重规划提供。
+     const needsDownload=(t.plan?.completion?.criteria||[]).some(c=>c.required&&c.kind==='download');
+     if(needsDownload&&!BrowserAgentDownloads.evaluate({},t.downloads,t.task_id).downloadIds.length){
+      const gate=t.finishGate||(t.finishGate={}),gateKey='download:'+(step?.id||'current');
+      if(!gate[gateKey]){gate[gateKey]=1;throw fail('finish_without_download');}
+     }
     }
     else if(typeof d?.wait_user!=='string'){
      if(route.mode==='finish')throw fail('invalid_decision');
@@ -331,15 +391,17 @@ class AgentLoop {
      t.waiting_reason=`目标 ${String(d?.arguments?.target||'')} 连续被点击且页面没有任何变化，已停止重复点击。该控件可能需要先展开菜单/先滚动到可见，或应在输入框直接输入值；请人工确认页面后继续。`;
      return this.public(t);
     }
-    if(attempt===2||!['invalid_decision','invalid_json','unobserved_navigation','repeated_target','target_name_mismatch','form_error_pending','finish_with_pending_step'].includes(error.safeCode))throw error;
+    if(attempt===2||!['invalid_decision','invalid_json','unobserved_navigation','repeated_target','target_name_mismatch','form_error_pending','finish_with_pending_step','finish_without_download'].includes(error.safeCode))throw error;
     input.format_feedback=error.safeCode==='target_name_mismatch'
      ?{error:'target_name_mismatch',instruction:`ref=${error.detail?.ref} 指向的控件实际名称是「${error.detail?.actual}」，与这次决策声称的「${error.detail?.claimed}」不一致。请重新核对该控件名称/href 后再决定；要找的是「${error.detail?.claimed}」，不要点这个 ref。`}
      :error.safeCode==='form_error_pending'
      ?{error:'form_error_pending',instruction:`页面正在报「${error.detail?.error}」，现在点「${error.detail?.target}」只会得到同样的报错，本次未执行。必须先修正字段：核对开始/结束日期与开始/结束时间四个输入框的完整值是否与任务目标完全一致；如果显示正确但仍报错，说明值没有写进控件，改用 browser_type 重新输入该字段（clear:true），输入后回车或用失焦让控件收下值，再提交。`}
      :error.safeCode==='repeated_target'
-     ?{error:'repeated_target',instruction:'该目标已被点击多次且页面没有任何变化，禁止再次点击它。必须换一种做法：改用 browser_type 直接输入值（日期/时间可输入 2026-10-31、14:00 后回车）、点击弹层里的「确定/OK」、先滚动使其可见，或直接 browser_navigate 到目标页。'}
+     ?{error:'repeated_target',instruction:'该目标已被点击多次且页面没有任何变化，禁止再次点击它。必须换一种做法：改用 browser_type 直接输入值（日期/时间先试直接输入，只读时点开日历选择后必须点「确定/OK」让值落回输入框）、点击弹层里的「确定/OK」、先滚动使其可见，或直接 browser_navigate 到目标页。'}
      :error.safeCode==='finish_with_pending_step'
      ?{error:'finish_with_pending_step',instruction:`计划里还有未完成的步骤 ${error.detail?.step}（${error.detail?.goal}），这次 finish 没有执行。请先完成这一步并拿到页面证据（doneWhen：${error.detail?.done_when}）——例如结束日期/结束时间还没改成目标值，或者还没点「创建/提交」按钮真正提交。确认该步骤已完成、并能给出对应页面证据后，再请求 finish。`}
+     :error.safeCode==='finish_without_download'
+     ?{error:'finish_without_download',instruction:'禁止结束：本任务要求下载文件，但浏览器还没有任何属于本任务的下载完成回执。「PDF 已在页面中打开」不等于「已下载」。请继续执行能真正触发下载的动作：在 PDF 查看器页面点击下载按钮（框架会自动改走直连下载、不弹另存为）；若当前页没有下载入口，回到搜索结果找 [PDF] 入口或可下载链接；如果确认是服务端异步导出（文件稍后到「会议空间/我的导出」才能取），请改为在页面证据里确认导出已提交并说明文件获取位置，再请求 finish。'}
      :{error:error.safeCode,instruction:'上一响应未通过格式或模式校验，没有执行。请按当前模式及schema修正，禁止旧引用、猜测路径或重复副作用。'};}
   }
   if(d.finish===true){
@@ -393,12 +455,20 @@ class AgentLoop {
   P.assertCurrent(t,revision);t.finishResult=verdict;t.pending_action=null;
   this.memory.append(t,'finish',{observationId:o.snapshot_id,status:verdict.status,summary:verdict.reason,...(verdict.error?{errorCode:verdict.error.code}:{})});
   t.reviews.push({status:verdict.status,reason:verdict.reason,scope:'final',step:t.step});t.reviews=t.reviews.slice(-60);
-  if(verdict.status==='passed'&&(verdict.codeProof?.kind==='browser_download'||!P.pagePending(o))){delete t.pendingFinish;t.state='completed';t.waiting_reason='';t.outcome={answer,verification_status:'passed'};this.memory.release(t.task_id);this.progress.delete(t.task_id);return this.public(t);}
+  if(verdict.status==='passed'&&(verdict.codeProof?.kind==='browser_download'||!P.pagePending(o))){
+    // 完成时确定性追加保存位置：不依赖模型自觉在 answer 里写路径。
+    // 只有归属本任务、完整落盘且带回执路径的下载才列出，避免旧文件混淆。
+    const saved=(t.downloads||[]).filter(r=>r.source_task_id===t.task_id&&r.state==='complete'&&r.exists===true&&r.bytes_received>0&&r.file_path);
+    if(saved.length&&!/保存 (位置|路径)|saved (to|at)|保存到/i.test(answer)){
+     const unique=[...new Set(saved.map(r=>r.file_path))];
+     answer=answer.replace(/\s*$/,'')+'\n文件已保存到：'+unique.join('\n');
+    }
+    delete t.pendingFinish;t.state='completed';t.waiting_reason='';t.outcome={answer,verification_status:'passed'};this.memory.release(t.task_id);this.progress.delete(t.task_id);return this.public(t);}
   if(verdict.status==='pending'&&!verdict.error&&(t.pendingFinish?.polls||0)<3&&Date.now()<t.deadline){
    t.pendingFinish={answer,polls:(t.pendingFinish?.polls||0)+1};t.state='observing';t.nextObservationAt=Math.min(t.deadline,Date.now()+1000);return this.public(t);
   }
   if(verdict.status==='unknown'&&!verdict.error){
-   const prior=t.pendingFinish;if(!prior?.rechecked){t.pendingFinish={answer,rechecked:true,evidence:P.fingerprint(o)};t.state='observing';t.nextObservationAt=Date.now();return this.public(t);}
+   const prior=t.pendingFinish;if(!prior?.rechecked){t.pendingFinish={answer,reason:verdict.reason,rechecked:true,evidence:P.fingerprint(o)};t.state='observing';t.nextObservationAt=Date.now();return this.public(t);}
   }
   delete t.pendingFinish;
   if(verdict.status==='failed'&&!verdict.error&&await this.replan(t,o,verdict,true))return this.public(t);

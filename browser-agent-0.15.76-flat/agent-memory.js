@@ -38,13 +38,15 @@
       let current=null;
       if(dataUrl){
         // 标注图：把每个可交互元素的 AX ref 画在对应位置上，模型可直接把「图上那块」与「AX 列表里的 ref」对应，
-        // 不必靠肉眼估坐标。标注失败一律回退原图，不影响主流程。
+        // 不必靠肉眼估坐标。标注失败/超时（createImageBitmap 可能对异常图永不返回）一律回退原图，绝不阻塞主流程。
         let painted=dataUrl;
         try{
           const annotator=globalThis.BrowserAgentImageAnnotator;
           if(annotator){
             const id=observation.snapshot_id;
-            painted=await annotator.cached(id,()=>annotator.annotate(dataUrl,BrowserAgentPolicy.nodes(observation),observation.viewport))||dataUrl;
+            painted=await Promise.race([
+              annotator.cached(id,()=>annotator.annotate(dataUrl,BrowserAgentPolicy.nodes(observation),observation.viewport)),
+              new Promise(resolve=>setTimeout(()=>resolve(null),20000))])||dataUrl;
           }
         }catch(_){painted=dataUrl;}
         current={imageId:observation.snapshot_id+':screenshot',observationId:observation.snapshot_id,dataUrl:painted,label:'current'};

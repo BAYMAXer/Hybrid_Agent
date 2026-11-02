@@ -705,7 +705,11 @@
       if(this.allowBlankStart===true&&!['browser_navigate','browser_snapshot','browser_wait_for'].includes(action.tool))throw failure('BLANK_NAVIGATION_REQUIRED');
       if (action.tool === 'browser_snapshot') return;
       if (action.tool === 'browser_wait_for') {
-        await new Promise(resolve => setTimeout(resolve, action.arguments.time * 1000));
+        // 模型偶尔给出超范围/缺失的 time：钳到合法区间而不是拒绝整条动作——
+        // 等待动作本身无副作用，拒绝后暂停任务代价远大于多等/少等几秒。
+        const raw=Number(action.arguments.time);
+        const time=Number.isFinite(raw)?Math.min(5,Math.max(0.5,raw)):2;
+        await new Promise(resolve => setTimeout(resolve, time * 1000));
         await this.guard(); return;
       }
       await this.verifyDocument();
@@ -732,8 +736,10 @@
   }
 
   function canReobserve(code,dispatched,permissionMode,attempts=0){
-    return (dispatched===false||['INPUT_DISABLED','INPUT_NOT_FOCUSED'].includes(code)) && permissionMode==='auto' && attempts<3 &&
-      ['GROUNDING_REJECTED','LAYOUT_CHANGED','STALE_SNAPSHOT','STALE_OBSERVATION','STALE_REF','STALE_COORDINATE','STALE_VIEWPORT','COORDINATE_UNVERIFIED','DOCUMENT_CHANGED','TARGET_MISSING','TARGET_UNAVAILABLE','TARGET_OBSCURED','TARGET_DISABLED','HIDDEN_TARGET','OCCLUDED_TARGET','INPUT_DISABLED','INPUT_NOT_FOCUSED'].includes(code);
+    // NATIVE_INPUT_TIMEOUT 在未派发时（如幂等的滚轮被钳回 dispatched=false）属于可重试；
+    // INPUT_DISABLED/INPUT_NOT_FOCUSED 即使已派发也只是焦点问题，重观察无风险。
+    return (dispatched===false||['INPUT_DISABLED','INPUT_NOT_FOCUSED','NATIVE_INPUT_TIMEOUT'].includes(code)) && permissionMode==='auto' && attempts<3 &&
+      ['GROUNDING_REJECTED','GROUNDING_SERVICE_UNAVAILABLE','LAYOUT_CHANGED','STALE_SNAPSHOT','STALE_OBSERVATION','STALE_REF','STALE_COORDINATE','STALE_VIEWPORT','COORDINATE_UNVERIFIED','DOCUMENT_CHANGED','TARGET_MISSING','TARGET_UNAVAILABLE','TARGET_OBSCURED','TARGET_DISABLED','HIDDEN_TARGET','OCCLUDED_TARGET','INPUT_DISABLED','INPUT_NOT_FOCUSED','NATIVE_INPUT_TIMEOUT'].includes(code);
   }
   globalThis.BrowserAgentExecutor = {Executor, schemas, capabilities: Object.keys(schemas), origin, origins, allows, canReobserve};
 })();

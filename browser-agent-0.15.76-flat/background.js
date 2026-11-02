@@ -7,6 +7,8 @@ importScripts('action-errors.js','task-tab-scope.js','trace-store.js','task-reco
   'model-service.js','model-client.js','agent-policy.js','agent-prompts.js','image-annotator.js','agent-memory.js',
   'knowledge-provider.js','site-playbooks.js','agent-planner.js','agent-context.js','agent-loop.js','local-runtime.js','page-shim.js','skill-registry.js','skills/ilearning/complete_course.js','command-bridge.js');
 const {schemas, capabilities, origin, origins, allows} = BrowserAgentExecutor;
+// 启动自检：轨迹缩略图能力缺失会让 trace 报文膨胀到 MB 级、堵死消息通道
+try{log('boot','trace-thumb='+(typeof globalThis.BrowserAgentImageAnnotator?.thumbnail)+' annotate='+(typeof globalThis.BrowserAgentImageAnnotator?.annotate));}catch(_){}
 const authHeaders=credential=>credential?{Authorization:'Bearer '+credential}:{};
 const DEFAULT_SERVER = BrowserAgentLocal.LOCAL;
 const localRuntime=new BrowserAgentLocal.Runtime({storage:BrowserAgentProjectLogs.runtimeStorage(chrome.storage.session),knowledgeProvider:new BrowserAgentKnowledge.NavKnowledgeProvider({url:chrome.runtime.getURL('knowledge/w3_navigation_flat.json')}),emit:(stage,label)=>{progress(stage,label);log('model',label);},keepAlive:()=>chrome.runtime.getPlatformInfo()});
@@ -390,6 +392,8 @@ function recordDownload(item, scope) {
     if(!tabRequest&&!scoped&&!matchesDownloadReferrer(item,scope)&&!(exact&&!item.referrer))return;
   }
   const receipt=downloadReceipt(item,scope,exact?'exact_url':tabRequest?'tab_request':scoped?'task_event':isBlob?'task_event':'temporal');
+  // 卡死自救时由框架主动 cancel 的条目：标掉 canceled_by_framework，等待判定/失败计数都跳过它
+  if((scope.canceledByUs||[]).includes(item.id))receipt.canceled_by_framework=true;
   context.downloads ||= [];const index=context.downloads.findIndex(r=>r.download_id===item.id);
   if(index<0)context.downloads.push(receipt);else{
     const old=context.downloads[index],rank={temporal:0,task_event:1,tab_request:2,exact_url:3};
@@ -479,13 +483,15 @@ function downloadWaitProgress(records,now=Date.now(),failures=0){
   const pending=(records||[]).filter(r=>r.state==='in_progress');
   if(pending.length){
     const destination=pending.some(r=>!r.filename&&r.total_bytes>0&&r.bytes_received>=r.total_bytes);
-    const expired=pending.some(r=>Number.isFinite(Date.parse(r.started_at))&&now-Date.parse(r.started_at)>300000);
-    return {stage:'downloading',label:expired?'下载等待已达上限':destination?'等待浏览器确定保存位置':'正在等待文件下载完成',detail:destination?'数据已接收，文件尚未落盘。如有“存储/另存为”窗口，请确认保存位置；不会重复点击下载。':'依据 Chrome 下载事件等待，不消耗决策步数。',expired};
+    const expired=pending.some(r=>Number.isFinite(Date.parse(r.started_at))&&now-Date.parse(r.started_at)>90000);
+    return {stage:'downloading',label:expired?'下载等待已达上限':destination?'等待浏览器确定保存位置':'正在等待文件下载完成',detail:destination?'数据已接收但保存位置未确定；将自动改用直接下载重新落盘，无需人工干预。':'依据 Chrome 下载事件等待，不消耗决策步数。',expired};
   }
-  if((records||[]).some(r=>r.state==='interrupted')){
+  if((records||[]).some(r=>r.state==='interrupted'&&!r.canceled_by_framework)){
     // 第一次失败不直接停任务：把失败回执留给决策模型，让它换一个下载入口重试；
     // 连续两次仍失败才暂停，避免在确定失败的服务端问题上烧步数。
-    const detail='下载被中断：'+(records.filter(r=>r.state==='interrupted').map(r=>r.error||'未知原因').slice(-1)[0]||'未知原因')+'。可以换一个下载入口（行内「下载」按钮、菜单项或直接地址）重试一次。';
+    // canceled_by_framework：卡死自救时我们自己 cancel 的条目——直连重下已在途，
+    // 不算失败也不计入失败次数。
+    const detail='下载被中断：'+(records.filter(r=>r.state==='interrupted'&&!r.canceled_by_framework).map(r=>r.error||'未知原因').slice(-1)[0]||'未知原因')+'。可以换一个下载入口（行内「下载」按钮、菜单项或直接地址）重试一次。';
     return {stage:'waiting',label:'浏览器下载已中断',detail,expired:failures>=2};
   }
   return null;
@@ -507,8 +513,9 @@ async function persistDownloadChanges(){
     queueDownloadOutbox(context);
     if(context.downloadHold&&!context.downloadOutbox&&!terminal.has(context.task?.state)&&!context.cancelRequested){
       // 统计「新出现的中断回执」：第一次失败放行给模型换入口，第二次才暂停。
+      // 框架自救取消的条目（canceled_by_framework）不算失败：直连重下已在途。
       const seen=new Set(context.downloadFailureIds||[]);
-      const fresh=(context.downloads||[]).filter(r=>r.state==='interrupted'&&!seen.has(r.download_id));
+      const fresh=(context.downloads||[]).filter(r=>r.state==='interrupted'&&!r.canceled_by_framework&&!seen.has(r.download_id));
       if(fresh.length){
         context.downloadFailureIds=[...(context.downloadFailureIds||[]),...fresh.map(r=>r.download_id)].slice(-20);
         context.downloadFailures=(context.downloadFailures||0)+fresh.length;
@@ -518,6 +525,16 @@ async function persistDownloadChanges(){
         context.downloadReconciliation={...context.downloadReconciliation,label:wait.label,reason:wait.detail};
         if(wait.expired&&!context.paused){context.paused=true;context.state='paused';context.error=wait.label+'。'+wait.detail;context.errorCode='DOWNLOAD_WAIT_INTERRUPTED';}
         else if(!wait.expired&&fresh.length){context.downloadHold=false;context.state=context.task?.state==='observing'?'observing':'running';}
+      }else{
+        // 下载候选触发 hold 后一直没有任何在途/中断/待确认回执（候选关联失败如
+        // NO_TAB_PROVENANCE）：hold 已失去意义，必须释放并恢复调度，否则泵因
+        // downloadHold 永不运行，任务卡死在 running（T1 step9 冻结的根因）。
+        context.downloadHold=false;
+        context.downloadReconciliation=null;
+        if(!context.paused&&!context.cancelRequested&&!terminal.has(context.task?.state)){
+          context.state=context.task?.state==='observing'?'observing':'running';
+          schedule(150);
+        }
       }
     }
   }
@@ -539,8 +556,15 @@ async function scanScopedDownloads(){
     // 之前的实现会在 3 秒后取消正常下载并重下，导致 PDF 等大文件被自己打断（USER_CANCELED）。
     if(elapsed>=8000&&!scope.redownloaded){
       const blocked=scope.candidates.find(item=>item.state==='interrupted'&&!/USER_CANCELED/i.test(String(item.error||'')));
+      // PDF 查看器内「保存」路径的卡死形态：数据已全部接收（bytes>=total）但浏览器迟迟不给
+      // filename（在等用户确定保存位置）。挂 20 秒后取消该条目，改用 chrome.downloads API
+      // 按最终 URL 直下——API 下载不需要任何对话框，直接落盘到默认下载目录。
+      const stuck=scope.candidates.find(item=>item.state==='in_progress'&&!String(item.filename||'').trim()&&(item.totalBytes||0)>0&&(item.bytesReceived||0)>=(item.totalBytes||0)&&now-Date.parse(item.startTime)>=20000);
       if(blocked){scope.redownloaded=true;const url=(blocked.finalUrl||blocked.url||scope.networkUrls?.[0]||'').trim();
         if(/^https?:/i.test(url)){try{await chrome.downloads.download({url,saveAs:false});diagnostic(context,'REDOWNLOAD_DIRECT');}catch(error){diagnostic(context,'REDOWNLOAD_FAILED');}}
+        else diagnostic(context,'NO_REDOWNLOAD_URL');}
+      else if(stuck){scope.redownloaded=true;scope.canceledByUs=[...(scope.canceledByUs||[]),stuck.id];const url=(stuck.finalUrl||stuck.url||'').trim();
+        if(/^https?:/i.test(url)){try{await chrome.downloads.cancel(stuck.id).catch(()=>{});await chrome.downloads.download({url,saveAs:false});diagnostic(context,'STUCK_SAVEDIALOG_RESTARTED');}catch(error){diagnostic(context,'STUCK_RESTART_FAILED');}}
         else diagnostic(context,'NO_REDOWNLOAD_URL');}
     }
     if(elapsed>=15000&&!scope.candidates.length&&!(context?.downloads||[]).some(receipt=>receipt.source_action_id===scope.actionId)&&!['SAVE_DIALOG_BLOCKED','REDOWNLOAD_DIRECT'].includes(context?.downloadDiagnostics?.reason)){diagnostic(context,'SAVE_DIALOG_BLOCKED');if(s.task?.task_id===scope.taskId&&!s.paused&&!terminal.has(s.task?.state))progress('downloading','下载可能被“另存为”对话框阻塞','请在 Chrome 设置 → 下载 中关闭“下载前询问每个文件的保存位置”，然后取消并重试任务。');}}
@@ -563,6 +587,8 @@ async function waitForDownloadCreation(scope){
     if(Date.now()>=deadline)return;
     await new Promise(resolve=>setTimeout(resolve,400));
   }while(Date.now()<deadline);
+  // 卡死条目（数据收满但 filename 迟迟不出现）不会再触发 onChanged；补一轮延迟扫描兜底。
+  setTimeout(()=>{downloadEvent(async()=>{await scanScopedDownloads();await persistDownloadChanges();});},20000);
 }
 async function refreshDownloads() {
   if(downloadRefreshBusy||!chrome.downloads?.search)return;downloadRefreshBusy=true;
@@ -572,7 +598,9 @@ async function refreshDownloads() {
       let items;try{items=await chrome.downloads.search({id:receipt.download_id});}catch{continue;}
       const item=items?.[0],record=context.downloads?.find(r=>r.download_id===receipt.download_id);if(!record)continue;
       if(!item){record.exists=false;continue;}
+      const flagged=record.canceled_by_framework===true;
       const previous=record.state;Object.assign(record,downloadReceipt(item,{actionId:record.source_action_id,taskId:record.source_task_id||context.task?.task_id},record.attribution));if(previous==='complete')record.state='complete';
+      if(flagged)record.canceled_by_framework=true;
     }
     await persistDownloadChanges();
   }finally{downloadRefreshBusy=false;}
@@ -614,13 +642,17 @@ chrome.downloads?.onChanged?.addListener(delta=>{downloadEvent(async()=>{
   const tracked=downloadContexts().some(c=>c.downloads?.some(r=>r.download_id===delta.id))||downloadWindows.some(w=>w.candidates.some(i=>i.id===delta.id));if(!tracked)return;
   let items;try{items=await chrome.downloads.search({id:delta.id});}catch{return;}
   const item=items?.[0];if(item){for(const scope of downloadWindows){const i=scope.candidates.findIndex(v=>v.id===item.id);if(i>=0)scope.candidates[i]=clone(item);}correlateDownloadItem(item);}
-  for(const context of downloadContexts()){const record=context.downloads?.find(r=>r.download_id===delta.id);if(!record)continue;if(!item){record.exists=false;continue;}const previous=record.state;Object.assign(record,downloadReceipt(item,{actionId:record.source_action_id,taskId:record.source_task_id||context.task?.task_id},record.attribution));if(previous==='complete')record.state='complete';}
+  for(const context of downloadContexts()){const record=context.downloads?.find(r=>r.download_id===delta.id);if(!record)continue;if(!item){record.exists=false;continue;}const flagged=record.canceled_by_framework===true;const previous=record.state;Object.assign(record,downloadReceipt(item,{actionId:record.source_action_id,taskId:record.source_task_id||context.task?.task_id},record.attribution));if(previous==='complete')record.state='complete';if(flagged)record.canceled_by_framework=true;}
   await persistDownloadChanges();
 });});
 
 async function captureImageObservation(observation){
   progress('capturing','正在采集当前页面画面','截图将与DOM一起交给模型决策和核查');
   const captureRun=generation;
+  // 页面刚跳转/刚建标签时截图会短暂失败，属于瞬时状态；先重试再判定，避免整任务无谓暂停。
+  const transientCodes=new Set(['CAPTURE_CHECK_FAILED','DOCUMENT_CHECK_FAILED','PAGE_CHANGED','TARGET_NOT_ACTIVE','CHROME_CAPTURE_FAILED','STALE_VIEWPORT','INVALID_CAPTURE']);
+  for(let attempt=0;attempt<3;attempt++){
+  const captureStarted=Date.now();
   try{
     observation.screenshot=await executor.captureScreenshot(observation,{
       deadlineAt:localRuntime.tasks[s.task?.task_id]?.deadline,
@@ -632,12 +664,29 @@ async function captureImageObservation(observation){
       }
     });
     s.captureStatus={status:'captured',observationMode:'gui',snapshotId:observation.snapshot_id,at:Date.now()};publish();
-  }catch(error){
+    return;
+   }catch(error){
     const code=error?.captureCode||'CAPTURE_CHECK_FAILED',phase=error?.phase||'target_check';
-    const reasons={TARGET_NOT_ACTIVE:'目标标签页不是当前活动页。请切回目标网页后继续。',PAGE_CHANGED:'页面地址在采集过程中改变。请等待页面稳定后继续。',CAPTURE_PERMISSION:'Chrome拒绝截图权限：普通网站许可不等于截图许可。请打开插件设置，点击“一次授权网站与截图”，允许all_urls后继续；不必反复关闭重开侧栏。',CAPTURE_RATE_LIMIT:'Chrome截图调用频率受限，请稍后继续。',CAPTURE_BLOCKED:'Chrome或企业策略禁止截取此页面，插件无法绕过；请检查浏览器管理策略。',CHROME_CAPTURE_FAILED:'Chrome截图API调用失败，可能是页面受限、窗口不可捕获或企业策略影响。',DOCUMENT_CHECK_FAILED:'截图前后页面文档校验失败，可能发生刷新或跳转；请等待页面稳定后继续。',IMAGE_TOO_LARGE:'截图超过大小限制。请缩小浏览器窗口后继续。',INVALID_CAPTURE:'Chrome未返回有效JPEG截图。',CAPTURE_CHECK_FAILED:'目标窗口或页面状态检查失败，请确认目标标签仍存在。'};
+    log('observation','采集失败 attempt='+(attempt+1)+' code='+code+' phase='+phase+' cost='+(Date.now()-captureStarted)+'ms tab='+s.tabId);
+    if(attempt<2&&transientCodes.has(code)&&captureRun===generation&&!s.paused&&!s.cancelRequested){
+      log('observation','截图瞬时失败（'+code+'/'+phase+'），'+((attempt+1)*1.2)+' 秒后重试');
+      await new Promise(resolve=>setTimeout(resolve,1200*(attempt+1)));
+      try{await executor.activate?.();}catch(_){}
+      continue;
+    }
+    const reasons={TARGET_NOT_ACTIVE:'目标标签页不是当前活动页。请切回目标网页后继续。',PAGE_CHANGED:'页面地址在采集过程中改变。请等待页面稳定后继续。',CAPTURE_PERMISSION:'Chrome拒绝截图权限：普通网站许可不等于截图许可。请打开插件设置，点击“一次授权网站与截图”，允许all_urls后继续；不必反复关闭重开侧边栏。',CAPTURE_RATE_LIMIT:'Chrome截图调用频率受限，请稍后继续。',CAPTURE_BLOCKED:'Chrome或企业策略禁止截取此页面，插件无法绕过；请检查浏览器管理策略。',CHROME_CAPTURE_FAILED:'Chrome截图API调用失败，可能是页面受限、窗口不可捕获或企业策略影响。',DOCUMENT_CHECK_FAILED:'截图前后页面文档校验失败，可能发生刷新或跳转；请等待页面稳定后继续。',IMAGE_TOO_LARGE:'截图超过大小限制。请缩小浏览器窗口后继续。',INVALID_CAPTURE:'Chrome未返回有效JPEG截图。',CAPTURE_CHECK_FAILED:'目标窗口或页面状态检查失败，请确认目标标签仍存在。'};
     const detail=reasons[code]||reasons.CAPTURE_CHECK_FAILED;
     s.captureStatus={status:'failed',snapshotId:observation.snapshot_id,at:Date.now(),code,phase,error:detail};
+    // 任务已经跑起来之后，截图专项故障不该让整个任务停摆：降级为 DOM 观察继续，
+    // 只在「页面确实要视觉操作」时才会再次撞上，届时由模型请求前台。
+    if(['CAPTURE_CHECK_FAILED','CHROME_CAPTURE_FAILED','DOCUMENT_CHECK_FAILED','INVALID_CAPTURE','STALE_VIEWPORT','PAGE_CHANGED'].includes(code)){
+      delete observation.screenshot;observation.observation_mode='dom';
+      s.captureStatus={status:'degraded',observationMode:'dom',snapshotId:observation.snapshot_id,at:Date.now(),code,phase,error:detail};
+      log('observation','截图连续失败（'+code+'/'+phase+'），已降级为 DOM 观察继续任务');
+      publish();return;
+    }
     publish();throw Object.assign(Error(detail),{safeCode:'capture_failed',captureCode:code,navigationCode:error?.navigationCode});
+  }
   }
 }
 function captureCacheKey(observation){return String(s.tabId)+'|'+origin(observation.url);}
@@ -989,7 +1038,19 @@ async function pump() {
   if(s.connected&&downloadContexts().some(c=>c.downloadOutbox)){busy=true;try{await recoverDownloadEvents();await flushDownloadOutbox();}finally{busy=false;for(const resolve of idleWaiters.splice(0))resolve();}}
   const next=nextRunnable();if(next===null)return;activateContext(next);lastScheduledTab=next;
   if (s.paused || s.downloadHold || downloadOutboxBusy || s.cancelRequested || !s.connected) return;
-  busy=true; const run=generation;let phase='dispatch';
+  busy=true; const run=generation;let phase='dispatch';let observeRetryHold=false;
+   // 泵转看门狗：正常一轮（模型+执行+截图）最多约 8 分钟；超过 10 分钟仍未返回说明
+   // 某个 await 挂死（CDP/位图/存储通道）。强制复位 busy 并暂停任务，让用户可手动
+   // 恢复核对，而不是永远停在 running（T1 卡死 18 分钟的教训）。
+   const watchdog=setTimeout(()=>{
+     if(!busy||run!==generation)return;
+     log('error','泵转看门狗触发：单轮执行超过 10 分钟未返回，强制复位并暂停。');
+     busy=false;generation++;interruptLocal();
+     s.paused=true;s.approvedAction=null;s.state='paused';
+     s.errorCode='PUMP_WATCHDOG';s.errorPhase='watchdog';
+     s.error='单轮执行超过 10 分钟未返回（底层通道可能挂死），已强制暂停；点击继续会先核对已完成动作，不会重放。';
+     void commit();schedule();
+   },600000);
   try {
     if(s.connected){await recoverDownloadEvents();await flushDownloadOutbox();}
     if(s.paused||s.downloadHold||s.cancelRequested||run!==generation)return;
@@ -1038,6 +1099,14 @@ async function pump() {
     if(error?.code==='BACKGROUND_GUI_WAIT'){await commit();return;}
     if(error?.code==='OBSERVATION_DISARMED'&&(s.paused||s.cancelRequested||s.downloadHold)){await commit();return;}
     if(terminal.has(s.task?.state)){s.state=s.task.state;s.paused=true;s.error=null;s.errorCode=null;s.errorPhase=null;await commit();return;}
+    // 页面正在跳转/重排时的读取失败是瞬时的：先按退避重试，别把整个任务停成 waiting_user。
+    const transientObserve=new Set(['NATIVE_INPUT_FAILED','INVALID_SCRIPT_RESULT','INVALID_DOCUMENT','DOCUMENT_CHANGED','STALE_SNAPSHOT','SCRIPT_INJECTION_DENIED','TARGET_NOT_ACTIVE']);
+    const observeCode=error?.safeCode||error?.code;
+    if(transientObserve.has(observeCode)&&(s.observeRetries||0)<2&&!s.cancelRequested&&!s.paused){
+      s.observeRetries=(s.observeRetries||0)+1;
+      log('observation','观察瞬时失败（'+observeCode+'），重试 '+s.observeRetries+'/2');
+      observeRetryHold=true;schedule(1500);return;
+    }
     // Never echo exceptions: CDP/provider errors can contain URLs, page data or credentials.
     s.paused=true;
     if (!s.cancelRequested) s.state='paused';
@@ -1048,9 +1117,12 @@ async function pump() {
     s.error=((code==='capture_failed'?s.captureStatus?.error:errors[code]||pageErrors[code]||'客户端观察或请求未完成，请依据错误阶段定位。')+(error?.modelError?.message?(' 原文: '+String(error.modelError.message).slice(0,1500)):'')+(error?.message&&!error?.modelError?(' 详情: '+String(error.message).slice(0,300)):''))+' ['+code+' / '+phase+'] 已暂停；保留原请求和动作结果，不重复派发网页动作。';
     log('error',s.error);await commit();
   } finally {
+    clearTimeout(watchdog);
     rememberContext();busy=false;
     for(const resolve of idleWaiters.splice(0))resolve();
     if(pendingTabId!==null)await switchTabContext(pendingTabId);
+    // 退避重试的 1.5s 定时器不能被这里 150ms 的快速调度覆盖（schedule 会清掉前一个 timer）
+    if(observeRetryHold)return;
     if(nextRunnable()!==null)schedule(150);
   }
 }
@@ -1136,6 +1208,8 @@ async function perform(action,run) {
   try{BrowserAgentBridge?.notify('action',{tool:action.tool,target:action.arguments?.target||action.arguments?.url||null,text:String(action.arguments?.text||'').slice(0,80),reason:String(action.reason||'').slice(0,160),step:s.task?.step||0});}catch(_){}
   if (action.tool && action.tool.startsWith('skill:')) { await performSkill(action, run); return; }
   executor.executionGeneration=run;
+  // 等待动作参数容错：time 超范围/缺失时钳到合法区间（0.5..5s），而不是拒绝后暂停任务。
+  if(action.tool==='browser_wait_for'){const raw=Number(action.arguments?.time);action.arguments={time:Number.isFinite(raw)?Math.min(5,Math.max(0.5,raw)):2};}
   let status='rejected', error=null,causalWindow=null,downloadScope=null,layoutRejected=false,reusedDownload=null,executionReceipt=null,failureInfo=null,executionPhase='validation';
   try {executor.validate(action);} catch (cause) {failureInfo=BrowserAgentActionErrors.classify(cause,'validation');layoutRejected=BrowserAgentExecutor.canReobserve(failureInfo.code,failureInfo.dispatched,s.permissionMode,s.recoveryCount||0);error=layoutRejected?'STALE_SNAPSHOT：页面在推理期间已改变；未执行旧引用，重新观察后决策。':'Action rejected: unsupported arguments or stale snapshot target.';}
   if (!error) {
@@ -1170,8 +1244,27 @@ async function perform(action,run) {
           if(taskRecords.status.status!=='ready')throw Object.assign(Error('PROJECT_LOG_WRITE_FAILED'),{code:'PROJECT_LOG_WRITE_FAILED',dispatched:false});
           if(s.paused||s.cancelRequested||run!==generation)throw Object.assign(Error('EXECUTION_DISARMED'),{code:'EXECUTION_DISARMED',dispatched:false});
           if(action.tool==='browser_close_tab')s.expectedTabClosure=action.arguments.tab_id??s.tabId;
-          executionPhase='dispatch';const execution=await executor.executeAction(action);executionReceipt=execution;resolveDownloadIntent(downloadScope,execution);status='executed';}}
-      catch (cause) {
+          // PDF 查看器页面的保存按钮走浏览器原生「另存为」流程：UI 点击会弹出原生对话框，
+          // 且没有任何扩展 API 能关掉它，任务完成后弹框残留在屏幕上。当前标签地址本身
+          // 就是 .pdf 文件且点击意图是下载时，改走 chrome.downloads.download({saveAs:false})
+          // —— 该路径从不弹保存对话框，直接落盘；回执仍落在 downloadScope（expectedUrl
+          // 已绑定页面地址），关联与验收逻辑完全不变。
+          if(downloadScope?.explicit&&downloadScope.expectedUrl&&/^https?:/i.test(downloadScope.expectedUrl)&&s.server===BrowserAgentLocal.LOCAL){
+            log('download','PDF 查看器下载改走直连 API（saveAs:false），不触发原生另存为对话框。');
+            executionPhase='dispatch';
+            try{
+              await chrome.downloads.download({url:downloadScope.expectedUrl,saveAs:false});
+              executionReceipt={ok:true,executed:true,synthetic:false,method:'downloads_api',dispatch_only:true,effect_verified:false,download_via_api:true};
+              status='executed';
+            }catch(apiError){
+              log('download','直连下载失败，回退 UI 点击路径：'+String(apiError?.message||apiError).slice(0,200));
+              const execution=await executor.executeAction(action);executionReceipt=execution;resolveDownloadIntent(downloadScope,execution);status='executed';
+            }
+          }else{
+            executionPhase='dispatch';const execution=await executor.executeAction(action);executionReceipt=execution;resolveDownloadIntent(downloadScope,execution);status='executed';
+          }
+          }
+      }catch (cause) {
         failureInfo=BrowserAgentActionErrors.classify(cause,executionPhase);
         const code=failureInfo.code;status=failureInfo.status;s.errorCode=code;s.errorPhase=failureInfo.diagnostic.phase;
         if(status==='rejected'&&downloadScope)downloadWindows=downloadWindows.filter(w=>w!==downloadScope);
@@ -1189,8 +1282,8 @@ async function perform(action,run) {
       } finally {executor.allowNewContext=false;}
     }
   }
-  if(layoutRejected){s.recoveryCount=(s.recoveryCount||0)+1;progress('observing','重新观察并核对目标','未派发旧动作 · 自动恢复 '+s.recoveryCount+'/3');}
-  else if(status==='executed')s.recoveryCount=0;
+  if(layoutRejected){s.recoveryCount=(s.recoveryCount||0)+1;progress('observing','重新观察并核对目标','未派发旧动作 · 自动恢复 '+s.recoveryCount+'/3');await new Promise(resolve=>setTimeout(resolve,600));}
+  else if(status==='executed'){s.recoveryCount=0;s.observeRetries=0;}
   s.ledger[action.action_id]={status,action:clone(action),time:new Date().toISOString(),...(executionReceipt?.result?{native_result:(({status,method,ok,typed_value,value_corrected,value_mismatch,auto_commit,url,title})=>({status,method,ok,typed_value,value_corrected,value_mismatch,auto_commit,url,title}))(executionReceipt.result)}:{}),...(failureInfo?{diagnostic:clone(failureInfo.diagnostic),...(typeof failureInfo.dispatched==='boolean'?{dispatched:failureInfo.dispatched}:{})}:{}),...(downloadScope?{download_intent:downloadScope.explicit===true}:{}),...(error?{error}:{})};
   s.result={...(executionReceipt?clone(executionReceipt):{}),action_id:action.action_id,status,...(failureInfo?{error_code:failureInfo.code,error_phase:failureInfo.diagnostic.phase,execution_diagnostic:clone(failureInfo.diagnostic),...(typeof failureInfo.dispatched==='boolean'?{dispatched:failureInfo.dispatched}:{})}:{}),...(error?{error}:{}),...(reusedDownload?{dispatched:false,reused_download:clone(reusedDownload),reason:'相同链接已有完成下载回执；未重复点击，请继续其他要求或请求验收。'}:{})};
   s.pendingAction=null;s.approvedAction=null;

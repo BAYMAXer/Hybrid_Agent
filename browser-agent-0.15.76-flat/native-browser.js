@@ -241,7 +241,14 @@
         }else if(action.tool==='browser_scroll'){
           const v=this.observation.viewport,p=args.target?await this.point(action):{x:v.width/2,y:v.height/2};
           const horizontal=['left','right'].includes(args.direction),amount=args.pixels*(['up','left'].includes(args.direction)?-1:1);
-          await input('Input.dispatchMouseEvent',{type:'mouseWheel',x:p.x,y:p.y,deltaX:horizontal?amount:0,deltaY:horizontal?0:amount});
+          // 滚轮是幂等动作（多滚/少滚一屏无破坏性）。虚拟滚动列表（ITSC 搜索结果等）
+          // 的 wheel 处理器同步重渲染会让 CDP ack 迟迟不返回，但事件本身已派发进
+          // 渲染进程队列：2.5 秒竞速后按已派发处理，不把任务拖进 NATIVE_INPUT_TIMEOUT
+          // 恢复循环（连续 3 次恢复后会被迫暂停）。
+          try{await Promise.race([
+            input('Input.dispatchMouseEvent',{type:'mouseWheel',x:p.x,y:p.y,deltaX:horizontal?amount:0,deltaY:horizontal?0:amount}),
+            new Promise(resolve=>setTimeout(()=>resolve('WHEEL_ACK_SLOW'),2500))]);}
+          catch(scrollError){dispatched=false;throw scrollError;}
         }else if(['browser_back','browser_forward','browser_reload'].includes(action.tool)){
           if(action.tool==='browser_reload'){dispatched=true;await chrome.tabs.reload(this.owner.tabId);this.owner.check();}
           else{const history=await this.send('Page.getNavigationHistory'),entry=history.entries[history.currentIndex+(action.tool==='browser_back'?-1:1)];
@@ -262,7 +269,13 @@
             dispatched=true;await chrome.tabs.remove(args.tab_id);this.owner.check();authorized.delete(args.tab_id);detail={closed_tab_id:args.tab_id,follow_tab_id:next,source_tab_id:current.id};}
         }else throw Error('UNSUPPORTED_ACTION');
         return {ok:true,executed:true,synthetic:false,method:'cdp_input',dispatch_only:true,effect_verified:false,...detail};
-      }catch(error){throw Object.assign(Error(codeOf(error)),{code:codeOf(error),dispatched,phase,dispatch_phase:dispatchPhase,...(error.bridge_operation?{bridge_operation:error.bridge_operation}:{})});}
+      }catch(error){
+        // pointer_move 阶段只发过 mouseMoved（悬停移动，无副作用）。此时目标复查失败
+        // （遮挡/位移/失效）意味着真正的 click/type 从未发出，必须按「未派发」上报，
+        // 否则会把无风险的遮挡误判成 uncertain，直接把任务暂停（T1 弹层场景的根因）。
+        const effective=dispatched&&dispatchPhase!=='mouseMoved';
+        throw Object.assign(Error(codeOf(error)),{code:codeOf(error),dispatched:effective,phase,dispatch_phase:dispatchPhase,...(error.bridge_operation?{bridge_operation:error.bridge_operation}:{})});
+      }
       finally{this.owner.visualPoint=null;this.owner.invalidate();}
     }
   }

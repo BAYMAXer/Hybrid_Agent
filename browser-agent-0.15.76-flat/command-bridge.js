@@ -3,7 +3,11 @@
  * 并把 log/progress/state 事件回推给桥。无任务状态，只做传输与鉴权。 */
 (() => {
 'use strict';
-const RECONNECT_MIN_MS=2000,RECONNECT_MAX_MS=30000,BRIDGE_WS_PORT=17903; // 基线直连测试期临时端口（原 17902，让位给 DSH 常驻 MCP；测完改回）
+const RECONNECT_MIN_MS=2000,RECONNECT_MAX_MS=30000;
+// 生产端口 17902；17903 是本地直连测试台。两个都试，谁在听就挂谁——
+// 新机器部署只需 17902，测试机器同时开着也不冲突。
+const BRIDGE_WS_PORTS=[17902,17903];
+let portIndex=0;
 let ws=null,backoff=RECONNECT_MIN_MS,timer=null,closedByUs=false,seq=0;
 const pending=new Map();
 let config={enabled:false,port:17901};
@@ -72,8 +76,9 @@ async function pickAnchorTab(payload){
 function connect(){
   clearTimeout(timer);
   if(!config.enabled)return;
+  const port=BRIDGE_WS_PORTS[portIndex%BRIDGE_WS_PORTS.length];
   let socket;
-  try{socket=new WebSocket(`ws://127.0.0.1:${BRIDGE_WS_PORT}/ws`);}catch{schedule();return;}
+  try{socket=new WebSocket(`ws://127.0.0.1:${port}/ws`);}catch{portIndex++;schedule();return;}
   ws=socket;
   socket.onopen=()=>{
     backoff=RECONNECT_MIN_MS;
@@ -89,7 +94,7 @@ function connect(){
       .then(data=>reply(msg.id,true,{state:data}))
       .catch(error=>reply(msg.id,false,null,error?.message||String(error)));
   };
-  socket.onclose=()=>{if(ws===socket)ws=null;schedule();};
+  socket.onclose=()=>{if(ws===socket)ws=null;portIndex++;schedule();};
   socket.onerror=()=>{try{socket.close();}catch(_){}}
 }
 // 一键授权的自动化：全站弹窗放行写 contentSettings（与侧栏"一键授权"按钮同一后端命令）。

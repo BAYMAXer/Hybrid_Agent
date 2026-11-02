@@ -4,6 +4,9 @@
 (() => {
   'use strict';
   const safeBaseName=value=>String(value||'').split(/[\\/]/).pop().slice(0,255);
+  // Chrome 在部分平台只给 basename。能确认是绝对路径时才透出 file_path，
+  // 避免「Downloads\x.pdf」这类相对残留被当成保存位置。
+  const isAbsolutePath=value=>/^[a-z]:[\\/]/i.test(value)||/^\\\\[^\\]/.test(value)||/^\/(home|users|root)\//i.test(value);
   function matchesName(actual,expected) {
     const clean=value=>safeBaseName(value).normalize('NFC').toLowerCase().replace(/\.[a-z0-9]{1,8}$/,'');
     const a=clean(actual),b=clean(expected);
@@ -12,7 +15,8 @@
   }
   function receipt(item,scope,attribution) {
     const n=value=>Number.isFinite(value)&&value>=0?Math.floor(value):0;
-    return {download_id:item.id,state:['complete','interrupted'].includes(item.state)?item.state:'in_progress',filename:safeBaseName(item.filename),exists:item.exists===true,bytes_received:n(item.bytesReceived),total_bytes:n(item.totalBytes),source_action_id:scope.actionId,source_task_id:scope.taskId,attribution,source:'chrome.downloads',url:String(item.url||'').slice(0,4096),final_url:String(item.finalUrl||'').slice(0,4096),started_at:item.startTime||null,...(item.error?{error:String(item.error).slice(0,100)}:{}),danger:String(item.danger||'unknown').slice(0,60)};
+    const filePath=String(item.filename||'');
+    return {download_id:item.id,state:['complete','interrupted'].includes(item.state)?item.state:'in_progress',filename:safeBaseName(filePath),file_path:isAbsolutePath(filePath)?filePath.slice(0,1024):'',exists:item.exists===true,bytes_received:n(item.bytesReceived),total_bytes:n(item.totalBytes),source_action_id:scope.actionId,source_task_id:scope.taskId,attribution,source:'chrome.downloads',url:String(item.url||'').slice(0,4096),final_url:String(item.finalUrl||'').slice(0,4096),started_at:item.startTime||null,...(item.error?{error:String(item.error).slice(0,100)}:{}),danger:String(item.danger||'unknown').slice(0,60)};
   }
   function evaluate(requirement,items,taskId) {
     const scoped=new Map();

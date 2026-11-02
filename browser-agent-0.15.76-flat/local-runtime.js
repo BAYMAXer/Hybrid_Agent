@@ -6,7 +6,27 @@ const LOCAL='local://browser', KEY='browserAgentLocalRuntimeV1';
 const copy=x=>JSON.parse(JSON.stringify(x));
 const {defaults,modelEndpoint,sameModelEndpoint,mergeProfileKey,chatCompletionText}=BrowserAgentModelClient;
 const fail=code=>Object.assign(Error(code),{safeCode:code});
-function parse(text){try{return JSON.parse(text.trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,''));}catch{throw fail('invalid_json');}}
+// 模型常把 JSON 包进 ```json 代码块，或在前后加一句解释；这里做三层容错：
+// 整段解析 → 去围栏解析 → 取第一个括号平衡的 JSON 对象。
+function parse(text){
+ const raw=String(text||'').trim();
+ const strip=s=>s.replace(/^```(?:json|JSON)?\s*/,'').replace(/\s*```$/,'');
+ try{return JSON.parse(strip(raw));}catch{}
+ const body=strip(raw),start=body.indexOf('{');
+ if(start>=0){
+  let depth=0,inString=false,escaped=false;
+  for(let i=start;i<body.length;i++){
+   const c=body[i];
+   if(escaped){escaped=false;continue;}
+   if(c==='\\'){escaped=true;continue;}
+   if(c==='"'){inString=!inString;continue;}
+   if(inString)continue;
+   if(c==='{')depth++;
+   else if(c==='}'){depth--;if(depth===0){try{return JSON.parse(body.slice(start,i+1));}catch{break;}}}
+  }
+ }
+ throw fail('invalid_json');
+}
 function choice(a){
  const entries=Object.entries(a?.probabilities||{}).sort((x,y)=>y[1]-x[1]);
  if(a?.type!=='choice'||entries.length!==4||entries.some(([k,v])=>!['passed','failed','pending','unknown'].includes(k)||!Number.isFinite(v)||v<0||v>1)||Math.abs(entries.reduce((s,e)=>s+e[1],0)-1)>.03)throw fail('invalid_review');
@@ -43,10 +63,31 @@ class Runtime {
  completion(...args){return this.modelClient.completion(...args);}
   models(t){
    if(!this.controllers.has(t.task_id))this.controllers.set(t.task_id,new AbortController());
-   return this.modelClient.createApi({profiles:t.profiles,signal:this.controllers.get(t.task_id).signal,deadlineAt:t.deadline,onCall:meta=>{
+   const api=this.modelClient.createApi({profiles:t.profiles,signal:this.controllers.get(t.task_id).signal,deadlineAt:t.deadline,onCall:meta=>{
     const role=meta.role==='judge'?'verification':meta.role,p=t.profiles?.[role];
     t.calls.push({role,model:p?.model,protocol:p?.protocol||'openai',call_id:meta.callId,purpose:meta.purpose,elapsed_ms:meta.durationMs,usage:meta.usage||{}});t.calls=t.calls.slice(-100);
    }});
+   // 内网网关偶发连不上：可重试的网络/超时错误自动重试 2 次，避免整任务因一次抖动停摆。
+   const RETRY_CODES=new Set(['NETWORK_ERROR','TIMEOUT']);
+   const wrap=fn=>async(...args)=>{
+    let last;
+    for(let attempt=0;attempt<3;attempt++){
+     last=await fn(...args);
+     if(last?.ok!==false||!RETRY_CODES.has(last?.error?.code))return last;
+     if(this.controllers.get(t.task_id)?.signal?.aborted)return last;
+     await new Promise(r=>setTimeout(r,500*(attempt+1)));
+    }
+    return last;
+   };
+   // 注意：createApi 返回的是类实例，方法在原型上——必须用 Object.create 继承，
+   // 直接 {...api} 展开会丢掉所有方法，导致任务一启动就崩。
+   const wrapped=Object.create(api);
+   wrapped.callDecisionModel=wrap(api.callDecisionModel.bind(api));
+   wrapped.callJudgeModel=wrap(api.callJudgeModel.bind(api));
+   // grounding（UI-Venus）同样走内网网关，抖动时一次失败就会把任务停成
+   // GROUNDING_SERVICE_UNAVAILABLE；与 decision/judge 同样自动重试。
+   wrapped.callGroundingModel=wrap(api.callGroundingModel.bind(api));
+   return wrapped;
   }
   modelImages(values,observationId){
    const frames=values.filter(Boolean);
@@ -83,7 +124,7 @@ class Runtime {
       calls_count:(t.calls||[]).length,reviews:(t.reviews||[]).slice(-3)});
    }catch(_){}
   }
-  return copy({contracts_version:BrowserAgentContracts.VERSION,task_id:t.task_id,instruction:t.instruction,state:t.state,step:t.step,plan_step_index:t.planStepIndex||0,replan_count:t.replanCount||0,accepted_steps:t.acceptedSteps||{},pending_action:t.reviewPending?null:t.pending_action,review_pending:!!t.reviewPending,next_observation_at:t.nextObservationAt||0,plan:t.plan,structured_memory:this.memory.context(t),outcome:t.outcome,finish_result:t.finishResult,waiting_reason:t.waiting_reason,model_calls:t.calls,reviews:t.reviews,runtime:t.runtime});}
+  return copy({contracts_version:BrowserAgentContracts.VERSION,task_id:t.task_id,instruction:t.instruction,state:t.state,step:t.step,plan_step_index:t.planStepIndex||0,replan_count:t.replanCount||0,accepted_steps:t.acceptedSteps||{},pending_action:t.reviewPending?null:t.pending_action,review_pending:!!t.reviewPending,next_observation_at:t.nextObservationAt||0,plan:t.plan,structured_memory:this.memory.context(t),outcome:t.outcome,finish_result:t.finishResult,waiting_reason:t.waiting_reason,model_calls:t.calls,reviews:t.reviews,runtime:t.runtime,download_diagnostics:t.downloadDiagnostics||null,required_download:t.requires_download===true,downloads:(t.downloads||[]).slice(-12)});}
  interrupt(taskId,{cancel=false,receipt}={}){
   const t=this.tasks[taskId];if(!t)return;
   t.revision=(t.revision||0)+1;t.paused=true;this.controllers.get(taskId)?.abort();
@@ -112,7 +153,13 @@ class Runtime {
   if(t.state==='cancelled')return this.public(t);
   if(requestKey&&t.responses[requestKey])return copy(t.responses[requestKey]);
   if(['completed','failed'].includes(t.state))return this.public(t);
-  if(tool==='browser_task_download_status')return {accepted:true};
+  if(tool==='browser_task_download_status'){
+   // 诊断必须落盘：否则「明明下载了却没归属上」只能靠猜（0b3f4cf9 复盘时就卡在这）。
+   const status=args.status&&typeof args.status==='object'?copy(args.status):{reason:String(args.status||'')};
+   t.downloadDiagnostics={...status,at:new Date().toISOString()};
+   t.downloadDiagnosticHistory=[...(t.downloadDiagnosticHistory||[]),t.downloadDiagnostics].slice(-20);
+   await this.save();return {accepted:true};
+  }
   if(tool==='browser_task_downloads'){
    this.mergeDownloads(t,args.downloads);await this.save();
    // Receipt is a transport fact, not whole-task acceptance. Let decision handle extra requirements.

@@ -61,11 +61,14 @@ const FRAMEWORK = Object.freeze({modelTimeoutMs:180000,reviewTimeoutMs:120000,je
   function parse(content){
     const raw=String(content||'').trim();
     const attempt=s=>{try{return JSON.parse(s);}catch{return undefined;}};
-    let v=attempt(raw.replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,''));
+    // 统一先剥代码围栏（```json ... ```）：第三层修复用 raw.slice(start) 会把结尾的 ```
+    // 一起带进去，平衡的 JSON 原样返回后照样解析失败（"time": 缺值场景实测复现）。
+    const stripped=raw.replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,'');
+    let v=attempt(stripped);
     if(v!==undefined)return v;
-    const start=raw.search(/[\{\[]/);
-    if(start>=0){const end=raw.lastIndexOf('}');if(end>start){v=attempt(raw.slice(start,end+1));if(v!==undefined)return v;}}
-    if(start>=0){let fixed=repairTruncatedJson(raw.slice(start));if(fixed===null)fixed=raw.slice(start);fixed=repairMissingValues(fixed);v=attempt(fixed);if(v!==undefined)return v;}
+    const start=stripped.search(/[\{\[]/);
+    if(start>=0){const end=stripped.lastIndexOf('}');if(end>start){v=attempt(stripped.slice(start,end+1));if(v!==undefined)return v;}}
+    if(start>=0){let fixed=repairTruncatedJson(stripped.slice(start));if(fixed===null)fixed=stripped.slice(start);fixed=repairMissingValues(fixed);v=attempt(fixed);if(v!==undefined)return v;}
     const err=error('INVALID_JSON');err.detail=raw.slice(0,2000);throw err;
   }
   function usage(raw){
@@ -209,7 +212,12 @@ const FRAMEWORK = Object.freeze({modelTimeoutMs:180000,reviewTimeoutMs:120000,je
         validateSchema(schema);
         const r=await this.#backend.complete(profile,message(request.systemPrompt+'\nReturn only JSON matching this output schema: '+JSON.stringify(schema),input,frames),{...limits,purpose:request.purpose});
         meta.usage=usage(r.usage);
-        const data=parse(r.content);if(!matches(data,schema)){const err=error('SCHEMA_MISMATCH');const tools=(schema.anyOf||[]).map(v=>v?.properties?.tool?.const).filter(Boolean);err.detail='可用工具:'+tools.join(',')+' | 数据:'+String(r.content||'').slice(0,1600);throw err;}
+        let data=parse(r.content);
+        // 模型偶发把决策包成数组（[{...}, {...}]）：取最后一个对象元素。首元素常是
+        // null 或重复摘要，末元素才是真正决策；全非对象则维持原样触发 schema 失败。
+        if(Array.isArray(data)&&data.length&&data.some(item=>item&&typeof item==='object'&&!Array.isArray(item)))
+          data=[...data].reverse().find(item=>item&&typeof item==='object'&&!Array.isArray(item));
+        if(!matches(data,schema)){const err=error('SCHEMA_MISMATCH');const tools=(schema.anyOf||[]).map(v=>v?.properties?.tool?.const).filter(Boolean);err.detail='可用工具:'+tools.join(',')+' | 数据:'+String(r.content||'').slice(0,1600);throw err;}
         return data;
       });
     }

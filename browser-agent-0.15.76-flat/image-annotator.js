@@ -62,6 +62,25 @@
   } catch (_) { return dataUrl; }
  }
 
+ // 轨迹用的缩略图：长边 720、JPEG 0.6。和模型输入同源，但只有几十 KB，
+ // 否则一步两张原图会把 service worker 的消息通道堵住（getState 都超时）。
+ async function thumbnail(dataUrl, max = 720, quality = 0.6) {
+  try {
+   if (!dataUrl || typeof OffscreenCanvas !== 'function' || typeof createImageBitmap !== 'function') return dataUrl;
+   const blob = await (await fetch(dataUrl)).blob();
+   const bitmap = await createImageBitmap(blob);
+   const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+   if (scale >= 1 && blob.size < 120 * 1024) { bitmap.close(); return dataUrl; }
+   const w = Math.max(1, Math.round(bitmap.width * scale)), h = Math.max(1, Math.round(bitmap.height * scale));
+   const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext('2d');
+   ctx.drawImage(bitmap, 0, 0, w, h);
+   bitmap.close();
+   const out = await canvas.convertToBlob({ type: 'image/jpeg', quality });
+   const bytes = new Uint8Array(await out.arrayBuffer());
+   return 'data:image/jpeg;base64,' + toBase64(bytes);
+  } catch (_) { return dataUrl; }
+ }
+
  function cached(key, build) {
   const hit = cache.get(key);
   if (hit) return hit;
@@ -71,5 +90,5 @@
   return promise;
  }
 
- globalThis.BrowserAgentImageAnnotator = { annotate, cached };
+ globalThis.BrowserAgentImageAnnotator = { annotate, cached, thumbnail };
 })();

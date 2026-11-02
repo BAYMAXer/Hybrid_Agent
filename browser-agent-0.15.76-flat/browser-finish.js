@@ -44,7 +44,11 @@
         return result('failed','用户要求访问的页面尚未取得导航证据。');
       }
       const required=plan.completion.criteria.filter(c=>c.required&&c.kind==='download');
-      if(request.requiresDownload&&!required.length)required.push({id:'required-download',kind:'download',required:true,download:{}});
+      // 只在计划里完全没有下载类条件时才补一条必需下载：计划把下载标成可选（或只写了
+      // 「导出已提交」这类页面条件）说明本次完成由页面证据决定，补成必需会让
+      // 「服务端异步导出、浏览器永远没有回执」的任务被这条合成条件直接判死。
+      const hasAnyDownloadCriterion=(plan.completion.criteria||[]).some(c=>c.kind==='download');
+      if(request.requiresDownload&&!hasAnyDownloadCriterion)required.push({id:'required-download',kind:'download',required:true,download:{}});
       // 下载条件由 chrome.downloads 回执一次性汇总判定；任一条件不满足就先返回，
       // 不把「文件还没下完」交给判定模型去猜页面。
       const downloadProof=required.length?BrowserAgentDownloads.evaluateAll(required,request.downloads,request.taskId):null;

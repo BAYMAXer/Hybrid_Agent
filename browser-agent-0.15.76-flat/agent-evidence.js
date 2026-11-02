@@ -123,14 +123,24 @@ function codeActionEffect(before, after, action, execution) {
     const axes = [['x', action.delta_x], ['y', action.delta_y]].filter(([, delta]) => Number.isFinite(delta) && delta !== 0);
     if (!axes.length) return unknown('SCROLL_UNCONFIRMED', '缺少明确滚动方向。');
     const evidence = [];
+    let moved = true;
     for (const [axis, requested] of axes) {
       const old = before.viewport?.[`scroll_${axis}`], current = after.viewport?.[`scroll_${axis}`];
       if (!Number.isFinite(old) || !Number.isFinite(current) || (current - old) * requested <= 0) {
-        return unknown('SCROLL_UNCONFIRMED', '未测得请求方向的实际滚动位移，需要结合当前页面核查。');
+        moved = false; break;
       }
       evidence.push(`scroll_${axis}: ${old} -> ${current}`);
     }
-    return result('passed', 'SCROLL_MOVED', '页面在请求方向发生实际滚动；目标内容另行核查。', evidence);
+    if (moved) return result('passed', 'SCROLL_MOVED', '页面在请求方向发生实际滚动；目标内容另行核查。', evidence);
+    // 内部容器滚动（虚拟列表等）不改变 window 滚动位移：可视节点集合/其矩形
+    // 发生实质变化同样证明滚动已生效。否则会在 ITSC 这类内滚页面上被误判为
+    // 「未测得位移」，进而把任务拖进重复滚动直至熔断。
+    const visible = o => nodesOf(o).filter(node => node.in_viewport !== false && rect(node)).map(node => `${node.role}:${String(node.name||'').slice(0,40)}@${Math.round(rect(node).y)}`);
+    const beforeVisible = visible(before), afterVisible = visible(after);
+    const changedCount = afterVisible.filter(v => !beforeVisible.includes(v)).length;
+    if (changedCount >= 3 || (beforeVisible.length && changedCount / Math.max(1, afterVisible.length) > 0.3))
+      return result('passed', 'SCROLL_MOVED_INNER', '内部滚动容器内容已更新（可视元素集合变化）；目标内容另行核查。', [`visible_set_changed: ${changedCount}`]);
+    return unknown('SCROLL_UNCONFIRMED', '未测得请求方向的实际滚动位移，需要结合当前页面核查。');
   }
 
   const chosen = target(before, action);
