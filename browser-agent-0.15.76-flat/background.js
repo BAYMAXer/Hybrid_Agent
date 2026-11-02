@@ -311,13 +311,19 @@ function scopedEventSource(item,scope){
   if(matchesDownloadReferrer(item,scope)){try{return allows(scope.allowed,item.referrer);}catch{return false;}}
   try{return allows(scope.allowed,url.startsWith('blob:')?url.slice(5):url);}catch{return false;}
 }
-function diagnostic(context,reason,item){
+function diagnostic(context,reason,item,note){
   const windows=downloadWindows.filter(w=>w.taskId===context.task?.task_id&&w.explicit);
   context.downloadDiagnostics={reason,filename:safeBaseName(item?.filename),state:item?.state||'unknown',at:new Date().toISOString(),expected_filenames:[...new Set(windows.flatMap(w=>w.filenames||[]).map(safeBaseName))].slice(0,4),scoped_window_count:windows.length,has_source_referrer:Boolean(item?.referrer),completed_candidate:item?.state==='complete'};
   // 归因结论必须进任务日志：否则「文件已落盘、回执被丢弃」在记录里完全看不到，只能靠翻
   // Chrome 下载库反推。reference 里的 code 就是 log 里的原因码。
   const labels={MATCHED:'下载回执已归因',MULTIPLE_SCOPES:'同一时刻有多个窗口可归属（跨任务，已放弃）',NO_TAB_PROVENANCE:'下载没有可归因的窗口或来源页',NO_WINDOW:'下载已落盘，但当时没有任何动作窗口可归因',DOWNLOAD_CANDIDATE_WAITING:'检测到候选下载，等待完成后核对',AMBIGUOUS_DOWNLOAD_INTENT:'候选下载的窗口跨任务',REDOWNLOAD_DIRECT:'按 URL 直连重下',REDOWNLOAD_FAILED:'直连重下失败',NO_REDOWNLOAD_URL:'无可重下的 URL',STUCK_SAVEDIALOG_RESTARTED:'另存为卡死，已取消并直连重下',STUCK_RESTART_FAILED:'另存为卡死重下失败',SAVE_DIALOG_BLOCKED:'下载疑似被另存为对话框阻塞'};
-  try{context.log=[...(context.log||[]),{time:new Date().toISOString(),kind:'download',message:(labels[reason]||reason)+'：'+String(item?.filename||item?.url||'(无文件名)').slice(0,160)}].slice(-200);}catch(_){}
+  try{
+    const entry={time:new Date().toISOString(),kind:'download',message:(labels[reason]||reason)+'：'+String(item?.filename||item?.url||'(无文件名)').slice(0,160)+(note?' ['+String(note).slice(0,160)+']':'')};
+    // 扫描每 30 秒会把同一条下载重新送进来：同一原因的重复结论不再刷屏，
+    // 否则几十行「跨任务已放弃」会把真正的时间线埋掉。
+    const log=context.log||[],last=log.filter(line=>line?.kind==='download').at(-1);
+    if(!last||last.message!==entry.message||Date.parse(entry.time)-Date.parse(last.time)>=30000)context.log=[...log,entry].slice(-200);
+  }catch(_){}
 }
 function downloadReceipt(item, scope, attribution) {
   return BrowserAgentDownloads.receipt(item,scope,attribution);
@@ -499,10 +505,26 @@ function correlateByTaskScope(item){
   const scope={taskId:context.task.task_id,actionId,tabId:context.tabId,pageUrl:String(item.referrer||context.tabUrl||''),allowed:[...(context.allowedOrigins||context.task.allowed_origins||[])],startedAt,expiresAt:Math.max(startedAt+1800000,stamp+1000),expectedUrl:null,networkUrls:[],requestIds:[],candidates:[],explicit:false,filenames:[]};
   return recordDownload(item,scope,blob?'blob_origin+task_scope':'task_scope');
 }
+function originOf(value){
+  try{const raw=String(value||'');return new URL(raw.startsWith('blob:')?raw.slice(5):raw).origin;}catch(_){return null;}
+}
+// 只有「真的在等下载回执」的任务才有资格认领一条来源不明的下载：同时还有别的任务
+// 在同一个窗口里点过别的页面，不该把回执判成跨任务歧义（89415ea0 就是这样丢掉回执的）。
+function expectsDownload(scope){
+  try{
+    const context=downloadContext(scope.taskId);
+    return !!context&&!terminal.has(context.task?.state)&&taskWantsDownload(context.task);
+  }catch(_){return false;}
+}
 function correlateDownloadItem(item){
   holdDownloadCandidate(item);
-  const timed=downloadWindows.filter(w=>Date.parse(item.startTime)>=w.startedAt-(w.recovered?5000:250)&&Date.parse(item.startTime)<=w.expiresAt);
   const blob=String(item.url||item.finalUrl||'').startsWith('blob:');
+  const timedAll=downloadWindows.filter(w=>Date.parse(item.startTime)>=w.startedAt-(w.recovered?5000:250)&&Date.parse(item.startTime)<=w.expiresAt);
+  // blob 由页面自己生成，规范上只能来自同源页面：先按来源站点收窄，避免另一个任务在
+  // 相同时间窗里点过别的站点、把这条回执变成「跨任务歧义」而直接丢弃。
+  const itemOrigin=originOf(item.url||item.finalUrl);
+  const sameOrigin=blob&&itemOrigin?timedAll.filter(w=>originOf(w.pageUrl)===itemOrigin):[];
+  const timed=sameOrigin.length?sameOrigin:timedAll;
   if(!timed.length){
     // 没有存活的动作窗口（导出流程很慢、或 SW 刚重启）时退到任务级归因；
     // 仍然认领不了才留痕，否则记录里只剩 downloads 为空，无法判断是「没下」还是「下了没归因」。
@@ -517,18 +539,25 @@ function correlateDownloadItem(item){
     w=>scopedFilenameBound(item,w)];
   for(const test of stages){
     const chosen=pickDownloadScope(timed.filter(test));
-    if(chosen==='ambiguous')return;
+    // 精确命中也有歧义时，先让任务级归因（自带「只有一个任务在等下载」的唯一性判断）试一试
+    if(chosen==='ambiguous'){correlateByTaskScope(item);return;}
     if(chosen&&recordDownload(item,chosen))return;
   }
-  const temporal=timed.filter(w=>matchesDownloadReferrer(item,w)||!item.referrer);
+  let temporal=timed.filter(w=>matchesDownloadReferrer(item,w)||!item.referrer);
+  const expecting=temporal.filter(expectsDownload);
+  if(expecting.length)temporal=expecting;
   const chosen=pickDownloadScope(temporal);
   if(chosen&&chosen!=='ambiguous'&&recordDownload(item,chosen,blob?'blob_origin':'temporal_window'))return;
   if(chosen==='ambiguous'){
-    // 跨任务的窗口重叠：不猜归属，但必须留痕（原来这里连日志都没有）
-    for(const scope of timed){const context=downloadContext(scope.taskId);if(context)diagnostic(context,'MULTIPLE_SCOPES',item);}
+    // 跨任务的窗口重叠：先退到任务级归因，仍然唯一不了才放弃并留痕
+    if(correlateByTaskScope(item))return;
+    const seen=new Set(),ids=[];
+    for(const scope of timed){if(seen.has(scope.taskId))continue;seen.add(scope.taskId);ids.push(scope.taskId);}
+    for(const scope of timed){const context=downloadContext(scope.taskId);if(context)diagnostic(context,'MULTIPLE_SCOPES',item,ids.join(' / '));}
     return;
   }
-  for(const scope of timed){const context=downloadContext(scope.taskId);if(context)diagnostic(context,'NO_TAB_PROVENANCE',item);}
+  const seen=new Set();
+  for(const scope of timed){if(seen.has(scope.taskId))continue;seen.add(scope.taskId);const context=downloadContext(scope.taskId);if(context)diagnostic(context,'NO_TAB_PROVENANCE',item);}
 }
 function recordTabRequest(details, attachmentOnly=false){
   if(!Number.isInteger(details?.tabId)||details.tabId<0||!Number.isFinite(details.timeStamp)||typeof details.url!=='string'||typeof details.requestId!=='string'||!details.requestId)return false;
