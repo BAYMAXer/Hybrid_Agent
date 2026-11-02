@@ -43,12 +43,12 @@
         checks.push({id:'required-navigation',status:'failed',reason:'尚未到达用户明确要求访问的页面。'});
         return result('failed','用户要求访问的页面尚未取得导航证据。');
       }
-      const required=plan.completion.criteria.filter(c=>c.required&&c.kind==='download');
+      const allDownloads=plan.completion.criteria.filter(c=>c.kind==='download');
+      const required=allDownloads.filter(c=>c.required);
       // 只在计划里完全没有下载类条件时才补一条必需下载：计划把下载标成可选（或只写了
       // 「导出已提交」这类页面条件）说明本次完成由页面证据决定，补成必需会让
       // 「服务端异步导出、浏览器永远没有回执」的任务被这条合成条件直接判死。
-      const hasAnyDownloadCriterion=(plan.completion.criteria||[]).some(c=>c.kind==='download');
-      if(request.requiresDownload&&!hasAnyDownloadCriterion)required.push({id:'required-download',kind:'download',required:true,download:{}});
+      if(request.requiresDownload&&!allDownloads.length)required.push({id:'required-download',kind:'download',required:true,download:{}});
       // 下载条件由 chrome.downloads 回执一次性汇总判定；任一条件不满足就先返回，
       // 不把「文件还没下完」交给判定模型去猜页面。
       const downloadProof=required.length?BrowserAgentDownloads.evaluateAll(required,request.downloads,request.taskId):null;
@@ -56,6 +56,12 @@
         checks.push(...downloadProof.checks);evidence.downloadIds=downloadProof.downloadIds;
         if(downloadProof.status!=='passed')return result(downloadProof.status,downloadProof.reason);
       }
+      // 可选下载条件也要汇总成事实：会议 AI 听的导出页下载完成后没有任何提示，判定模型
+      // 只看页面必然返回 unknown，而文件其实已经落盘。把回执（含文件名与保存路径）交给它。
+      const downloadFacts=downloadProof||(allDownloads.length?BrowserAgentDownloads.evaluateAll(allDownloads,request.downloads,request.taskId):null);
+      if(downloadFacts&&!evidence.downloadIds.length)evidence.downloadIds=downloadFacts.downloadIds;
+      const downloadedFiles=downloadFacts?[...new Map((request.downloads||[]).filter(item=>evidence.downloadIds.includes(item.download_id)).map(item=>[item.download_id,{filename:String(item.filename||'').split(/[\\/]/).pop().slice(0,160),file_path:String(item.file_path||''),bytes:Number(item.bytes_received)||0}])).values()]:[];
+      const downloadSummary=downloadedFiles.length?downloadedFiles.map(file=>file.filename).filter(Boolean).join('；').slice(0,300):'';
       const remaining=plan.completion.criteria.filter(c=>c.required&&c.kind!=='download');
       if(downloadProof&&!remaining.length){
         // 纯下载任务：回执即事实，但仍要求计划里的每个步骤都拿到验收记录，
@@ -67,7 +73,7 @@
       if(!models?.callJudgeModel)return result('unknown','未注入判定模型接口。',{error:{code:'NOT_CONFIGURED',message:'A ModelApi instance is required.',retryable:false}});
       const sources=(request.sources||[]).slice(0,50),sourceBudget=Math.min(16000,Math.floor(120000/Math.max(1,sources.length)));
       const proof=simpleSearchProof(request.instruction,request.observation)||globalThis.BrowserAgentProofs?.codeProof?.(request.instruction,request.observation)||null;
-      const input={task:request.instruction,completion:{...plan.completion,criteria:remaining},answer:request.answer,observation:{url:request.observation.url,title:request.observation.title,visible_text:String(request.observation.visible_text||'').slice(0,16000),snapshot:String(request.observation.snapshot||'').slice(0,20000)},verified_downloads:downloadProof?{status:'passed',downloadIds:evidence.downloadIds,checks:downloadProof.checks}:null,navigationEvidence:request.navigationEvidence,code_evidence:proof,sources:sources.map(s=>({url:s.url,title:s.title,visible_text:String(s.visible_text||'').slice(0,sourceBudget)}))};
+      const input={task:request.instruction,completion:{...plan.completion,criteria:remaining},answer:request.answer,observation:{url:request.observation.url,title:request.observation.title,visible_text:String(request.observation.visible_text||'').slice(0,16000),snapshot:String(request.observation.snapshot||'').slice(0,20000)},verified_downloads:downloadFacts?{status:downloadFacts.status,downloadIds:downloadFacts.downloadIds,checks:downloadFacts.checks,files:downloadedFiles,requirement:downloadFacts===downloadProof?'required':'optional'}:null,navigationEvidence:request.navigationEvidence,code_evidence:proof,sources:sources.map(s=>({url:s.url,title:s.title,visible_text:String(s.visible_text||'').slice(0,sourceBudget)}))};
       // B bounds its own evidence without depending on A's orchestration policy.
       // Required criteria, download facts, navigation and the proposed answer remain intact.
       while(JSON.stringify(input).length>28500){
@@ -87,8 +93,15 @@
       const judgedReason=String(answer.reason||'').trim();
       const requiredList=(downloadProof?remaining:plan.completion.criteria.filter(c=>c.required)).map(c=>String(c.description||'').trim().slice(0,80)).filter(Boolean);
       const fallbackReason=answer.value==='passed'?'独立验收通过。'
-       :`独立验收判为「${answer.value}」但判定模型没有给出理由；必需完成条件：${requiredList.join('；').slice(0,400)||'（计划未列出）'}；当前页面：${String(request.observation.url||'').slice(0,200)}。请核对上述条件是否真的满足。`;
+       :`独立验收判为「${answer.value}」但判定模型没有给出理由；必需完成条件：${requiredList.join('；').slice(0,400)||'（计划未列出）'}；当前页面：${String(request.observation.url||'').slice(0,200)}${downloadSummary?'；浏览器已确认下载：'+downloadSummary:''}。请核对上述条件是否真的满足。`;
       checks.push({id:'whole-task-model',status:answer.value,reason:judgedReason||fallbackReason});
+      // 交付物已经落盘、计划内步骤也全部验收过：页面上的「导出成功提示」只是辅助信号，
+      // 不能让一个不存在的提示否掉已经存在的文件。只对「导出/下载/文件」这类完成条件放行，
+      // 混合任务（下载后还要总结、填写等）的其它业务要求仍然一票否决。
+      const downloadish=description=>/导出|下载|保存|文件|export|download|save|file/i.test(String(description||''));
+      const onlyDelivery=(!remaining.length||remaining.every(criterion=>downloadish(criterion.description)))&&(request.requiresDownload||allDownloads.length>0);
+      if(answer.value!=='passed'&&onlyDelivery&&downloadFacts?.status==='passed'&&plan.steps.every(step=>(request.verifiedSteps||[]).includes(step.id)))
+       return result('passed',`浏览器已确认下载完成${downloadSummary?'：'+downloadSummary:''}，计划内步骤全部验收；页面没有给出导出成功提示，以文件落地为准。`,{codeProof:{kind:'browser_download',status:'passed',downloadIds:evidence.downloadIds},modelMeta:judged.meta});
       // B computes this proof itself; A cannot pass a proposed success flag.
       return result(answer.value,judgedReason||fallbackReason,{modelMeta:judged.meta,...(proof?{codeProof:proof}:{})});
     }

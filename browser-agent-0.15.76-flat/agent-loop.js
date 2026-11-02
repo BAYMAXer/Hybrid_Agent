@@ -96,7 +96,20 @@ class AgentLoop {
    const step=C.currentStep(t),action=t.pending_action;
    const bound=action&&action.plan_step_id===step?.id&&action.plan_revision===t.plan?.revision;
    const used=new Set(Object.entries(t.acceptedSteps||{}).filter(([id])=>id!==step?.id).flatMap(([,review])=>review.method==='browser_download'?review.downloadIds||[]:[]));
-   return BrowserAgentDownloads.stepEvidence(step,t.plan,(t.downloads||[]).filter(item=>!used.has(item.download_id)),t.task_id,bound?{actionId:action.action_id}:{});
+   const available=(t.downloads||[]).filter(item=>!used.has(item.download_id));
+   const direct=BrowserAgentDownloads.stepEvidence(step,t.plan,available,t.task_id,bound?{actionId:action.action_id}:{});
+   if(direct)return direct;
+   // 计划常把收尾步骤写成主观条件，例如「页面显示导出成功提示或浏览器出现下载行为」。
+   // 这种步骤没有 download_complete 谓词，只能交给模型看页面，而服务端异步导出的页面
+   // 在下载完成后什么都不会显示，于是这一步永远过不了、任务永远停在「补充观测」。步骤
+   // 自己把「浏览器出现下载行为」写成了成功条件，回执就是它要的证据：只在计划确实声明了
+   // 下载条件、且步骤文本提到下载时才启用，且仍走 evaluate 的同一套归属/完成态校验。
+   if(!step||!((t.plan?.completion?.criteria||[]).some(criterion=>criterion.kind==='download')))return null;
+   const text=[step.goal,step.doneWhen,(step.verification||[]).map(predicate=>predicate.description||'')].join(' ');
+   if(!/下载|download/i.test(text))return null;
+   const verdict=BrowserAgentDownloads.evaluate({},available,t.task_id);
+   if(verdict.status!=='passed')return null;
+   return {...verdict,method:'browser_download',text_bound:true,reason:'该步骤把「浏览器出现下载行为」写成成功条件，已由完成回执满足。'};
   }
   async syncSatisfied(t,o){
   let semanticCalls=0;const observationEvidence=P.recoveryFingerprint(null,o,null,null);
@@ -297,7 +310,7 @@ class AgentLoop {
     if(noDownload&&await this.replan(t,o,{status:'failed',reason:'终验拦截：'+t.pendingFinish.reason+'。当前页面只是打开了 PDF，尚未产生浏览器下载回执；请实际触发下载（PDF 查看器页面会由框架直连下载，不弹另存为）。'},true)){
      t.outcome=null;delete t.pendingFinish;t.nextObservationAt=null;return this.public(t);
     }
-    t.state='waiting_user';t.waiting_reason='终验补充观察没有新证据，跳过重复请求；请检查结果。';t.outcome={answer:t.pendingFinish.reason,verification_status:'unknown'};delete t.pendingFinish;t.nextObservationAt=null;return this.public(t);
+    t.state='waiting_user';t.waiting_reason='终验补充观察没有新证据：'+String(t.pendingFinish.reason||'页面与验收条件都不再产生新证据。').slice(0,320);t.outcome={answer:t.pendingFinish.reason,verification_status:'unknown'};delete t.pendingFinish;t.nextObservationAt=null;return this.public(t);
    }
    return this.finish(t,o,t.pendingFinish.answer);
   }
