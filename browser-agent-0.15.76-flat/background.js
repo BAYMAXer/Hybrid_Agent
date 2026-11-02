@@ -401,22 +401,33 @@ function recordDownload(item, scope, provenance) {
   // 卡死自救时由框架主动 cancel 的条目：标掉 canceled_by_framework，等待判定/失败计数都跳过它
   if((scope.canceledByUs||[]).includes(item.id))receipt.canceled_by_framework=true;
   context.downloads ||= [];const index=context.downloads.findIndex(r=>r.download_id===item.id);
+  let upgraded=false;
   if(index<0)context.downloads.push(receipt);else{
     const old=context.downloads[index],rank={temporal:0,task_event:1,tab_request:2,exact_url:3};
-    context.downloads[index]={...old,...receipt,attribution:rank[old.attribution]>rank[receipt.attribution]?old.attribution:receipt.attribution,state:old.state==='complete'?'complete':receipt.state};
+    upgraded=rank[receipt.attribution]>rank[old.attribution];
+    context.downloads[index]={...old,...receipt,attribution:upgraded?receipt.attribution:old.attribution,state:old.state==='complete'?'complete':receipt.state};
   }
-  context.downloads=context.downloads.slice(-20);diagnostic(context,receipt.attribution==='temporal'?'NO_TAB_PROVENANCE':'MATCHED',item);queueDownloadOutbox(context);
+  context.downloads=context.downloads.slice(-20);
+  // 扫描会把同一条下载反复送进来：只有新回执或归因升级才记一行，否则日志会被
+  // 每 30 秒一条「回执已归因」刷满，反而看不出真正的时间线。
+  if(index<0||upgraded)diagnostic(context,receipt.attribution==='temporal'?'NO_TAB_PROVENANCE':'MATCHED',item);
+  queueDownloadOutbox(context);
   // 迟到的回执：终验可能已经把任务停在「补充观察没有新证据」上，此时唯一能改变判决的
   // 就是这份新证据。把它拉回 observing 再验一次，否则慢导出的文件永远等不到第二次判决
-  // （用户只能看到「没有新证据」，而证据恰好刚到）。
-  if(receipt.state==='complete'&&resumeForLateReceipt(context))progress('observing','收到迟到的下载回执','已按新回执重新验收，不需要重做动作。');
+  // （用户只能看到「没有新证据」，而证据恰好刚到）。同一条回执只触发一次，不然每次
+  // 扫描都会把任务重新拉起来，变成 finish→等待→再拉起的死循环。
+  if(index<0&&receipt.state==='complete'){
+    context.downloadResumedIds=[...(context.downloadResumedIds||[]),item.id].slice(-20);
+    if(resumeForLateReceipt(context))progress('observing','收到迟到的下载回执','已按新回执重新验收，不需要重做动作。');
+  }
   return true;
 }
 function resumeForLateReceipt(context){
   const task=context?.task;
   if(!task||task.state!=='waiting_user')return false;
   if(!/(终验|验收)/.test(String(task.waiting_reason||'')))return false;
-  task.state='observing';task.waiting_reason='';task.outcome=null;task.pendingFinish=null;task.nextObservationAt=0;
+  if((context.downloadResumes=(context.downloadResumes||0)+1)>3)return false;
+  task.state='observing';task.waiting_reason='';task.outcome=null;task.pendingFinish=null;task.finishGate=null;task.nextObservationAt=0;
   return true;
 }
 function taskWantsDownload(task){return !!((task?.plan?.completion?.criteria||[]).some(criterion=>criterion.kind==='download')||task?.required_download||task?.requires_download);}

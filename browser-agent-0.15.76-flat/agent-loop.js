@@ -88,6 +88,8 @@ class AgentLoop {
   const step=C.currentStep(t);if(!step||review.status!=='passed'||(review.method!=='browser_download'&&P.pagePending(o)))return false;
   t.acceptedSteps ||= {};t.acceptedSteps[step.id]={...review,observation_id:o.snapshot_id};t.planStepIndex++;
   t.checkpoints=[...(t.checkpoints||[]),{stepId:step.id,goal:step.goal,observation:P.evidence(o)}].slice(-32);
+  // 真有步骤推进了就重置终验退回预算，否则两次退回以后新证据也救不回任务
+  t.finishRetries=0;
   return true;
  }
   // 当前步骤的下载证据：只看本步骤 download_complete 谓词指向的完成条件。
@@ -95,7 +97,7 @@ class AgentLoop {
   downloadReview(t){
    const step=C.currentStep(t),action=t.pending_action;
    const bound=action&&action.plan_step_id===step?.id&&action.plan_revision===t.plan?.revision;
-   const used=new Set(Object.entries(t.acceptedSteps||{}).filter(([id])=>id!==step?.id).flatMap(([,review])=>review.method==='browser_download'?review.downloadIds||[]:[]));
+   const used=new Set(Object.entries(t.acceptedSteps||{}).filter(([id,review])=>id!==step?.id&&!review?.text_bound).flatMap(([,review])=>review?.method==='browser_download'?review.downloadIds||[]:[]));
    const available=(t.downloads||[]).filter(item=>!used.has(item.download_id));
    const direct=BrowserAgentDownloads.stepEvidence(step,t.plan,available,t.task_id,bound?{actionId:action.action_id}:{});
    if(direct)return direct;
@@ -105,6 +107,11 @@ class AgentLoop {
    // 自己把「浏览器出现下载行为」写成了成功条件，回执就是它要的证据：只在计划确实声明了
    // 下载条件、且步骤文本提到下载时才启用，且仍走 evaluate 的同一套归属/完成态校验。
    if(!step||!((t.plan?.completion?.criteria||[]).some(criterion=>criterion.kind==='download')))return null;
+   // 后面的步骤明确要用下载回执（download_complete 谓词）时不能抢先领走它：
+   // 「点击确定」这一步的 doneWhen 常写「弹窗关闭并开始下载」，抢先领走会让真正的
+   // 「验证下载」步骤无证可用，终验一直判「仍有前置任务步骤未验收」。
+   const steps=t.plan?.steps||[],index=steps.indexOf(step);
+   if(index>=0&&steps.slice(index+1).some(later=>(later?.verification||[]).some(predicate=>predicate.kind==='download_complete')))return null;
    const text=[step.goal,step.doneWhen,(step.verification||[]).map(predicate=>predicate.description||'')].join(' ');
    if(!/下载|download/i.test(text))return null;
    const verdict=BrowserAgentDownloads.evaluate({},available,t.task_id);
@@ -303,10 +310,22 @@ class AgentLoop {
   P.rememberSource(t,o);
   if(t.pendingFinish){
    if(t.pendingFinish.rechecked&&t.pendingFinish.evidence===P.fingerprint(o)){
+    const reason=String(t.pendingFinish.reason||'');
+    const pendingStep=C.currentStep(t);
+    // 「还有步骤没验收」不是缺下载回执：走重规划会换掉步骤 id、把已完成的步骤作废，
+    // 而模型看到的新步骤页面早已到位、不会重做，于是 finish→重规划→finish 空转
+    // （83c3f123 就是这样连打 10 次决策模型）。这里把决策踢回当前步骤并重新武装
+    // finish 门，最多两次，避免又变成死循环。
+    if(pendingStep&&(t.pendingFinish.blocking==='steps_pending'||/步骤未验收|未完成的步骤/.test(reason))&&!t.pendingFinish.retried&&(t.finishRetries=(t.finishRetries||0)+1)<=2){
+     delete t.pendingFinish;t.finishGate={};t.state='observing';t.nextObservationAt=Date.now();
+     this.memory.append(t,'finish',{status:'retry',summary:'终验指出还有步骤未验收，已退回当前步骤继续执行：'+String(pendingStep.goal||'').slice(0,80)});
+     return this.public(t);
+    }
     // 终验失败原因若明确指向「缺少下载回执」，重新观察同一页面永远等不到证据：
     // 把失败反馈给 planner，让决策模型实际触发下载动作（而不是把「打开 PDF」当下载）。
     // 重规划预算耗尽才停在等待用户。
-    const noDownload=String(t.pendingFinish.reason||'').includes('下载');
+    const missingDownload=/缺少.{0,10}下载|未(?:取得|产生|开始).{0,8}下载|下载.{0,8}(?:回执|证据).{0,8}(?:不足|缺少|没有)/.test(reason);
+    const noDownload=missingDownload&&!/已完成/.test(reason);
     if(noDownload&&await this.replan(t,o,{status:'failed',reason:'终验拦截：'+t.pendingFinish.reason+'。当前页面只是打开了 PDF，尚未产生浏览器下载回执；请实际触发下载（PDF 查看器页面会由框架直连下载，不弹另存为）。'},true)){
      t.outcome=null;delete t.pendingFinish;t.nextObservationAt=null;return this.public(t);
     }
@@ -445,6 +464,7 @@ class AgentLoop {
  async replan(t,o,verdict,finalReview){
   if((t.replanCount||0)>=3||t.step>=t.max_steps)return false;
   const revision=t.revision||0,previous=t.plan,completed=previous.steps.slice(0,t.planStepIndex||0);
+  const priorAccepted={...(t.acceptedSteps||{})};
   const next=await this.planner.createPlan(t,null,{previousPlan:previous,reason:{...verdict,finalReview,completed_steps:completed}});P.assertCurrent(t,revision);
   const keys=new Set(next.steps.map(step=>step.goal.trim().toLowerCase()));
   const sameDownload=(a,b)=>a?.kind==='download'&&b?.kind==='download'&&
@@ -458,6 +478,19 @@ class AgentLoop {
   t.plan=C.validatePlan(next);t.planStepIndex=retained.length;t.replanCount=(t.replanCount||0)+1;t.pending_action=null;t.state='running';t.reviewPending=false;t.repeatCount=0;t.judgeRechecks={};
   this.progress.delete(t.task_id);
   const keep=new Set(retained.map(step=>step.id));t.checkpoints=(t.checkpoints||[]).filter(check=>keep.has(check.stepId));t.acceptedSteps=Object.fromEntries(Object.entries(t.acceptedSteps||{}).filter(([id])=>keep.has(id)));
+  // 重规划给同名步骤换了新 id：已核实的目标不能凭空作废。否则终验一直判「仍有前置任务
+  // 步骤未验收」，而模型看到的新步骤页面早已完成、不会重做，只能反复 finish→重规划空转。
+  const norm=value=>String(value||'').replace(/[\s"'“”‘’「」『』()（）\[\]:：,，.。;；、]/g,'').toLowerCase();
+  const oldGoal=new Map((previous.steps||[]).map(step=>[step.id,step.goal]));
+  const carried={...(t.acceptedSteps||{})};
+  for(const step of next.steps){
+   if(carried[step.id])continue;
+   const hit=Object.entries(priorAccepted).find(([id,review])=>review?.status==='passed'&&oldGoal.has(id)&&norm(oldGoal.get(id))===norm(step.goal));
+   if(hit)carried[step.id]={...hit[1],carried:true};
+  }
+  t.acceptedSteps=carried;
+  const firstPending=next.steps.findIndex(step=>!carried[step.id]);
+  t.planStepIndex=firstPending<0?next.steps.length:firstPending;
   this.memory.append(t,'replan',{status:'planned',summary:'依据独立失败证据修订剩余计划，保留已核实目标：'+verdict.reason});await this.save();return true;
  }
  async finish(t,o,answer){
@@ -481,7 +514,7 @@ class AgentLoop {
    t.pendingFinish={answer,polls:(t.pendingFinish?.polls||0)+1};t.state='observing';t.nextObservationAt=Math.min(t.deadline,Date.now()+1000);return this.public(t);
   }
   if(verdict.status==='unknown'&&!verdict.error){
-   const prior=t.pendingFinish;if(!prior?.rechecked){t.pendingFinish={answer,reason:verdict.reason,rechecked:true,evidence:P.fingerprint(o)};t.state='observing';t.nextObservationAt=Date.now();return this.public(t);}
+   const prior=t.pendingFinish;if(!prior?.rechecked){t.pendingFinish={answer,reason:verdict.reason,blocking:verdict.blocking,rechecked:true,evidence:P.fingerprint(o)};t.state='observing';t.nextObservationAt=Date.now();return this.public(t);}
   }
   delete t.pendingFinish;
   if(verdict.status==='failed'&&!verdict.error&&await this.replan(t,o,verdict,true))return this.public(t);

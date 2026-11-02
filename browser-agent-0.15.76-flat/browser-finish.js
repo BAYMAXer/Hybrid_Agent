@@ -66,7 +66,7 @@
       if(downloadProof&&!remaining.length){
         // 纯下载任务：回执即事实，但仍要求计划里的每个步骤都拿到验收记录，
         // 避免「下载到了文件、前置操作其实没做完」被当成完成。
-        if(!plan.steps.every(step=>(request.verifiedSteps||[]).includes(step.id)))return result('unknown','下载已完成，仍有前置任务步骤未验收。');
+        if(!plan.steps.every(step=>(request.verifiedSteps||[]).includes(step.id)))return result('unknown','下载已完成，仍有前置任务步骤未验收。',{blocking:'steps_pending'});
         return result('passed','本次任务的下载已由浏览器报告 complete。',{codeProof:{kind:'browser_download',status:'passed',downloadIds:evidence.downloadIds}});
       }
       const {models,...callOptions}=options;
