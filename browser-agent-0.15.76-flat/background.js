@@ -1252,27 +1252,43 @@ async function pump() {
     if(nextRunnable()!==null)schedule(150);
   }
 }
-// 技能里写死的答题请求 → 转发到决策模型。必须复用 model-client：它按 profile 拼网关鉴权头
-// （X-HW-APPKEY/X-HW-ID）、处理 thinking 开关和协议差异。之前这里手拼 Authorization，把网关
-// 头整个丢掉了，网关直接 401，技能拿到的响应体没有 choices，只会记一句「Qwen answer service
-// unavailable」，于是每道章节小测都被跳过。
-function skillAnswerFetch(profile,{fetcher,clientFactory}={}){
+// 技能里写死的答题请求 → 转发到决策模型。两个坑都要防住：
+// ① 鉴权头：决策端点靠 X-HW-APPKEY / X-HW-ID（profile.headers），只拼 Authorization 会被网关
+//    拒绝，技能拿到的响应没有 choices，只记一句「Qwen answer service unavailable」就跳过小测；
+// ② 传输选项：这里只用 method/headers/body 三个字段（技能原来那条链路就是这么发的、可达），
+//    不要再叠加 credentials/redirect/cache/referrerPolicy/signal —— 这套组合在扩展 SW 里会让
+//    fetch 直接 reject，表现成 answer_service_transport_error。
+function skillAnswerFetch(profile,{fetcher}={}){
   const passthrough=fetcher||globalThis.fetch.bind(globalThis);
-  const make=clientFactory||(()=>new BrowserAgentModelClient.Client({fetcher:passthrough}));
+  const endpoint=BrowserAgentModelClient.modelEndpoint(profile);
+  const headers={'Content-Type':'application/json',...(profile.headers||{}),...(profile.api_key?{Authorization:'Bearer '+profile.api_key}:{})};
   return async(url,opts)=>{
     if(!String(url).includes('10.90.50.146'))return passthrough(url,opts);
     let payload={};
     try{payload=JSON.parse(opts?.body||'{}');}catch(_){}
-    const messages=Array.isArray(payload.messages)?payload.messages:null;
-    if(!messages)return passthrough(url,opts);
-    try{
-      const {content}=await make().completion(profile,messages,{maxTokens:payload.max_tokens||2048,timeoutMs:120000,purpose:'answer'});
-      return new Response(JSON.stringify({choices:[{message:{content:String(content||'')}}]}),{status:200,headers:{'Content-Type':'application/json'}});
-    }catch(cause){
-      // 失败必须带着原因抛出：技能会把它写进 [qwen-error]，否则只剩一句笼统的 unavailable。
-      const code=String(cause?.safeCode||cause?.message||'failed');
-      throw Object.assign(new Error('answer_service_'+code+(cause?.status?' '+cause.status:'')),{safeCode:'skill_model_'+code});
+    if(!Array.isArray(payload.messages))return passthrough(url,opts);
+    const model=profile.model||payload.model;
+    const body={model,messages:payload.messages,max_tokens:payload.max_tokens||2048,stream:false,temperature:0,
+      ...(/glm|deepseek|kimi|qwen/i.test(String(model))?{chat_template_kwargs:{enable_thinking:false}}:{})};
+    let response;
+    try{response=await passthrough(endpoint,{method:'POST',headers,body:JSON.stringify(body)});}
+    catch(cause){
+      const detail=String(cause?.message||cause);
+      throw Object.assign(new Error('answer_service_transport_error: '+detail),{safeCode:'skill_model_transport_error'});
     }
+    if(!response.ok){
+      let detail='';try{detail=String(await response.clone().text()).slice(0,200);}catch(_){}
+      throw Object.assign(new Error('answer_service_http_'+response.status+(detail?' '+detail:'')),{safeCode:'skill_model_http_status'});
+    }
+    let data=null;
+    try{data=await response.json();}catch(_){}
+    // 技能只读 choices[0].message.content，这里统一换成 OpenAI 形状，顺带把网关错误消息透出来。
+    if(!data||!Array.isArray(data.choices)){
+      const reason=String(data?.error?.message||data?.error||data?.message||'').slice(0,200);
+      throw Object.assign(new Error('answer_service_invalid_response'+(reason?' '+reason:'')),{safeCode:'skill_model_invalid_response'});
+    }
+    const content=String(data.choices?.[0]?.message?.content||'');
+    return new Response(JSON.stringify({choices:[{message:{content}}]}),{status:200,headers:{'Content-Type':'application/json'}});
   };
 }
 async function performSkill(action,run){
