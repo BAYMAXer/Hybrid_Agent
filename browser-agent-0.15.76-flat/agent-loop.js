@@ -154,7 +154,7 @@ class AgentLoop {
   const answer=judged.answers.step||{},label=answer.value||'unknown';
   const action_effect=effect.status!=='unknown'?effect:label==='progress'?{status:'passed',method:'decision_model',reason:'独立核验确认局部进展，子目标仍未完成。'}:effect;
   return {status:['passed','failed'].includes(label)?label:'unknown',step_outcome:label,action_effect,available:judged.available,error:judged.error,judgment:judged,
-   reason:answer.reason||({passed:'独立证据支持当前子目标全部要求。',progress:'局部效果已确认，继续当前子目标。',failed:'当前证据不满足子目标要求。',pending:'操作仍在进行。',unknown:'子目标与动作效果证据尚不充分。'}[label])};
+   reason:answer.reason||({passed:'独立证据支持当前子目标全部要求。',progress:'局部效果已确认，继续当前子目标。',failed:'当前证据不满足子目标要求（子目标：'+String(step.goal||'').slice(0,80)+'）。',pending:'操作仍在进行。',unknown:'子目标与动作效果证据尚不充分。'}[label])};
  }
  async reconcileUncertain(t,o){
   const step=C.currentStep(t),effect=P.localEffect(t,o),actionId=t.pending_action?.action_id;

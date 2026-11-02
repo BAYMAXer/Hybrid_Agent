@@ -40,7 +40,10 @@
     const text=x=>typeof x==='string'&&x.trim().length>0;
     if(!plan||plan.schemaVersion!==PLAN_VERSION||!Number.isInteger(plan.revision)||plan.revision<1||!text(plan.objective)||!Array.isArray(plan.steps)||!plan.steps.length||plan.steps.length>32||!plan.completion||!text(plan.completion.description)||!Array.isArray(plan.completion.criteria)||!plan.completion.criteria.length||plan.completion.criteria.length>12)fail('invalid_plan');
     if(plan.steps.some(s=>!s||!text(s.id)||!text(s.goal)||!text(s.doneWhen))||new Set(plan.steps.map(s=>s.id)).size!==plan.steps.length)fail('invalid_plan');
-    for(const step of plan.steps)if(step.verification!==undefined){try{BrowserAgentEvidence.normalizeVerification(step.verification);}catch{fail('invalid_plan');}}
+    // 校验的同时把验收条件规范化（value → url/host/text/criterion_id）并写回：
+    // 之前只校验不写回，规划模型给的 {kind:'url_equals',value:…} 会在核验时读不到 url，
+    // 永远「结构化证据不足」，只能等判定模型施舍一个 passed（241ebe2f 就卡在这里）。
+    for(const step of plan.steps)if(step.verification!==undefined){try{step.verification=BrowserAgentEvidence.normalizeVerification(step.verification);}catch{fail('invalid_plan');}}
     strengthenNavigation(plan);
     const criteria=plan.completion.criteria;
     if(criteria.some(c=>!c||!text(c.id)||!['page','download'].includes(c.kind)||!text(c.description)||typeof c.required!=='boolean')||new Set(criteria.map(c=>c.id)).size!==criteria.length||!criteria.some(c=>c.required))fail('invalid_plan');

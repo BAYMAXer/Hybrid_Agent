@@ -65,8 +65,11 @@
     const scoped=actionId?(items||[]).filter(item=>item.source_action_id===actionId):(items||[]);
     const checks=[],downloadIds=[];
     for(const predicate of predicates) {
-      const criterion=criteria.find(item=>item.id===predicate.criterion_id);
-      if(!criterion){checks.push({id:predicate.criterion_id,status:'unknown',reason:`下载完成条件 ${predicate.criterion_id} 不在计划的 completion 里，无法核对。`});continue;}
+      // 兼容规划模型的两种写法：criterion_id 或 value（规范化在 agent-contracts 里做，
+      // 这里再兜一层，避免旧任务/旧计划里 value 写法的下载条件永远匹配不到 criterion）。
+      const criterionId=predicate.criterion_id??predicate.value;
+      const criterion=criteria.find(item=>item.id===criterionId);
+      if(!criterion){checks.push({id:criterionId,status:'unknown',reason:`下载完成条件 ${criterionId} 不在计划的 completion 里，无法核对。`});continue;}
       const verdict=evaluate(criterion.download||{},scoped,taskId);
       checks.push({id:criterion.id,status:verdict.status,reason:verdict.reason});
       downloadIds.push(...(verdict.downloadIds||[]));

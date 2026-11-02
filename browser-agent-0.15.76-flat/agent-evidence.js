@@ -250,9 +250,23 @@ function normalizeVerification(value) {
   });
 }
 
+// 规划模型两种写法都会出现：{kind:'url_equals',url:'…'} 和 {kind:'url_equals',value:'…'}。
+// 只有规范化后的字段会被核验读到，所以这里统一兜一层；否则 value 写法的 url_equals
+// 永远「结构化证据不足」，只能交给判定模型，而判定模型一给 failed 整条任务就卡在
+// 「步骤未验收」（241ebe2f：7 个步骤 0 验收，下载明明已经完成）。
+const PREDICATE_FIELD = {url_equals: 'url', url_host: 'host', text_present: 'text', element_state: 'name', download_complete: 'criterion_id'};
+function canonicalPredicate(predicate) {
+  if (!object(predicate)) return predicate;
+  const field = PREDICATE_FIELD[predicate.kind];
+  if (!field || predicate[field] !== undefined) return predicate;
+  // element_state 的 value 不当作 name：拿文字当「选中目标」会把存在当选中。
+  if (predicate.kind === 'element_state' || typeof predicate.value !== 'string') return predicate;
+  return {...predicate, [field]: predicate.value};
+}
 function codeReview(step, observation) {
   const nodes = (observation?.nodes || []).filter(object);
-  const checks = (step.verification || [{kind: 'visual'}]).map(predicate => {
+  const checks = (step.verification || [{kind: 'visual'}]).map(raw => {
+    const predicate = canonicalPredicate(raw);
     let status = 'unknown', reason = '需要独立语义核查', evidence = [];
     // 下载完成条件只由 chrome.downloads 回执判定（BrowserAgentDownloads），
     // 页面证据既不能证明也不能否证；这里固定留 unknown，交给下载核验路径。

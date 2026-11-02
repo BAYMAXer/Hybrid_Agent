@@ -66,7 +66,13 @@
       if(downloadProof&&!remaining.length){
         // 纯下载任务：回执即事实，但仍要求计划里的每个步骤都拿到验收记录，
         // 避免「下载到了文件、前置操作其实没做完」被当成完成。
-        if(!plan.steps.every(step=>(request.verifiedSteps||[]).includes(step.id)))return result('unknown','下载已完成，仍有前置任务步骤未验收。',{blocking:'steps_pending'});
+        if(!plan.steps.every(step=>(request.verifiedSteps||[]).includes(step.id))){
+          // 说清楚是哪几步没验收：只说「仍有前置步骤未验收」用户无法判断是卡在入口步骤
+          // 还是真的没做完（241ebe2f 就只看到这一句，实际是 7 个步骤一个都没验收）。
+          const missing=plan.steps.filter(step=>(request.verifiedSteps||[]).includes(step.id)!==true);
+          const listed=missing.slice(0,3).map(step=>String(step.goal||step.id).slice(0,60)).filter(Boolean);
+          return result('unknown','下载已完成，仍有前置任务步骤未验收：'+(listed.join('；')||missing.map(step=>step.id).slice(0,3).join('；'))+(missing.length>3?`（共 ${missing.length} 步）`:''),{blocking:'steps_pending'});
+        }
         return result('passed','本次任务的下载已由浏览器报告 complete。',{codeProof:{kind:'browser_download',status:'passed',downloadIds:evidence.downloadIds}});
       }
       const {models,...callOptions}=options;
