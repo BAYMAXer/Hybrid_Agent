@@ -1,5 +1,6 @@
 /* iLearning 课程自动完成（脚本型 Skill，由 osworld_agent/skills/ilearning 三个文件接入）。
- * script 是完整的 async (page) => {...}，用 Playwright page 垫片执行。写死的 Qwen 答题请求由框架转发到决策模型。 */
+ * script 是完整的 async (page) => {...}，用 Playwright page 垫片执行。答题不再写死内网
+ * Qwen 服务：端点/模型/鉴权由框架注入（BrowserAgentSkillModel），按当前决策模型 profile 转发。 */
 globalThis.__skillScripts = globalThis.__skillScripts || {};
 globalThis.__skillScripts['ilearning'] = {
   meta: {
@@ -182,12 +183,35 @@ globalThis.__skillScripts['ilearning'] = {
   return { ok: clicked.length > 0, clicked };
 }`;
 
-  // ---------------- Qwen 答题服务（对应 qwen.py） ----------------
-  const QWEN = {
-    baseUrl: 'http://10.90.50.146:18080/v1',
-    apiKey: 'sk-lS9g84Rsi5BDLtQxE92wY6Gby7LOZ2J8ghuXuubhqT9JDDzD',
-    model: 'qwen3.6-27b',
-  };
+  // ---------------- 答题模型（由框架注入；不再写死内网地址与 sk- 密钥） ----------------
+  // 框架在执行技能前注入 BrowserAgentSkillModel = { endpoint, model, ask }：端点、模型名、
+  // 鉴权头（网关用 X-HW-APPKEY / X-HW-ID）与协议差异都由它处理。只有脱离框架单独跑这份
+  // 脚本时才退回下面这个默认端点（仍走网关鉴权，不带任何自带密钥）。
+  const DEFAULT_MODEL_ENDPOINT = 'https://apigw-dgg-b0.huawei.com/api/GUIagent/Qwen27Bnew';
+  const DEFAULT_MODEL_NAME = 'Qwen3.6-27B';
+  const MODEL = globalThis.BrowserAgentSkillModel || null;
+  async function askModel(messages, maxTokens = 2048) {
+    if (MODEL && typeof MODEL.ask === 'function') {
+      const answer = await MODEL.ask({ messages, max_tokens: maxTokens });
+      return String(answer?.content ?? answer ?? '');
+    }
+    const resp = await fetch(MODEL?.endpoint || DEFAULT_MODEL_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: MODEL?.model || DEFAULT_MODEL_NAME,
+        messages,
+        temperature: 0,
+        max_tokens: maxTokens,
+      }),
+    });
+    if (resp.status === 401 || resp.status === 403) {
+      throw new Error('答题模型鉴权失败（' + resp.status + '）：请从扩展内运行本技能，网关鉴权头由框架注入');
+    }
+    if (!resp.ok) throw new Error('model_http_' + resp.status);
+    const data = await resp.json();
+    return String(data?.choices?.[0]?.message?.content || '');
+  }
 
   // ---------------- 运行参数（对应 types.py RunOptions） ----------------
   const MAX_TEXT_SCROLLS = 30;
@@ -375,7 +399,7 @@ globalThis.__skillScripts['ilearning'] = {
     throw new Error('Text scroll bound reached');
   }
 
-  // ---------------- Qwen 批量答题（对应 qwen.py） ----------------
+  // ---------------- 批量答题（对应 qwen.py，改走框架注入的模型端点） ----------------
   async function answerQuestions(questions) {
     const answers = [];
     const BATCH = 6;
@@ -384,20 +408,10 @@ globalThis.__skillScripts['ilearning'] = {
       let ok = false;
       for (let attempt = 0; attempt < 3 && !ok; attempt++) {
         try {
-          const resp = await fetch(`${QWEN.baseUrl}/chat/completions`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${QWEN.apiKey}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              model: QWEN.model,
-              messages: [
-                { role: 'system', content: '你是课程测验答题助手。对每一道题给出最可能正确的答案。单选题 choices 只含一个选项字母；多选题 choices 含多个选项字母。必须只输出一个 JSON 对象，形如 {"answers":[{"index":0,"choices":["A"]},{"index":1,"choices":["B","D"]}]}，不要输出任何其他文字或解释。' },
-                { role: 'user', content: JSON.stringify(batch) },
-              ],
-              temperature: 0,
-            }),
-          });
-          const data = await resp.json();
-          let content = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
+          let content = await askModel([
+            { role: 'system', content: '你是课程测验答题助手。对每一道题给出最可能正确的答案。单选题 choices 只含一个选项字母；多选题 choices 含多个选项字母。必须只输出一个 JSON 对象，形如 {"answers":[{"index":0,"choices":["A"]},{"index":1,"choices":["B","D"]}]}，不要输出任何其他文字或解释。' },
+            { role: 'user', content: JSON.stringify(batch) },
+          ]);
           say(`[qwen-raw] ${String(content).slice(0, 400)}`);
           const idx = content.lastIndexOf('</think>');
           if (idx >= 0) content = content.slice(idx + 8).trim();
@@ -414,7 +428,7 @@ globalThis.__skillScripts['ilearning'] = {
           await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
         }
       }
-      if (!ok) throw new Error('Qwen answer service unavailable');
+      if (!ok) throw new Error('答题模型服务不可用');
     }
     return answers;
   }

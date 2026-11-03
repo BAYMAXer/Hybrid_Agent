@@ -1278,7 +1278,10 @@ function skillAnswerFetch(profile,{fetcher}={}){
   const endpoint=BrowserAgentModelClient.modelEndpoint(profile);
   const headers={'Content-Type':'application/json',...(profile.headers||{}),...(profile.api_key?{Authorization:'Bearer '+profile.api_key}:{})};
   return async(url,opts)=>{
-    if(!String(url).includes('10.90.50.146'))return passthrough(url,opts);
+    // 旧技能把地址写死成 10.90.50.146 的内网 Qwen 服务；新技能用注入的网关端点或模型网关域名。
+    // 三种都认，其它 URL 一律放行（技能里正常访问页面的 fetch 不能被改写）。
+    const target=String(url);
+    if(!(target.includes('10.90.50.146')||target===String(endpoint)||target.includes('apigw-dgg-b0.huawei.com')))return passthrough(url,opts);
     let payload={};
     try{payload=JSON.parse(opts?.body||'{}');}catch(_){}
     if(!Array.isArray(payload.messages))return passthrough(url,opts);
@@ -1333,11 +1336,20 @@ async function performSkill(action,run){
           close:async()=>{},
           tabId:s.tabId,hooks,
         });
-        // 写死的 Qwen 答题请求 → 转发到决策模型（复用 model-client 的鉴权头与协议处理）
+        // 写死的答题请求 → 转发到决策模型（复用 model-client 的鉴权头与协议处理）
         const originalFetch=globalThis.fetch;
         const decisionProfile=t?.profiles?.decision;
         const decisionEndpoint=decisionProfile?BrowserAgentLocal.modelEndpoint(decisionProfile):null;
-        if(decisionEndpoint){globalThis.fetch=skillAnswerFetch(decisionProfile,{fetcher:originalFetch});}
+        if(decisionEndpoint){
+          globalThis.fetch=skillAnswerFetch(decisionProfile,{fetcher:originalFetch});
+          // 技能不再自带内网地址与 sk- 密钥：端点、模型名、鉴权都从这里取，框架按当前 profile 转发。
+          globalThis.BrowserAgentSkillModel={endpoint:decisionEndpoint,model:decisionProfile?.model||null,
+            ask:async({messages,max_tokens}={})=>{
+              const response=await globalThis.fetch(decisionEndpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:decisionProfile?.model,messages,max_tokens:max_tokens||2048,temperature:0})});
+              const data=await response.json();
+              return {content:String(data?.choices?.[0]?.message?.content||''),usage:data?.usage||{}};
+            }};
+        }
         const originalConsoleLog=console.log;
         console.log=(...args)=>{try{const text=args.map(a=>typeof a==='string'?a:(a&&typeof a==='object'?JSON.stringify(a):String(a))).join(' ');if(text)hooks.report(text);}catch(_){}};
         try{
@@ -1345,7 +1357,7 @@ async function performSkill(action,run){
           const skillResult=await skill.script(page);
           executionReceipt={ok:!!skillResult?.ok,method:'skill',skill_id:skillId,result:skillResult};
           status='executed';
-        }finally{executor.skillExecution=false;globalThis.fetch=originalFetch;console.log=originalConsoleLog;}
+        }finally{executor.skillExecution=false;globalThis.fetch=originalFetch;try{delete globalThis.BrowserAgentSkillModel;}catch(_){}console.log=originalConsoleLog;}
       }catch(cause){
         if(typeof cause?.dispatched!=='boolean'){try{cause.dispatched=false;}catch(_){}}
         failureInfo=BrowserAgentActionErrors.classify(cause,executionPhase);
