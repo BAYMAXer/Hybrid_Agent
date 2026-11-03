@@ -29,7 +29,7 @@
             <legend>决策模型</legend>
             <label for="model-decision-protocol">接口协议</label><select id="model-decision-protocol"><option value="openai">OpenAI Chat Completions / vLLM</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select>
             <label for="model-decision-url">API Base URL</label><input id="model-decision-url" type="url" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false">
-            <label for="model-decision-name">模型名称</label><input id="model-decision-name" type="text" placeholder="例如 Qwen3.6-27B" autocomplete="off" spellcheck="false">
+            <label for="model-decision-name">模型名称</label><input id="model-decision-name" type="text" placeholder="填写模型标识" autocomplete="off" spellcheck="false">
             <label for="model-decision-key">API Key <span id="model-decision-key-status" class="key-status"></span></label>
             <div class="secret-field"><input id="model-decision-key" type="password" placeholder="留空保留已保存 Key" autocomplete="new-password" spellcheck="false"><button type="button" class="secret-toggle" data-key-toggle="decision" aria-label="显示或隐藏决策模型 API Key" aria-pressed="false">显示</button></div>
             <label class="check"><input id="model-decision-clear-key" type="checkbox"><span>清除已保存的 Key</span></label>

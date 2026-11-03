@@ -296,9 +296,9 @@ async function refreshRemoteProgress() {
     const events=(data.items||[]).filter(e=>['model_decide','model_verify','model_format_retry','model_http'].includes(e.kind)).sort((a,b)=>a.id-b.id);
     const event=events[events.length-1];if(!event||s.state==='pending_confirmation'||s.state==='executing')return;
     const verify=events.filter(e=>e.kind==='model_verify').at(-1);
-    if(verify?.stage==='start'&&event.stage!=='error')progress('verifying','正在独立核查结果','Qwen · 核对当前观察与任务要求');
+    if(verify?.stage==='start'&&event.stage!=='error')progress('verifying','正在独立核查结果','核对当前观察与任务要求');
     else if(event.kind==='model_format_retry')progress('planning','正在校正模型输出格式','仅一次格式重试，不重复网页动作');
-    else if(event.stage==='start')progress('planning','模型正在分析页面','Qwen · 等待结构化决策');
+    else if(event.stage==='start')progress('planning','模型正在分析页面','等待结构化决策');
   }catch(_){}finally{progressPollBusy=false;}
 }
 /* Chrome download receipts are delivered independently of DOM/screenshot recovery.
@@ -1251,7 +1251,7 @@ async function pump() {
     // Never echo exceptions: CDP/provider errors can contain URLs, page data or credentials.
     s.paused=true;
     if (!s.cancelRequested) s.state='paused';
-    const errors={PROJECT_LOG_UNAVAILABLE:'项目日志组件不可用，请检查本机组件后重试。',PROJECT_LOG_TIMEOUT:'写入项目日志超时。',PROJECT_LOG_WRITE_FAILED:'写入项目日志失败。',model_key_missing:'请在设置中保存 Qwen API Key 后再启动本机任务。',capture_failed:'截图采集失败：请保持目标网页活动，并从该页工具栏打开插件授予activeTab截图权限；不会降级为仅DOM。',unobserved_navigation:'模型尝试导航到未经观察的深层网址，已拦截。',invalid_decision:'模型返回的决策格式不符合协议。',required_navigation_missing:'模型尚未访问用户指定的网址，完成请求已被拦截。',invalid_review:'独立核查模型返回格式错误。',invalid_json:'模型未返回合法JSON。',timeout:'模型请求超时。',http_status:'模型服务返回失败状态。',transport_error:'服务器与模型连接失败。',response_truncated:'模型输出超出长度限制。'};
+    const errors={PROJECT_LOG_UNAVAILABLE:'项目日志组件不可用，请检查本机组件后重试。',PROJECT_LOG_TIMEOUT:'写入项目日志超时。',PROJECT_LOG_WRITE_FAILED:'写入项目日志失败。',model_key_missing:'请在设置中保存决策模型 API Key 后再启动本机任务。',capture_failed:'截图采集失败：请保持目标网页活动，并从该页工具栏打开插件授予activeTab截图权限；不会降级为仅DOM。',unobserved_navigation:'模型尝试导航到未经观察的深层网址，已拦截。',invalid_decision:'模型返回的决策格式不符合协议。',required_navigation_missing:'模型尚未访问用户指定的网址，完成请求已被拦截。',invalid_review:'独立核查模型返回格式错误。',invalid_json:'模型未返回合法JSON。',timeout:'模型请求超时。',http_status:'模型服务返回失败状态。',transport_error:'服务器与模型连接失败。',response_truncated:'模型输出超出长度限制。'};
     const pageErrors={BROWSER_ERROR_PAGE:'网站未能加载，Chrome显示网络错误页；不是插件权限问题。请检查网络或代理后继续。',TARGET_NOT_ACTIVE:'任务目标标签页已不在前台，请切回目标页。',ORIGIN_NOT_ALLOWED:'当前页面已离开任务授权的网站范围。',TAB_UNAVAILABLE:'任务标签页已关闭或不可访问。',NO_AUTHORIZED_TAB:'任务尚未绑定可操作标签页。',DOCUMENT_CHANGED:'页面在读取过程中发生刷新或跳转，请等待页面稳定后继续。',STALE_SNAPSHOT:'页面引用已过期，需要重新观察。',SCRIPT_INJECTION_DENIED:'Chrome拒绝读取页面；请确认网站访问权限仍有效并等待页面加载完成。',INVALID_SCRIPT_RESULT:'页面脚本未返回有效观察，可能仍在加载或已切换文档。',INVALID_DOCUMENT:'页面文档尚未就绪。',NATIVE_INPUT_FAILED:'无法读取页面，请确认网站已加载完成、可访问且未被浏览器缩放。',PINCH_ZOOM_UNSUPPORTED:'页面处于缩放状态，请将浏览器缩放恢复为 100% 后重试。'};
     const code=error?.safeCode|| (Object.hasOwn(pageErrors,error?.code)?error.code:error instanceof ReferenceError?'CLIENT_INTERNAL_STATE_ERROR':'CLIENT_OBSERVATION_FAILED');
     s.errorCode=code;s.errorPhase=phase;
@@ -1663,7 +1663,7 @@ async function commandImpl(message,sender) {
       s.modelGroundingCheckEnabled=modelProfiles?.roles?.grounding?.mode==='custom';
       s.initialNavigationRetries=0;s.recoveryCount=0;s.log=[];s.timing={startedAt:Date.now(),activeMs:0,activeSince:null,endedAt:null};s.waitingMessage='';
       s.instruction=message.instruction.trim();s.monitorDom=message.monitorDom!==false;s.monitorScreenshot=s.server===BrowserAgentLocal.LOCAL||s.observationMode!=='dom';s.monitorStatus=null;s.captureStatus=null;
-      progress('starting','正在创建任务',s.server===BrowserAgentLocal.LOCAL?'本机直连 · Qwen 决策/定位 · 独立核查':'远程任务服务');
+      progress('starting','正在创建任务',s.server===BrowserAgentLocal.LOCAL?'本机直连 · 决策/定位模型 · 独立核查':'远程任务服务');
       generation++;s.continuedTaskId=null;s.continuationTabId=null;s.floatingPosition=null;s.originTabId=s.tabId;s.backgroundWaiting=false;s.allowedOrigins=allowed;s.paused=false;s.cancelRequested=false;s.cancelTaskId=null;s.task=null;s.pendingAction=null;s.result=null;s.lastSubmission=null;s.lastSubmittedObservation=null;s.ledger={};s.downloads=[];s.downloadOutbox=null;s.downloadAcks=[];s.downloadReconciliation=null;s.downloadHold=false;s.downloadDiagnostics=null;s.downloadRecoveryAttempted=false;s.downloadBaselineIds=null;await captureDownloadBaseline(s);s.approvedAction=null;s.recovered=false;s.autoCount=0;s.resumeRequest=null;s.error=null;s.errorCode=null;s.errorPhase=null;s.state='starting';
       s.taskTabIds=[s.tabId];s.taskWindowId=tab.windowId;
       const taskSchemas=s.server===BrowserAgentLocal.LOCAL?{...schemas,...BrowserAgentSkillRegistry.toolSchemas()}:Object.fromEntries(Object.entries(schemas).filter(([name])=>!['browser_visual_click','browser_scroll'].includes(name)));
