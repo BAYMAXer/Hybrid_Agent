@@ -1277,7 +1277,9 @@ async function pump() {
     if(terminal.has(s.task?.state)){s.state=s.task.state;s.paused=true;s.error=null;s.errorCode=null;s.errorPhase=null;await commit();return;}
     // 页面正在跳转/重排时的读取失败是瞬时的：先按退避重试，别把整个任务停成 waiting_user。
     const transientObserve=new Set(['NATIVE_INPUT_FAILED','INVALID_SCRIPT_RESULT','INVALID_DOCUMENT','DOCUMENT_CHANGED','STALE_SNAPSHOT','SCRIPT_INJECTION_DENIED','TARGET_NOT_ACTIVE']);
-    const observeCode=error?.safeCode||error?.code;
+    // 抛错方只写了 message（没有 code）时，从 message 里认一次，否则瞬时错误永远走不到重试。
+    const msgCode=String(error?.message||'').match(/^([A-Z][A-Z0-9_]{2,79})(?::|$)/)?.[1];
+    const observeCode=error?.safeCode||error?.code||msgCode;
     if(transientObserve.has(observeCode)&&(s.observeRetries||0)<2&&!s.cancelRequested&&!s.paused){
       s.observeRetries=(s.observeRetries||0)+1;
       log('observation','观察瞬时失败（'+observeCode+'），重试 '+s.observeRetries+'/2');

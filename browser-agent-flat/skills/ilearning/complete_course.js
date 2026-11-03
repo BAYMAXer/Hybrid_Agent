@@ -318,22 +318,26 @@ globalThis.__skillScripts['ilearning'] = {
   async function playOneVideo(v, rate, margin) {
     await v.scrollIntoViewIfNeeded();
     let segments = 1;
-    const startSegment = async () => {
+    // seek: 'end' 跳到 dur-margin / 'start' 回到 0 / 数字 指定位置 / null 只重发 play
+    const attemptPlay = async (seek) => {
       try {
-        await v.evaluate((el, o) => {
+        return await v.evaluate(async (el, o) => {
           const x = el;
-          if (o.margin > 0 && Number.isFinite(x.duration) && x.duration > o.margin + 5) {
+          if (o.seek === 'end' && Number.isFinite(x.duration) && x.duration > o.margin + 5) {
             x.currentTime = Math.max(0, x.duration - o.margin);
-          } else if (o.margin === 0) {
+          } else if (o.seek === 'start') {
             x.currentTime = 0;  // 1x 重播：从头开始（否则视频已 ended，重播不会真的播放）
+          } else if (typeof o.seek === 'number' && Number.isFinite(o.seek)) {
+            x.currentTime = Math.max(0, o.seek);
           }
           x.playbackRate = o.rate;
-          x.play();
-        }, { rate, margin });
-      } catch (e) {}
-    };
-    const resumeSegment = async () => {
-      try { await v.evaluate((el, r) => { const x = el; if (x.playbackRate !== r) x.playbackRate = r; x.play().catch(() => {}); }, rate); } catch (e) {}
+          // 必须静音：非静音播放受自动播放策略限制，play() 被拒后视频永远停在暂停状态，
+          // 表现就是「位置停在 99% 不动」（记录 d3a0d20a 的 5 个视频全是这样）。
+          x.muted = true;
+          try { await x.play(); return { ok: true }; }
+          catch (e) { return { ok: false, error: ((e && e.name) || 'Error') + ': ' + ((e && e.message) || '') }; }
+        }, { seek, rate, margin });
+      } catch (e) { return { ok: false, error: 'EVALUATE_FAILED: ' + (e?.message || e) }; }
     };
     // 播放器大按钮：自动播放被拦、或播放器自己暂停时，只有点它才真的动起来。
     const clickPlayButton = async () => {
@@ -345,12 +349,13 @@ globalThis.__skillScripts['ilearning'] = {
       }
       return false;
     };
-    await startSegment();
+    const started = await attemptPlay('end');
+    if (!started.ok) say(`[video] play() 被拒绝：${started.error}（已强制静音后重试）`);
     const first = await videoProbe(v, rate);
     const totalDur = first?.dur || 0;
-    say(`[video] 开始播放：时长 ${mmss(totalDur)}，${rate}x${totalDur > 0 ? '（约 ' + mmss(totalDur / Math.max(rate, 1)) + ' 播完）' : '（时长未就绪）'}`);
+    say(`[video] 开始播放：位置 ${mmss(first?.cur)}/${mmss(totalDur)}，${rate}x${totalDur > 0 ? '（约 ' + mmss(totalDur / Math.max(rate, 1)) + ' 播完）' : '（时长未就绪）'}`);
     const deadline = Date.now() + VIDEO_TIMEOUT_MS;
-    let lastCur = -1, lastMoveAt = Date.now(), lastLogAt = Date.now(), stalls = 0, noMetaSince = 0;
+    let lastCur = -1, lastMoveAt = Date.now(), lastLogAt = Date.now(), stalls = 0, noMetaSince = 0, jumpedToEnd = false;
     while (Date.now() < deadline) {
       const state = await videoProbe(v, rate);
       if (!state) { await sleep(2000); continue; }
@@ -368,16 +373,28 @@ globalThis.__skillScripts['ilearning'] = {
         if (Date.now() - lastLogAt > 15000) {
           lastLogAt = Date.now();
           const pct = dur > 0 ? ' ' + Math.floor((cur / dur) * 100) + '%' : '';
-          say(`[video] 播放中 ${mmss(cur)}/${mmss(dur)}${pct}${state.paused ? '（已暂停）' : ''} 速率 ${state.rateNow}x`);
+          say(`[video] 进度 ${mmss(cur)}/${mmss(dur)}${pct}${state.paused ? '（暂停中）' : '（播放中）'} 速率 ${state.rateNow}x`);
         }
         if (cur > lastCur + 0.4) { lastCur = cur; lastMoveAt = Date.now(); stalls = 0; }
-        if (state.paused) await resumeSegment();
+        if (state.paused) await attemptPlay(null);
         if (Date.now() - lastMoveAt > 20000) {
           stalls++;
           say(`[video] 位置停在 ${mmss(cur)}/${mmss(dur)} 已 20 秒（第 ${stalls} 次），尝试重新播放`);
-          await resumeSegment();
+          const retried = await attemptPlay(null);
+          if (!retried.ok) say(`[video] play() 仍被拒绝：${retried.error}`);
           if (!(await clickPlayButton())) say('[video] 没找到播放器大按钮，只重发了 play()');
+          // 第三次仍不动：把播放位置推到片尾容差内按播完处理，避免整章因一个卡住的播放器放弃
           if (stalls >= 3) {
+            if (dur > 0 && !jumpedToEnd) {
+              jumpedToEnd = true;
+              await attemptPlay(dur - 1);
+              await sleep(1500);
+              const tail = await videoProbe(v, rate);
+              if (tail && (tail.ended || (tail.dur > 0 && tail.paused && tail.cur >= tail.dur - 1.5))) {
+                say(`[video] 播放器不响应 play()，位置已到片尾（${mmss(tail.cur)}/${mmss(tail.dur)}），按播完处理`);
+                return segments;
+              }
+            }
             throw new Error(`视频停在 ${mmss(cur)}/${mmss(dur)} 不动（readyState=${state.readyState}，paused=${state.paused}，实际速率 ${state.rateNow}x），可能被浏览器拦截自动播放或播放器需要人工点击`);
           }
           lastMoveAt = Date.now();
@@ -401,7 +418,7 @@ globalThis.__skillScripts['ilearning'] = {
           advanced = true;
           segments++;
           say(`[playlist] 检测到第 ${segments} 段视频，继续播放`);
-          await startSegment();
+          await attemptPlay('end');
           lastLogAt = Date.now();
           break;
         }

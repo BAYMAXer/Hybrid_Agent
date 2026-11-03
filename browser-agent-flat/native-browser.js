@@ -100,8 +100,11 @@
     async observe(){
       await this.owner.ensureNativeSession();const epoch=this.owner.epoch;
       const id=crypto.randomUUID(),snapshot=await this.bridge('observe',{observation_id:id}),o={...snapshot,observation_id:id};
-      const tab=await this.owner.guard();if(epoch!==this.owner.epoch||tab.url!==o.url)throw Error('DOCUMENT_CHANGED');
-      if(o.viewport.scale!==1)throw Error('PINCH_ZOOM_UNSUPPORTED');
+      const tab=await this.owner.guard();
+      // 必须带 code：后台的瞬时观察重试是按 error.code 判断的，只给 message（旧写法）会被当成
+      // 未知错误直接暂停任务。dispatched=false 表示这次只是读取，没有派发任何网页动作。
+      if(epoch!==this.owner.epoch||tab.url!==o.url)throw Object.assign(Error('DOCUMENT_CHANGED'),{code:'DOCUMENT_CHANGED',dispatched:false});
+      if(o.viewport.scale!==1)throw Object.assign(Error('PINCH_ZOOM_UNSUPPORTED'),{code:'PINCH_ZOOM_UNSUPPORTED',dispatched:false});
       this.observation=o;this.owner.snapshotId=id;this.owner.refs=new Map(o.nodes.map(node=>[node.ref,true]));
       this.owner.document={documentId:o.document_token,url:o.url};this.owner.viewport={...o.viewport,device_pixel_ratio:o.viewport.dpr};
       this.authorizedTabs.add(tab.id);
@@ -113,7 +116,7 @@
         snapshot:snapshotText(o.nodes),visible_text:o.text||'',viewport:this.owner.viewport,task_tabs};
     }
     async verify(){
-      if(!this.observation||this.owner.snapshotId!==this.observation.observation_id)throw Error('STALE_SNAPSHOT');
+      if(!this.observation||this.owner.snapshotId!==this.observation.observation_id)throw Object.assign(Error('STALE_SNAPSHOT'),{code:'STALE_SNAPSHOT',dispatched:false});
       return this.bridge('verify',this.args());
     }
     async rawScreenshot(viewport){
