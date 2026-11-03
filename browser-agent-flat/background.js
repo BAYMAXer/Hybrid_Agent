@@ -142,6 +142,15 @@ function initial() {
     request:null,submission:null,lastSubmission:null,lastSubmittedObservation:null,result:null,cancelRequested:false,cancelTaskId:null,
     resumeRequest:null,autoCount:0,recovered:false,progress:null,instruction:'',monitorDom:true,monitorScreenshot:true,monitorStatus:null,timing:null,waitingMessage:'',captureStatus:null,grounding:null,downloads:[],downloadOutbox:null,downloadAcks:[],downloadReconciliation:null,downloadHold:false,downloadDiagnostics:null,downloadRecoveryAttempted:false,downloadBaselineIds:null,popupPolicy:{status:'not_granted'},permissionMode:'auto',observationMode:'auto'};
 }
+// 静默暂停是排查黑洞：任务被暂停、技能下一跳 check() 抛 SKILL_DISARMED，
+// 记录里只剩「技能执行中任务被暂停」，看不出谁暂停的（4cb43f35）。所有暂停都要走这里。
+function notePause(code, message, context) {
+  const c=context||s;c.paused=true;c.approvedAction=null;
+  if(!c.cancelRequested)c.state='paused';
+  c.errorCode=code;c.error=message;c.pauseReason=message;
+  if(c===s){log('pause',message);return;}
+  if(Array.isArray(c.log)){c.log.push({time:new Date().toISOString(),kind:'pause',message});c.log=c.log.slice(-100);}
+}
 function log(kind, message) { s.log.push({time:new Date().toISOString(),kind,message}); s.log=s.log.slice(-100); try{BrowserAgentBridge?.notify('log',{kind,message:String(message).slice(0,600)});}catch(_){} }
 function interruptLocal(cancel=false){
  if(s.server!==BrowserAgentLocal.LOCAL)return;
@@ -258,7 +267,7 @@ function save() {
    try{await persistProjectContext(value);await chrome.storage.session.set({[STORE]:sessionState()});}
    catch(error){taskRecords.client.state={...taskRecords.client.state,status:'unavailable',message:'写入项目日志失败；已暂停任务，防止执行过程丢失。'};
     const current=s.task?.task_id===value.task?.task_id?s:Object.values(tabContexts).find(c=>c.task?.task_id===value.task?.task_id);
-    if(current&&!terminal.has(current.task?.state)){if(current===s){generation++;interruptLocal();}else localRuntime.interrupt(current.task.task_id,{receipt:current.result});current.paused=true;current.state='paused';current.errorCode='PROJECT_LOG_WRITE_FAILED';current.error=taskRecords.status.message;}
+    if(current&&!terminal.has(current.task?.state)){if(current===s){generation++;interruptLocal();}else localRuntime.interrupt(current.task.task_id,{receipt:current.result});notePause('PROJECT_LOG_WRITE_FAILED',taskRecords.status.message,current);}
     await localRuntime.save();await chrome.storage.session.set({[STORE]:sessionState()});publish();}});
   storageQueue = op.catch(()=>{});
   return op;
@@ -651,7 +660,7 @@ async function persistDownloadChanges(){
       const wait=downloadWaitProgress(context.downloads,Date.now(),context.downloadFailures||0);
       if(wait){context.progress={stage:wait.stage,label:wait.label,detail:wait.detail,at:context.progress?.stage===wait.stage?context.progress.at:new Date().toISOString()};
         context.downloadReconciliation={...context.downloadReconciliation,label:wait.label,reason:wait.detail};
-        if(wait.expired&&!context.paused){context.paused=true;context.state='paused';context.error=wait.label+'。'+wait.detail;context.errorCode='DOWNLOAD_WAIT_INTERRUPTED';}
+        if(wait.expired&&!context.paused){notePause('DOWNLOAD_WAIT_INTERRUPTED',wait.label+'。'+wait.detail,context);}
         else if(!wait.expired&&fresh.length){context.downloadHold=false;context.state=context.task?.state==='observing'?'observing':'running';}
       }else{
         // 下载候选触发 hold 后一直没有任何在途/中断/待确认回执（候选关联失败如
@@ -1134,6 +1143,7 @@ async function retainSubmission() {
   progress('observing','正在读取当前页面','生成新的DOM观察，旧引用不会复用');
   await refreshDownloads();await waitForActiveDownloads();
   const observation=await freshObservationCycle();
+  s.observeRetries=0;
   observation.downloads=currentDownloadReceipts();
   const args={task_id:s.task.task_id,submission_id:uid(),observation};
   if (s.result) args.action_result=clone(s.result);
@@ -1383,6 +1393,9 @@ async function performSkill(action,run){
         failureInfo=BrowserAgentActionErrors.classify(cause,executionPhase);
         const code=failureInfo.code;status=failureInfo.status;s.errorCode=code;s.errorPhase=failureInfo.diagnostic.phase;
         error=failureInfo.message+'（'+code+'）';
+        // 技能是被暂停/换代打断的：真正的原因在 s.pauseReason，别让它被 SKILL_DISARMED 盖掉。
+        const pauseCause=String(s.pauseReason||'').trim();
+        if(pauseCause&&!error.includes(pauseCause))error+='；暂停原因：'+pauseCause;
         log('execution_diagnostic',code+' / '+status+' / '+failureInfo.diagnostic.phase+' / '+failureInfo.diagnostic.dispatch_state+' / '+failureInfo.diagnostic.detail);
       }
     }
@@ -1687,10 +1700,11 @@ async function commandImpl(message,sender) {
     case 'approve': {
       if(s.paused||s.cancelRequested||s.state!=='pending_confirmation'||!s.pendingAction||message.actionId!==s.pendingAction.action_id)throw Error('Approve requires the exact currently displayed action ID.');
       if(!mutating.has(s.pendingAction.tool)||s.ledger[message.actionId])throw Error('Action cannot be approved or replayed.');
-      s.approvedAction=message.actionId;s.autoCount=0;s.recoveryCount=0;s.state='running';log('approval','User approved exactly action '+message.actionId+'.');await commit();schedule();break;
+      s.approvedAction=message.actionId;s.autoCount=0;s.recoveryCount=0;s.observeRetries=0;s.state='running';log('approval','User approved exactly action '+message.actionId+'.');await commit();schedule();break;
     }
     case 'pause': generation++;interruptLocal();s.paused=true;s.approvedAction=null;s.state='paused';log('control','Paused locally; a dispatched input cannot be rolled back.');await commit();break;
     case 'resume': {
+     s.pauseReason='';
       await taskRecords.initialize();if(taskRecords.status.status!=='ready')throw Object.assign(Error(),{uiCode:'PROJECT_LOG_UNAVAILABLE'});
       await flushProjectContexts();
       if(!s.connected||s.cancelRequested||(!s.task&&!s.request))throw Error('No resumable connected task.');
@@ -1698,7 +1712,7 @@ async function commandImpl(message,sender) {
       await ensureModelProfiles();
       if(s.downloadHold&&!s.downloadOutbox){const completed=currentDownloadReceipts().filter(r=>r.state==='complete'&&['exact_url','tab_request','task_event'].includes(r.attribution));if(completed.length){s.downloadOutbox={tool:'browser_task_downloads',arguments:{task_id:s.task.task_id,submission_id:uid(),downloads:clone(completed)}};s.downloadReconciliation={status:'pending',label:'正在重新核对已完成的浏览器下载'};}}
       s.downloadRecoveryAttempted=false;
-      s.paused=false;s.approvedAction=null;s.error=null;s.errorCode=null;s.errorPhase=null;s.autoCount=0;s.recoveryCount=0;s.state='running';
+      s.paused=false;s.approvedAction=null;s.error=null;s.errorCode=null;s.errorPhase=null;s.autoCount=0;s.recoveryCount=0;s.observeRetries=0;s.state='running';
       if(s.recovered){executor.invalidate();s.recovered=false;}
       if(s.server===BrowserAgentLocal.LOCAL&&s.task){
        // Discard only an unacknowledged model observation. Preserve its actual
@@ -1751,10 +1765,10 @@ chrome.tabs.onUpdated.addListener((tabId,change)=>{void ready.then(async()=>{
  if(change.status==='complete'){floatingSignatures.delete(tabId);void syncFloatingCard(clone(context));}
  if(!change.url)return;floatingSignatures.delete(tabId);
  context.tabUrl=change.url;if(change.url!=='about:blank')context.allowBlankStart=false;tabExecutors.get(tabId)?.invalidate();if(tabId===s.tabId)executor.invalidate();
- try{if(change.url!=='about:blank'&&context.task&&!terminal.has(context.task.state)&&!allows(context.allowedOrigins,change.url))throw Error();}catch{context.paused=true;context.approvedAction=null;if(!context.cancelRequested)context.state='paused';context.error='页面已离开任务授权站点，执行已停止。';}
+ try{if(change.url!=='about:blank'&&context.task&&!terminal.has(context.task.state)&&!allows(context.allowedOrigins,change.url))throw Error();}catch{notePause('ORIGIN_LEFT','页面已离开任务授权站点（'+String(change.url||'').slice(0,80)+'），执行已停止。',context);}
  await save();publish();
 });});
-chrome.tabs.onRemoved.addListener(tabId=>{void ready.then(async()=>{if(tabId===s.expectedTabClosure)return;const context=tabId===s.tabId?s:tabContexts[String(tabId)];if(!context)return;if(context.task&&terminal.has(context.task.state))return;context.paused=true;context.approvedAction=null;context.state='paused';context.error='任务标签页已关闭，请取消此任务。';tabExecutors.get(tabId)?.invalidate();tabExecutors.delete(tabId);if(tabId===s.tabId){executor.invalidate();executor.attached=false;}await save();publish();schedule();});});
+chrome.tabs.onRemoved.addListener(tabId=>{void ready.then(async()=>{if(tabId===s.expectedTabClosure)return;const context=tabId===s.tabId?s:tabContexts[String(tabId)];if(!context)return;if(context.task&&terminal.has(context.task.state))return;notePause('TAB_CLOSED','任务标签页已关闭，请取消此任务。',context);tabExecutors.get(tabId)?.invalidate();tabExecutors.delete(tabId);if(tabId===s.tabId){executor.invalidate();executor.attached=false;}await save();publish();schedule();});});
 if(chrome.sidePanel?.setOptions)void chrome.sidePanel.setOptions({path:'sidepanel.html',enabled:true}).catch(()=>{});
 if(chrome.sidePanel?.setPanelBehavior)void chrome.sidePanel.setPanelBehavior({openPanelOnActionClick:false}).catch(()=>{});
 // 重载后自动重开侧栏：sidepanel.js 在重载前存下窗口 ID，这里读回并恢复。
@@ -1782,7 +1796,7 @@ chrome.commands?.onCommand?.addListener(name=>{
   if(!target||(!target.task&&!target.request)||terminal.has(target.state))return;
   if(target===s){generation++;interruptLocal();}
   else if(target.task?.task_id)localRuntime.interrupt(target.task.task_id,{receipt:target.result});
-  target.paused=true;target.approvedAction=null;target.state='paused';
+  notePause('STOP_SHORTCUT','快捷键停止了当前任务。',target);
   if(target.task&&localRuntime.tasks[target.task.task_id])target.task=localRuntime.public(localRuntime.tasks[target.task.task_id]);
   await commit();publish();
  }).catch(()=>{});

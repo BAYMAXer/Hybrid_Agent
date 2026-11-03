@@ -114,8 +114,9 @@ globalThis.__skillScripts['ilearning'] = {
   const hasChoice = Boolean(contentArea.querySelector('.choice-type')) || quizInputs.length > 0;
   const examEntry = [...contentArea.querySelectorAll('button, a, [role="button"], .btn, [class*="btn"]')]
     .some((el) => /开始考试|继续考试|进入考试|重新考试/.test(norm(el.textContent || '')));
-  const examText = /正式考试|认证考试|闭卷考试|监考|proctored|考试时长|交卷/i.test(body);
-  const exam = examEntry || (examText && !hasChoice);
+  // 只在真有「开始考试/进入考试」入口时才算正式考试：正文里出现「考试」字样
+  // 不能当证据——「学习指引」这类章节正文就会提到考试（4cb43f35 被误跳过）。
+  const exam = examEntry;
   const pageBody = norm(document.body.innerText).slice(0, 20000);
   const login = /sign in|log in|username|password/i.test(pageBody) && Boolean(document.querySelector('input[type="password"]'));
   const captcha = /captcha|verify you are human|recaptcha|验证码/i.test(pageBody) || Boolean(document.querySelector('iframe[src*="captcha" i]'));
