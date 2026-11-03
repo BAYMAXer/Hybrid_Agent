@@ -4,7 +4,7 @@ globalThis.__skillScripts = globalThis.__skillScripts || {};
 globalThis.__skillScripts['ilearning'] = {
   meta: {
     name: 'iLearning 课程自动完成',
-    description: '在当前 iLearning 课程页只做「课程页内就能作答」的测验/小考/问卷，并消费视频、文档、文字章节，验证目录完成标记。需要点「开始考试/进入考试」跳到独立答题页的正式考试一律不参加（只记录、留给人工）。仅当用户明确要求「学完/刷完/刷课/完成这门课/完成本课/上完/完成整门课/全部章节」时选用；「报名」「进入学习页」「查看课程」等部分要求不适用本技能，按普通网页任务执行。',
+    description: '在当前 iLearning 课程学习页只做「课程页内就能作答」的测验/小考/问卷，并消费视频、文档、文字章节，验证目录完成标记。需要点「开始考试/进入考试」跳到独立答题页的正式考试一律不参加（只记录、留给人工）。前置条件：当前必须已经在课程学习页（页面左侧有章节树/课程目录）；不会自己报名、也不会自己点「查看课程」，在课程详情页调用会立刻返回失败并提示先报名/进入学习页。仅当用户明确要求「学完/刷完/刷课/完成这门课/完成本课/上完/完成整门课/全部章节」时选用；「报名」「进入学习页」「查看课程」等部分要求不适用本技能，按普通网页任务执行。',
     trigger: {
       // 收窄：课程/学习/培训这类宽词不再触发（否则「报名+进学习页」会被自动刷完整门课，
       // 语义远超用户要求）。只有明确的整课完成意图才匹配。
@@ -752,59 +752,50 @@ globalThis.__skillScripts['ilearning'] = {
     return reloaded.items.find((x) => key(x) === id);
   }
 
-  // ---------------- 报名入口（课程详情页 → 报名学习 → 查看课程 → 学习页） ----------------
-  async function findVisible(re, timeoutMs) {
-    const end = Date.now() + timeoutMs;
-    while (Date.now() < end) {
-      const loc = page.locator('button, a, [role="button"], [class*="btn"], [class*="button"]').filter({ hasText: re }).first;
-      try { if ((await loc.count()) > 0 && (await loc.isVisible())) return loc; } catch (_) {}
-      await sleep(500);
-    }
-    return null;
-  }
-  async function ensureEnrolled() {
-    // 已报名的课程在详情页上没有「报名学习」，只有「查看课程 / 进入课程 / 继续学习」；
-    // 目录只在学习页出现，所以这两种入口都要点，缺一不可（9d39329c 就是卡在这里）。
-    const enter = await findVisible(/查看课程|进入课程|继续学习|开始学习|去学习/, 4000);
-    if (enter) {
-      try { await enter.scrollIntoViewIfNeeded(); await enter.click(); say('[enroll] 已点击「查看课程」（课程已报名）'); }
-      catch (e) { say('[enroll] 查看课程点击失败: ' + (e?.message || e)); }
-      await sleep(2500);
-      return;
-    }
-    const enroll = await findVisible(/报名学习|立即报名|去报名|^报名$/, 2500);
-    if (!enroll) return;
-    try { await enroll.scrollIntoViewIfNeeded(); await enroll.click(); say('[enroll] 已点击「报名学习」'); }
-    catch (e) { say('[enroll] 报名点击失败: ' + (e?.message || e)); return; }
-    await sleep(2000);
-    // 报名确认弹窗（确定/确认/同意）
-    const confirm = await findVisible(/^(确定|确认|同意|继续)$/, 2000);
-    if (confirm) { try { await confirm.click(); say('[enroll] 已确认报名'); } catch (e) {} await sleep(2000); }
-    // 报名成功后必须再点「查看课程」进入学习页，目录才会出现
-    const view = await findVisible(/查看课程|进入课程|开始学习|去学习/, 8000);
-    if (!view) { say('[enroll] 未出现「查看课程」按钮'); return; }
-    try { await view.scrollIntoViewIfNeeded(); await view.click(); say('[enroll] 已点击「查看课程」'); }
-    catch (e) { say('[enroll] 查看课程点击失败: ' + (e?.message || e)); }
-    await sleep(3000);
+  // ---------------- 前置条件：必须已经站在课程学习页 ----------------
+  // 报名、点「查看课程」、跳学习页都是 agent 的活（它有原生鼠标点击、能跟新标签页），
+  // 技能只负责「目录已经在眼前」之后的部分。以前技能自己去点「报名学习」，结果是不管
+  // 平台把报名做成弹层、新标签还是原地变按钮，都会在这里空转几十秒然后失败——
+  // 现在没进目录就直接退回，把「下一步该点哪里」原样交给 agent。
+  async function requireLearningPage() {
+    if (await waitForCatalog(5000)) return null;
+    const url = page.url();
+    const clickable = page.locator('button, a, [role="button"], [class*="btn"], [class*="button"]');
+    let hasEnroll = false;
+    let hasEnter = false;
+    try { hasEnroll = (await clickable.filter({ hasText: /报名学习|立即报名|去报名/ }).count()) > 0; } catch (e) {}
+    try { hasEnter = (await clickable.filter({ hasText: /查看课程|进入学习|继续学习|开始学习|去学习|进入课程/ }).count()) > 0; } catch (e) {}
+    const hint = hasEnroll
+      ? '当前是课程详情页且尚未报名：请先点「报名学习」完成报名，再点「查看课程 / 进入学习」进入学习页（页面左侧出现章节树），然后重新执行本技能。'
+      : hasEnter
+        ? '当前是课程详情页：请先点「查看课程 / 进入学习」进入学习页（页面左侧出现章节树），然后重新执行本技能。'
+        : '当前页面没有课程目录：请确认已登录且已报名，并停留在课程学习页（左侧有章节树），然后重新执行本技能。';
+    return { url, hasEnroll, hasEnter, hint };
   }
 
   // ---------------- 主流程（对应 course.py run_course） ----------------
-  // 详情页 application-description → 学习页 application-learn：点按钮若被 target=_blank
-  // 带进新标签（垫片只盯当前标签，看不到目录），直接用等价 URL 兜底。
-  const learnUrl = courseUrl.replace('/application-description/', '/application-learn/');
-  await page.goto(courseUrl, { waitUntil: 'domcontentloaded' });
-  // 目录已在（直接落在学习页）就不用找入口；详情页才需要点「查看课程」或走报名流程。
-  if (!(await waitForCatalog(8000))) {
-    await ensureEnrolled();
-    if (!(await waitForCatalog(20000))) {
-      // 垫片没有 reload：换等价学习页 URL 再试一次（同时兼容报名后同页刷新出目录的情况）
-      try { await page.goto(learnUrl, { waitUntil: 'domcontentloaded' }); await sleep(1500); } catch (_) {}
-      await ensureEnrolled();
-      await waitForCatalog(15000);
-    }
-  }
-  if (!(await waitForCatalog(5000))) {
-    throw new Error('目录未加载，可能未登录、未报名或页面异常');
+  // 不再自己报名、也不再拼 application-learn 之类等价 URL：那条路既不归技能管，
+  // 又会被平台的 URL 形态变化（application-view / Self-paced）卡住。
+  const gate = await requireLearningPage();
+  if (gate) {
+    say(`[gate] 未进入课程学习页（url=${gate.url}）`);
+    say(`[gate] ${gate.hint}`);
+    return {
+      ok: false,
+      reason: 'not_learning_page',
+      hint: gate.hint,
+      url: gate.url,
+      hasEnroll: gate.hasEnroll,
+      hasEnter: gate.hasEnter,
+      completedAfter: 0,
+      total: 0,
+      remaining: [],
+      examsPending: [],
+      processed: [],
+      failed: [],
+      stoppedReason: 'not_learning_page',
+      log,
+    };
   }
   const initial = await extractCatalog();
   const totalLeaves = initial.items.filter((x) => !x.hasChildren).length;
