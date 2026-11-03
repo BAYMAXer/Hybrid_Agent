@@ -168,8 +168,7 @@ globalThis.__skillScripts['ilearning'] = {
   // 正式考试入口探测（硬闸）：课程页里出现「开始考试/继续考试/进入考试/重新考试」，
   // 就是要跳去独立答题页，一律不点。目录树里的同名文案要排除（有的章节标题就叫「考试」），
   // 播放器控件也排除（里面有「继续」字样）。
-  const EXAM_ENTRY_JS = `
-(() => {
+  const EXAM_ENTRY_JS = `(() => {
   const norm = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();
   const catalog = document.querySelector('.catalog-tree-list');
   const els = [...document.querySelectorAll('button, a, [role="button"], .btn, [class*="btn"]')];
@@ -181,6 +180,58 @@ globalThis.__skillScripts['ilearning'] = {
   }
   return { found: false };
 })()`;
+
+  // 按可见文字真实点击：垫片的 locator.click() 是 el.click()，如果选中的是外层容器
+  // （[class*="btn"] 常常先命中包裹层）就不会触发任何处理。这里直接在页面里找**文字最短、
+  // 层级最深**的候选元素，派发完整指针序列（pointerdown→mousedown→pointerup→mouseup→click），
+  // 再把点到的元素信息带回来，方便诊断"到底点到了什么"。
+  const CLICK_BY_TEXT_JS = `
+(pattern) => {
+  const re = new RegExp(pattern);
+  const norm = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();
+  const sel = 'button, a, [role="button"], [role="link"], input[type="button"], input[type="submit"], [class*="btn"], [class*="button"]';
+  const all = [...document.querySelectorAll(sel)];
+  const cand = [];
+  for (const el of all) {
+    const own = norm(el.textContent || el.value || '');
+    if (!re.test(own)) continue;
+    const rc = el.getBoundingClientRect();
+    if (!(rc.width > 0 && rc.height > 0)) continue;
+    const st = getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) === 0) continue;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+    cand.push({ el, rc, len: own.length });
+  }
+  if (!cand.length) return { ok: false, reason: 'not-found' };
+  // 文字越短越像"按钮本体"（容器会把整块内容都算进 textContent）
+  cand.sort((a, b) => a.len - b.len);
+  const pick = cand[0];
+  const el = pick.el, rc = pick.rc;
+  el.scrollIntoView({ block: 'center', inline: 'center' });
+  const x = rc.left + rc.width / 2, y = rc.top + rc.height / 2;
+  const base = { bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, button: 0, buttons: 1 };
+  for (const type of ['pointerover', 'pointerenter', 'pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+    try { el.dispatchEvent(new (type.startsWith('pointer') ? PointerEvent : MouseEvent)(type, base)); } catch (e) {}
+  }
+  try { el.dispatchEvent(new MouseEvent('click', { ...base, buttons: 0 })); } catch (e) {}
+  if (el.tagName !== 'A' && typeof el.click === 'function') { try { el.click(); } catch (e) {} }
+  return { ok: true, tag: el.tagName, cls: String(el.className || '').slice(0, 60), text: norm(el.textContent || '').slice(0, 24),
+    w: Math.round(rc.width), h: Math.round(rc.height), candidates: cand.length };
+}`;
+
+  // 点击后平台常弹一个 toast（部门不匹配 / 不在开放范围 / 需要选班级），抓到能直接解释"为什么没反应"。
+  const TOAST_JS = `
+(() => {
+  const sels = ['[role="alert"]', '.ant-message-notice-content', '.ant-notification-notice', '[class*="toast"]', '[class*="message-tip"]', '[class*="tip-content"]'];
+  for (const s of sels) {
+    for (const el of document.querySelectorAll(s)) {
+      const t = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (t && el.getBoundingClientRect().width > 0) return t.slice(0, 180);
+    }
+  }
+  return '';
+})()`;
+
 
   // ---------------- 课件块扫描（iLearning 小节 = 多个纵向课件块） ----------------
   // 一个小节常含多个 li.courseware-wrapper：富文本 + 文档/PPT（翻页预览）+ 一个或多个视频，
@@ -771,16 +822,6 @@ globalThis.__skillScripts['ilearning'] = {
     return null;
   }
 
-  // 点一下并等 2.5 秒：可能原地生效、可能弹确认框、可能开新标签开报名页。
-  // 垫片支持 waitForEvent('popup')，拿到的页面句柄能 evaluate/locator（考试逻辑以前就这么用）。
-  async function clickMaybePopup(loc) {
-    let popup = null;
-    const waiting = page.waitForEvent('popup').then((p) => { popup = p; return p; }).catch(() => null);
-    try { await loc.scrollIntoViewIfNeeded(); await loc.click(); }
-    catch (e) { say('[enroll] 点击失败: ' + (e?.message || e)); }
-    await Promise.race([waiting, sleep(2500)]);
-    return popup;
-  }
 
   async function catalogTabVisible() {
     if ((await page.locator('.catalog-tree-list .tree-node').count()) > 0) return true;
@@ -798,6 +839,22 @@ globalThis.__skillScripts['ilearning'] = {
     return (await page.locator('.catalog-tree-list .tree-node').count()) > 0;
   }
 
+  // 在页面里按文字真实点击，返回点到的元素信息（诊断用）。找不到返回 null。
+  async function clickTextInPage(pattern, timeoutMs = 5000) {
+    const end = Date.now() + timeoutMs;
+    let last = null;
+    while (Date.now() < end) {
+      last = await page.evaluate(`(${CLICK_BY_TEXT_JS})(${JSON.stringify(pattern)})`);
+      if (last && last.ok) return last;
+      await sleep(400);
+    }
+    return last;
+  }
+
+  async function readToast() {
+    try { return String((await page.evaluate(TOAST_JS)) || ''); } catch (e) { return ''; }
+  }
+
   async function ensureEnrolled() {
     const enter = await findVisible(ENTER_TEXT, 4000);
     if (enter) {
@@ -809,8 +866,20 @@ globalThis.__skillScripts['ilearning'] = {
     const enroll = await findVisible(/报名学习|立即报名|去报名|^报名$/, 2500);
     if (!enroll) { say('[enroll] 页面没有报名入口，可能已报名或需要选班级'); return false; }
     const before = page.url();
-    const popup = await clickMaybePopup(enroll);
-    say('[enroll] 已点击「报名学习」' + (popup ? '（在新标签打开报名页）' : ''));
+    // 先用"页面内按文字点击"（能选中按钮本体、带完整指针序列），不行再退回垫片 click。
+    const popupPromise = page.waitForEvent('popup').then((p) => p).catch(() => null);
+    const hit = await clickTextInPage('报名学习|立即报名|去报名');
+    let popup = null;
+    if (hit && hit.ok) {
+      say(`[enroll] 已点击「${hit.text}」 <${hit.tag} class="${hit.cls}" ${hit.w}x${hit.h} 候选${hit.candidates}>`);
+    } else {
+      say(`[enroll] 页面内没找到可点的报名按钮（${hit?.reason || 'unknown'}），改用定位器点击`);
+      try { await enroll.scrollIntoViewIfNeeded(); await enroll.click(); } catch (e) { say('[enroll] 定位器点击失败: ' + (e?.message || e)); }
+    }
+    const toast = await readToast();
+    if (toast) say(`[enroll] 点击后平台提示：${toast}`);
+    popup = await Promise.race([popupPromise, sleep(2500).then(() => null)]);
+    if (popup) say('[enroll] 报名入口在新标签打开，跟进确认');
     if (popup) {
       // 报名确认页在新标签：在里面确认一次，再回主页面按 enter 文本兜底
       try { await popup.waitForLoadState('domcontentloaded'); } catch (e) {}
@@ -853,6 +922,13 @@ globalThis.__skillScripts['ilearning'] = {
       // 垫片没有 reload：换等价学习页 URL 再试一次（同时兼容报名后同页刷新出目录的情况）
       if (learnUrl !== courseUrl) {
         try { await page.goto(learnUrl, { waitUntil: 'domcontentloaded' }); await sleep(1500); } catch (_) {}
+        // 这一族 URL 不一定是合法学习页：确认不是「页面不存在」，否则回课程页别乱跑
+        const missing = await page.evaluate(`(() => /页面不存在|not\\s*found|404/i.test((document.body && document.body.innerText || '').slice(0, 4000)) ? 1 : 0)()`);
+        if (missing) {
+          say('[enroll] 学习页 URL 不存在（页面不存在），回到课程详情页');
+          try { await page.goto(courseUrl, { waitUntil: 'domcontentloaded' }); await sleep(1000); } catch (_) {}
+          await ensureEnrolled();
+        }
         await waitForCatalog(15000);
       } else {
         say('[enroll] 详情页 URL 没有可映射的学习页形态，改用页面内入口重试');
