@@ -2,6 +2,7 @@
 (()=>{'use strict';
  const preparation=new Set(['validation','durable_boundary','dom_grounding','model_grounding','prepare_dispatch']);
  const messages={
+  PAGE_EVALUATE_TIMEOUT:'页面脚本执行超时（页面无响应或已跳转）',PAGE_NAVIGATE_TIMEOUT:'页面跳转超时',
   ACTION_PREPARATION_FAILED:'动作前置检查失败',EXECUTION_INTERRUPTED:'动作执行被中断',
   SKILL_FAILED:'技能执行失败',SKILL_NOT_FOUND:'没有找到该技能',SKILL_DISARMED:'技能执行中任务被暂停或取消',
   PROJECT_LOG_WRITE_FAILED:'项目日志写入失败',EXECUTION_DISARMED:'动作派发前任务已暂停或取消',

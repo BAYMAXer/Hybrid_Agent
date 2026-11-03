@@ -966,7 +966,17 @@ const ready = (async()=>{
   // 浏览器/后台刚被回收重启时，native host 还在拉起，第一次 flush 很可能失败；
   // 那样「为什么停了」就只留在面板、不落到记录里（记录 4ea95245 就是这么断的）。
   // 补一次延迟重写，代价只有一次 save。
-  if(s.recovered)setTimeout(()=>{void flushProjectContexts().catch(()=>{});},5000);
+  if(s.recovered){
+    // native host 是 Chrome 现拉起来的进程，冷启动要几秒；以前只补写一次，
+    // 撞上冷启动就永远写不进去，记录停在 crash 前那一刻（fbf4ac0b 就卡在 17:35:39）。
+    let recoveryFlushTries=0;
+    const retryRecoveryFlush=()=>{
+      if(!s.recovered||recoveryFlushTries>=12)return;
+      recoveryFlushTries++;
+      void flushProjectContexts().catch(()=>{setTimeout(retryRecoveryFlush,5000);});
+    };
+    setTimeout(retryRecoveryFlush,4000);
+  }
   await save();
 })();
 // Only one newly created foreground child of this exact click may inherit the task.
@@ -1338,6 +1348,7 @@ async function performSkill(action,run){
   const skillId=action.tool.slice('skill:'.length);
   const skill=BrowserAgentSkillRegistry.get(skillId);
   let status='rejected',error=null,executionReceipt=null,failureInfo=null,executionPhase='skill_validate';
+  let skillPulse=null,skillPulseSave=null;
   if(!skill||typeof skill.script!=='function'){
     error='未找到技能：'+skillId;failureInfo=BrowserAgentActionErrors.classify(Object.assign(Error('SKILL_NOT_FOUND'),{dispatched:false}),'skill_validate');
   }else{
@@ -1354,9 +1365,12 @@ async function performSkill(action,run){
           check(){if(s.paused||s.cancelRequested||run!==generation)throw Object.assign(Error('SKILL_DISARMED'),{code:'SKILL_DISARMED',dispatched:false});},
         };
         const waitTabLoaded=()=>new Promise(res=>{const dl=Date.now()+30000,listener=(id,info)=>{if(id===s.tabId&&info.status==='complete'){chrome.tabs.onUpdated.removeListener(listener);res();}};chrome.tabs.onUpdated.addListener(listener);(async()=>{while(Date.now()<dl){try{if((await chrome.tabs.get(s.tabId)).status==='complete'){chrome.tabs.onUpdated.removeListener(listener);res();return;}}catch(_){}await new Promise(r=>setTimeout(r,300));}chrome.tabs.onUpdated.removeListener(listener);res();})();});
+        // 页面调用必须带超时：CDP 偶尔不再返回（标签被替换、渲染进程挂住），
+        // 没有超时的 await 会让整个技能静默挂死，随后后台被 MV3 回收，记录停在半空。
+        const withTimeout=(promise,ms,code)=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Object.assign(Error(code),{code,dispatched:true})),ms);Promise.resolve(promise).then(value=>{clearTimeout(timer);resolve(value);},error=>{clearTimeout(timer);reject(error);});});
         const page=BrowserAgentPageShim.createPageShim({
-          evaluate:(expr)=>executor.evaluate(expr),
-          navigate:async(url)=>{await chrome.tabs.update(s.tabId,{url});await waitTabLoaded();},
+          evaluate:(expr)=>withTimeout(executor.evaluate(expr),25000,'PAGE_EVALUATE_TIMEOUT'),
+          navigate:async(url)=>{await withTimeout((async()=>{await chrome.tabs.update(s.tabId,{url});await waitTabLoaded();})(),60000,'PAGE_NAVIGATE_TIMEOUT');},
           getUrl:()=>s.tabUrl,
           close:async()=>{},
           tabId:s.tabId,hooks,
@@ -1381,10 +1395,15 @@ async function performSkill(action,run){
           executor.skillExecution=true;
           // 整门课会在这一次调用里跑完（几十分钟到数小时），先把看门狗从 10 分钟延到 4 小时。
           keepAliveForSkill();
+          // MV3 后台在没有扩展 API 调用时 30 秒就会被回收，而技能大部分时间只是 await
+          // 页面状态。4cb43f35 / fbf4ac0b 都是这样断的，记录里毫无征兆。这里 20 秒摸一次
+          // 轻量 API 续命，60 秒回写一次记录，让「还活着」在记录里可观察。
+          skillPulse=setInterval(()=>{try{void chrome.runtime.getPlatformInfo()?.catch?.(()=>{});}catch(_){}} ,20000);
+          skillPulseSave=setInterval(()=>{try{void save().catch(()=>{});}catch(_){}} ,60000);
           const skillResult=await skill.script(page);
           executionReceipt={ok:!!skillResult?.ok,method:'skill',skill_id:skillId,result:skillResult};
           status='executed';
-        }finally{executor.skillExecution=false;globalThis.fetch=originalFetch;try{delete globalThis.BrowserAgentSkillModel;}catch(_){}console.log=originalConsoleLog;}
+        }finally{executor.skillExecution=false;if(skillPulse){clearInterval(skillPulse);skillPulse=null;}if(skillPulseSave){clearInterval(skillPulseSave);skillPulseSave=null;}globalThis.fetch=originalFetch;try{delete globalThis.BrowserAgentSkillModel;}catch(_){}console.log=originalConsoleLog;}
       }catch(cause){
         if(typeof cause?.dispatched!=='boolean'){try{cause.dispatched=false;}catch(_){}}
         // 技能自己抛的普通 Error 没有 code，以前会被归成「动作执行被中断」，把
