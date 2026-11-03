@@ -19,6 +19,7 @@ import json
 import struct
 import base64
 import shutil
+import time
 
 HOST_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(HOST_DIR, 'config.json')
@@ -82,6 +83,23 @@ def get_logroot():
     directory = value if isinstance(value, str) and value.strip() else default_dir()
     os.makedirs(directory, exist_ok=True)  # 首次自动创建，避免启动失败
     return directory
+
+
+def lifecycle_log(event):
+    """把宿主进程的连接/断开写进 records/_host_lifecycle.log。
+
+    Chrome 回收扩展 service worker 时，native messaging 端口随之关闭，本进程退出。
+    所以这个文件是判断「后台何时被回收」的唯一外部时钟：记录停在哪一刻、是被回收还是卡住，
+    对一下时间就清楚。写失败一律忽略，不能影响协议本身。
+    """
+    try:
+        path = os.path.join(records_dir(), '_host_lifecycle.log')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        line = '%s %s pid=%d ppid=%d' % (time.strftime('%Y-%m-%dT%H:%M:%S'), event, os.getpid(), os.getppid())
+        with open(path, 'a', encoding='utf-8') as f:
+            f.write(line + '\n')
+    except Exception:
+        pass
 
 
 def _safe(name):
@@ -249,6 +267,14 @@ def handle(msg):
 
 
 def main():
+    lifecycle_log('connect')
+    try:
+        run()
+    finally:
+        lifecycle_log('disconnect')
+
+
+def run():
     while True:
         msg = read_message()
         if msg is None:

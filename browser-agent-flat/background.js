@@ -268,7 +268,13 @@ function save() {
    catch(error){taskRecords.client.state={...taskRecords.client.state,status:'unavailable',message:'写入项目日志失败；已暂停任务，防止执行过程丢失。'};
     const current=s.task?.task_id===value.task?.task_id?s:Object.values(tabContexts).find(c=>c.task?.task_id===value.task?.task_id);
     if(current&&!terminal.has(current.task?.state)){if(current===s){generation++;interruptLocal();}else localRuntime.interrupt(current.task.task_id,{receipt:current.result});notePause('PROJECT_LOG_WRITE_FAILED',taskRecords.status.message,current);}
-    await localRuntime.save();await chrome.storage.session.set({[STORE]:sessionState()});publish();}});
+    await localRuntime.save();await chrome.storage.session.set({[STORE]:sessionState()});publish();
+    // 写失败时暂停原因只在内存里：若 native host 几分钟后才被 Chrome 重新拉起，
+    // 这条原因就永远进不了记录，外部看起来就是「记录停在某一秒、没人知道为什么」
+    // （e5c435f3 停在 20:40:36，host 直到 20:46:57 才回来）。这里补几次延迟重写。
+    let flushTries=0;
+    const retryFlush=()=>{if(flushTries>=6)return;flushTries++;void flushProjectContexts().catch(()=>{setTimeout(retryFlush,10000);});};
+    setTimeout(retryFlush,10000);}});
   storageQueue = op.catch(()=>{});
   return op;
 }
@@ -1401,7 +1407,14 @@ async function performSkill(action,run){
           // 页面状态。4cb43f35 / fbf4ac0b 都是这样断的，记录里毫无征兆。这里 20 秒摸一次
           // 轻量 API 续命，60 秒回写一次记录，让「还活着」在记录里可观察。
           skillPulse=setInterval(()=>{try{void chrome.runtime.getPlatformInfo()?.catch?.(()=>{});}catch(_){}} ,20000);
-          skillPulseSave=setInterval(()=>{try{void save().catch(()=>{});}catch(_){}} ,60000);
+          let pulseTicks=0;
+          skillPulseSave=setInterval(()=>{try{
+            pulseTicks++;
+            // 每 5 分钟在记录里留一行「还活着」：后台被 Chrome 回收时不会有任何回调，
+            // 只有这个时间戳能把「被回收」和「卡死」区分开（e5c435f3 就死在视频切换的那一秒）。
+            if(pulseTicks%5===0)log('pulse','技能仍在运行（'+pulseTicks+' 分钟），记录每 60 秒回写一次');
+            void save().catch(()=>{});
+          }catch(_){}} ,60000);
           const skillResult=await skill.script(page);
           executionReceipt={ok:!!skillResult?.ok,method:'skill',skill_id:skillId,result:skillResult};
           status='executed';
