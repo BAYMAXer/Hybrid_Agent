@@ -4,11 +4,11 @@ globalThis.__skillScripts = globalThis.__skillScripts || {};
 globalThis.__skillScripts['ilearning'] = {
   meta: {
     name: 'iLearning 课程自动完成',
-    description: '在当前 iLearning 课程页自动完成整门课：读目录、逐章消费视频/文档/文本/测验/考试/问卷，并验证完成标记。仅当用户明确要求「学完/刷完/完成整门课/全部章节」时选用；「报名」「进入学习页」「查看课程」等部分要求不适用本技能，按普通网页任务执行。',
+    description: '在当前 iLearning 课程页自动完成整门课：读目录、逐章消费视频/文档/文本/测验/考试/问卷，并验证完成标记。仅当用户明确要求「学完/刷完/刷课/完成这门课/完成本课/上完/完成整门课/全部章节」时选用；「报名」「进入学习页」「查看课程」等部分要求不适用本技能，按普通网页任务执行。',
     trigger: {
       // 收窄：课程/学习/培训这类宽词不再触发（否则「报名+进学习页」会被自动刷完整门课，
       // 语义远超用户要求）。只有明确的整课完成意图才匹配。
-      taskKeywords: /(?:学完|刷完|刷完这门课|完成整门课|完成全部课程|完成所有章节|自动完成这门课|把这门课学完|挂完)/i,
+      taskKeywords: /(?:学完|刷完|刷课|完成这门课|完成本课|上完|完成整门课|完成全部课程|完成所有章节|自动完成这门课|把这门课学完|挂完)/i,
       urlPattern: /ilearning|elearning/i,
     },
     schema: { type: 'object', additionalProperties: false },
