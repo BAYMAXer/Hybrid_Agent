@@ -959,14 +959,30 @@ const ready = (async()=>{
   if(platform.os==='mac'&&!explicitlyChosen&&!s.request&&!s.submission&&(!s.task||terminal.has(s.task.state))){s.server=BrowserAgentLocal.LOCAL;token='';s.connected=false;s.autoAuth=false;}
 
   s.connected = (!!token||s.autoAuth===true) && s.connected;
+  let autoSkillResume=false;
   if (s.task || s.request || s.submission || s.cancelRequested) {
     if(s.timing?.activeSince!=null){s.timing.activeSince=null;}
-    s.paused=true; s.recovered=true;
-    if (!terminal.has(s.state)) s.state='paused';
-    for (const entry of Object.values(s.ledger)) {
-      if (entry.status === 'executing') { entry.status='uncertain';entry.time=new Date().toISOString();s.result={action_id:entry.action.action_id,status:'uncertain',error:'Worker stopped during execution; action will never be replayed.'}; }
+    s.recovered=true;
+    // 技能是把整门课一次跑完的长任务，后台被 Chrome 回收后就停在半空。技能本身是幂等的
+    // （已完成的章节按页面进度跳过、动作不会重放），所以这里直接自动接上，不必每次人工点「继续」
+    // （34e447f4：20:53-21:01 走到 3.5.x，被杀后记录就断在那里）。
+    const pendingTool=String(s.pendingAction?.tool||'');
+    autoSkillResume=!s.cancelRequested&&!s.submission&&!s.result&&pendingTool.startsWith('skill:')
+      &&!!s.task&&!terminal.has(s.task.state)&&(s.autoSkillResumes||0)<12;
+    if(autoSkillResume){
+      s.autoSkillResumes=(s.autoSkillResumes||0)+1;
+      s.paused=false;s.state='running';
+      log('warning','插件后台被浏览器回收后重启：上一轮技能被打断，已自动从课程进度继续（第 '+s.autoSkillResumes+' 次）；已完成章节按页面进度跳过，不会重放动作。');
+    }else{
+      s.paused=true;
+      if (!terminal.has(s.state)) s.state='paused';
+      // 只有真正派发过网页动作的上下文才需要把 executing 降级为 uncertain，避免重放；
+      // 技能走自己的页面适配层、不进 ledger，所以自动续跑不受影响。
+      for (const entry of Object.values(s.ledger)) {
+        if (entry.status === 'executing') { entry.status='uncertain';entry.time=new Date().toISOString();s.result={action_id:entry.action.action_id,status:'uncertain',error:'Worker stopped during execution; action will never be replayed.'}; }
+      }
+      log('warning','插件后台被浏览器回收后重启：进行中的执行已失效，任务暂停。点「继续」会先核对已提交的结果再接着做，不会重放动作。');
     }
-    log('warning','插件后台被浏览器回收后重启：进行中的执行已失效，任务暂停。点「继续」会先核对已提交的结果再接着做，不会重放动作。');
   }
   try{await taskRecords.initialize();for(const context of [s,...Object.values(tabContexts)])if(context.task?.archived){const record=await taskRecords.get(context.task.task_id);if(record){context.task=record.task;context.instruction=record.task.instruction||'';context.log=record.log||[];context.ledger=record.ledger||{};}}await flushProjectContexts();}catch{}
   // 浏览器/后台刚被回收重启时，native host 还在拉起，第一次 flush 很可能失败；
@@ -984,6 +1000,8 @@ const ready = (async()=>{
     setTimeout(retryRecoveryFlush,4000);
   }
   await save();
+  // 自动续跑：重启后没有挂起的定时器，pump 不会被任何事件唤醒，必须自己踢一脚。
+  if(autoSkillResume){try{executor.invalidate();}catch(_){}schedule(1200);}
 })();
 // Only one newly created foreground child of this exact click may inherit the task.
 async function beginCausalTabWindow(action,run){
@@ -1524,7 +1542,7 @@ async function perform(action,run) {
     }
   }
   if(layoutRejected){s.recoveryCount=(s.recoveryCount||0)+1;progress('observing','重新观察并核对目标','未派发旧动作 · 自动恢复 '+s.recoveryCount+'/3');await new Promise(resolve=>setTimeout(resolve,600));}
-  else if(status==='executed'){s.recoveryCount=0;s.observeRetries=0;}
+  else if(status==='executed'){s.recoveryCount=0;s.observeRetries=0;s.autoSkillResumes=0;}
   s.ledger[action.action_id]={status,action:clone(action),time:new Date().toISOString(),...(executionReceipt?.result?{native_result:(({status,method,ok,typed_value,value_corrected,value_mismatch,auto_commit,url,title})=>({status,method,ok,typed_value,value_corrected,value_mismatch,auto_commit,url,title}))(executionReceipt.result)}:{}),...(failureInfo?{diagnostic:clone(failureInfo.diagnostic),...(typeof failureInfo.dispatched==='boolean'?{dispatched:failureInfo.dispatched}:{})}:{}),...(downloadScope?{download_intent:downloadScope.explicit===true}:{}),...(error?{error}:{})};
   s.result={...(executionReceipt?clone(executionReceipt):{}),action_id:action.action_id,status,...(failureInfo?{error_code:failureInfo.code,error_phase:failureInfo.diagnostic.phase,execution_diagnostic:clone(failureInfo.diagnostic),...(typeof failureInfo.dispatched==='boolean'?{dispatched:failureInfo.dispatched}:{})}:{}),...(error?{error}:{}),...(reusedDownload?{dispatched:false,reused_download:clone(reusedDownload),reason:'相同链接已有完成下载回执；未重复点击，请继续其他要求或请求验收。'}:{})};
   s.pendingAction=null;s.approvedAction=null;
@@ -1734,7 +1752,7 @@ async function commandImpl(message,sender) {
     case 'approve': {
       if(s.paused||s.cancelRequested||s.state!=='pending_confirmation'||!s.pendingAction||message.actionId!==s.pendingAction.action_id)throw Error('Approve requires the exact currently displayed action ID.');
       if(!mutating.has(s.pendingAction.tool)||s.ledger[message.actionId])throw Error('Action cannot be approved or replayed.');
-      s.approvedAction=message.actionId;s.autoCount=0;s.recoveryCount=0;s.observeRetries=0;s.state='running';log('approval','User approved exactly action '+message.actionId+'.');await commit();schedule();break;
+      s.approvedAction=message.actionId;s.autoCount=0;s.recoveryCount=0;s.observeRetries=0;s.autoSkillResumes=0;s.state='running';log('approval','User approved exactly action '+message.actionId+'.');await commit();schedule();break;
     }
     case 'pause': generation++;interruptLocal();s.paused=true;s.approvedAction=null;s.state='paused';log('control','Paused locally; a dispatched input cannot be rolled back.');await commit();break;
     case 'resume': {
@@ -1746,7 +1764,7 @@ async function commandImpl(message,sender) {
       await ensureModelProfiles();
       if(s.downloadHold&&!s.downloadOutbox){const completed=currentDownloadReceipts().filter(r=>r.state==='complete'&&['exact_url','tab_request','task_event'].includes(r.attribution));if(completed.length){s.downloadOutbox={tool:'browser_task_downloads',arguments:{task_id:s.task.task_id,submission_id:uid(),downloads:clone(completed)}};s.downloadReconciliation={status:'pending',label:'正在重新核对已完成的浏览器下载'};}}
       s.downloadRecoveryAttempted=false;
-      s.paused=false;s.approvedAction=null;s.error=null;s.errorCode=null;s.errorPhase=null;s.autoCount=0;s.recoveryCount=0;s.observeRetries=0;s.state='running';
+      s.paused=false;s.approvedAction=null;s.error=null;s.errorCode=null;s.errorPhase=null;s.autoCount=0;s.recoveryCount=0;s.observeRetries=0;s.autoSkillResumes=0;s.state='running';
       if(s.recovered){executor.invalidate();s.recovered=false;}
       if(s.server===BrowserAgentLocal.LOCAL&&s.task){
        // Discard only an unacknowledged model observation. Preserve its actual
