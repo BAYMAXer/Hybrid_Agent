@@ -4,7 +4,7 @@ globalThis.__skillScripts = globalThis.__skillScripts || {};
 globalThis.__skillScripts['ilearning'] = {
   meta: {
     name: 'iLearning 课程自动完成',
-    description: '在当前 iLearning 课程页自动完成整门课：读目录、逐章消费视频/文档/文本/测验/考试/问卷，并验证完成标记。仅当用户明确要求「学完/刷完/刷课/完成这门课/完成本课/上完/完成整门课/全部章节」时选用；「报名」「进入学习页」「查看课程」等部分要求不适用本技能，按普通网页任务执行。',
+    description: '在当前 iLearning 课程页只做「课程页内就能作答」的测验/小考/问卷，并消费视频、文档、文字章节，验证目录完成标记。需要点「开始考试/进入考试」跳到独立答题页的正式考试一律不参加（只记录、留给人工）。仅当用户明确要求「学完/刷完/刷课/完成这门课/完成本课/上完/完成整门课/全部章节」时选用；「报名」「进入学习页」「查看课程」等部分要求不适用本技能，按普通网页任务执行。',
     trigger: {
       // 收窄：课程/学习/培训这类宽词不再触发（否则「报名+进学习页」会被自动刷完整门课，
       // 语义远超用户要求）。只有明确的整课完成意图才匹配。
@@ -18,6 +18,12 @@ globalThis.__skillScripts['ilearning'] = {
   const courseUrl = page.url();
   const log = [];
   const say = (m) => { log.push(m); console.log(m); };
+
+  // 职责边界：只做课程页里能直接作答的测验/小考/问卷。
+  // 需要点「开始考试/继续考试/进入考试」跳到独立答题页的正式考试一律不参加——
+  // 考试次数有限、可能有监考，提交不可逆，交给我们做风险远大于收益。
+  const EXAM_ENTRY = /开始考试|继续考试|进入考试|重新考试/;
+  const EXAM_PAGE_URL = /(?:^|\/)(?:exams?|iexam|assessment)(?:[-/?#]|$)/i;
 
   // ---------------- 页面内 JS 片段（对应 ilearning/scripts/*.js） ----------------
 
@@ -103,13 +109,18 @@ globalThis.__skillScripts['ilearning'] = {
   const quizText = /单选题|多选题|判断题|选择题|提交答案|下一题|答题卡|得分|题目|单选|多选|选项|knowledge check|assessment question|\\bquestion\\b|answer|option|submit/i.test(body);
   const quizContainer = contentArea.querySelector('[class*="quiz" i], [class*="question" i], [class*="homework" i], [class*="exam" i], [class*="test" i]');
   const quiz = Boolean(quizContainer) || quizText || quizInputs.length > 0;
-  const examText = /正式考试|认证考试|final assessment|proctored|闭卷考试|\\bexam(?:ination)?\\b/i.test(body);
-  const exam = examText && !/搜索|search/i.test(body);
+  // 课程页内的小测是 .choice-type / 单选框；正式考试页面结构完全不同（.vnext / 答题卡），
+  // 判定不能只看「正文出现考试二字」，否则课程介绍里的「考试」也会误判。
+  const hasChoice = Boolean(contentArea.querySelector('.choice-type')) || quizInputs.length > 0;
+  const examEntry = [...contentArea.querySelectorAll('button, a, [role="button"], .btn, [class*="btn"]')]
+    .some((el) => /开始考试|继续考试|进入考试|重新考试/.test(norm(el.textContent || '')));
+  const examText = /正式考试|认证考试|闭卷考试|监考|proctored|考试时长|交卷/i.test(body);
+  const exam = examEntry || (examText && !hasChoice);
   const pageBody = norm(document.body.innerText).slice(0, 20000);
   const login = /sign in|log in|username|password/i.test(pageBody) && Boolean(document.querySelector('input[type="password"]'));
   const captcha = /captcha|verify you are human|recaptcha|验证码/i.test(pageBody) || Boolean(document.querySelector('iframe[src*="captcha" i]'));
   const article = body.length > 150;
-  return { body, signals, hasVideo, hasDoc, quiz, exam, login, captcha, article };
+  return { body, signals, hasVideo, hasDoc, quiz, exam, examEntry, hasChoice, login, captcha, article };
 })()`;
 
   const QUIZ_EXTRACT = `
@@ -154,35 +165,22 @@ globalThis.__skillScripts['ilearning'] = {
   return results;
 }`;
 
-  const IEXAM_EXTRACT = `
+  // 正式考试入口探测（硬闸）：课程页里出现「开始考试/继续考试/进入考试/重新考试」，
+  // 就是要跳去独立答题页，一律不点。目录树里的同名文案要排除（有的章节标题就叫「考试」），
+  // 播放器控件也排除（里面有「继续」字样）。
+  const EXAM_ENTRY_JS = `
 (() => {
   const norm = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();
-  const typeText = norm(document.querySelector('.subject-type')?.textContent || '');
-  const type = (/多选/i.test(typeText) || document.querySelector('.option-list-item input[type="checkbox"]')) ? 'multiple' : 'single';
-  const stem = norm(document.querySelector('.subtitle .main-title .content')?.textContent) ||
-    norm(document.querySelector('.subtitle .content')?.textContent) || '';
-  const options = [...document.querySelectorAll('.option-list-item .option-list')].map((opt, i) => {
-    const order = norm(opt.querySelector('.option-order-str')?.textContent || '');
-    const text = norm(opt.querySelector('.option-content .markdown-viewer-program .content, .option-content .content')?.textContent) || '';
-    const label = order.replace(/[.\\s]/g, '') || String.fromCharCode(65 + i);
-    return { label, text };
-  });
-  return { index: 0, type, stem, options };
-})()`;
-
-  const IEXAM_ANSWER = `
-(answers) => {
-  const options = [...document.querySelectorAll('.option-list-item .option-list')];
-  const clicked = [];
-  for (const a of answers || []) {
-    for (const choice of a.choices || []) {
-      const idx = /^\\d+$/.test(String(choice)) ? parseInt(String(choice), 10) : String(choice).toUpperCase().charCodeAt(0) - 65;
-      const opt = options[idx];
-      if (opt) { opt.click(); clicked.push(idx); }
-    }
+  const catalog = document.querySelector('.catalog-tree-list');
+  const els = [...document.querySelectorAll('button, a, [role="button"], .btn, [class*="btn"]')];
+  for (const el of els) {
+    if (catalog && catalog.contains(el)) continue;
+    if (el.closest('video, [class*="player"], [class*="vjs"]')) continue;
+    const t = norm(el.textContent || '');
+    if (/开始考试|继续考试|进入考试|重新考试/.test(t)) return { found: true, text: t.slice(0, 40) };
   }
-  return { ok: clicked.length > 0, clicked };
-}`;
+  return { found: false };
+})()`;
 
   // ---------------- 课件块扫描（iLearning 小节 = 多个纵向课件块） ----------------
   // 一个小节常含多个 li.courseware-wrapper：富文本 + 文档/PPT（翻页预览）+ 一个或多个视频，
@@ -262,12 +260,14 @@ globalThis.__skillScripts['ilearning'] = {
   async function inspectPage() {
     const raw = await page.evaluate(INSPECTOR_JS);
     let stopReason = null;
+    // 课程页内可作答的选择题（.choice-type / 单选框）优先按 quiz 处理，绝不当考试跳过。
+    const formalExam = Boolean(raw.exam) && !raw.hasChoice;
     if (raw.login) stopReason = 'login';
     else if (raw.captcha) stopReason = 'captcha';
-    else if (raw.exam) stopReason = 'exam';
+    else if (formalExam) stopReason = 'exam';
     else if (raw.quiz) stopReason = 'quiz';
     let kind = 'unknown';
-    if (raw.exam) kind = 'exam';
+    if (formalExam) kind = 'exam';
     else if (raw.quiz) kind = 'quiz';
     else if (raw.hasVideo) kind = 'video';
     else if (raw.hasDoc) kind = 'document';
@@ -589,34 +589,8 @@ globalThis.__skillScripts['ilearning'] = {
     }
   }
 
-  async function consumeExam() {
-    const startBtn = page.locator('.btn.primary').filter({ hasText: /开始考试|继续考试|进入考试|重新考试/ });
-    if (!(await startBtn.isVisible())) throw new Error('No exam start button');
-    const [popup] = await Promise.all([page.waitForEvent('popup'), startBtn.click()]);
-    await popup.waitForLoadState('domcontentloaded');
-    await sleep(4000);
-    let answered = 0;
-    for (let i = 0; i < 300; i++) {
-      const q = await popup.evaluate(IEXAM_EXTRACT);
-      if (!q || !q.stem || (q.options || []).length === 0) break;
-      const answers = await answerQuestions([q]);
-      if (!answers.length) throw new Error('No answer');
-      const res = await popup.evaluate(`(${IEXAM_ANSWER})(${JSON.stringify(answers)})`);
-      if (!res || !res.ok) throw new Error('Answer not checked');
-      answered++;
-      const nxt = popup.locator('.vnext').first;
-      const cls = (await nxt.getAttribute('class')) || '';
-      if (cls.includes('disabled')) break;
-      try { await nxt.click(); } catch (e) {}
-      await sleep(900);
-    }
-    if (answered === 0) throw new Error('No exam questions answered');
-    try { await popup.locator('.hand-exams-btn').first.click(); } catch (e) {}
-    await sleep(1500);
-    try { await popup.locator('button, [class*="btn"], [class*="primary"]').filter({ hasText: /确定|确认|提交|交卷/ }).last.click(); } catch (e) {}
-    await sleep(3000);
-    try { await popup.close(); } catch (e) {}
-  }
+  // 正式考试不参加：这里故意不再有「点开始考试 → 答题 → 交卷」的实现。
+  // 需要跳转的考试由 openAndConsume 的硬闸识别后直接返回 stopReason='exam'。
 
   // ---------------- 章节打开与消费（对应 course.py） ----------------
   async function openItem(item) {
@@ -666,10 +640,31 @@ globalThis.__skillScripts['ilearning'] = {
     }
     await openItem(cur);
     await sleep(1200);
+    // 硬闸 1：点开章节后被带到独立考试地址 → 立刻退回课程页，不读题、不答题。
+    if (EXAM_PAGE_URL.test(page.url()) && !EXAM_PAGE_URL.test(courseUrl)) {
+      say(`[skip-exam] ${cur.title} — 已跳转到考试页面，退出不参加`);
+      try { await page.goto(courseUrl, { waitUntil: 'domcontentloaded' }); } catch (e) {}
+      return { stopReason: 'exam' };
+    }
+    // 硬闸 2：页面上有「开始考试/继续考试/进入考试/重新考试」入口 → 需要跳转的正式考试，不点。
+    const examEntry = await page.evaluate(EXAM_ENTRY_JS);
+    if (examEntry && examEntry.found) {
+      say(`[skip-exam] ${cur.title} — 需要点「${examEntry.text}」跳转的正式考试，不参加`);
+      return { stopReason: 'exam' };
+    }
+    // 双保险：页面脚本扫不到的（如按钮在嵌套容器深处）用定位器再找一次。
+    try {
+      const entryBtn = page.locator('.contentArea .btn, .contentArea button, .contentArea a, .learn-content-main button, .center-content button').filter({ hasText: EXAM_ENTRY });
+      if ((await entryBtn.count()) > 0 && (await entryBtn.first.isVisible())) {
+        say(`[skip-exam] ${cur.title} — 检测到考试入口按钮，不参加`);
+        return { stopReason: 'exam' };
+      }
+    } catch (e) {}
     const inspection = await inspectPage();
     say(`[inspect] kind=${inspection.kind} complete=${inspection.completion.complete} stopReason=${inspection.stopReason || 'none'}`);
     const sr = inspection.stopReason;
-    if (sr && sr !== 'quiz' && sr !== 'exam') return { stopReason: sr };
+    // exam 也直接返回：绝不走到任何点按钮/答题的分支。
+    if (sr && sr !== 'quiz') return { stopReason: sr };
 
     // ⚠ 假阳性免疫：页内完成徽章（如顶层「100% 完成」胶囊）不代表当前小节真通过。
     // 目录绿勾（catalog completed）才是唯一可信源；inspect 的 complete 仅作提示。
@@ -727,15 +722,13 @@ globalThis.__skillScripts['ilearning'] = {
         // 滚动后可能触发懒加载视频，重新检测并播放（用当前 rate，1x 重播时也能从头播放）
         videoStatsLegacy = await consumeVideoIfAny(rate, 0);
         break;
-      case 'quiz':
-      case 'exam': {
-        const hasStart = await page.locator('.btn.primary').filter({ hasText: /开始考试|继续考试|进入考试/ }).isVisible();
-        if (hasStart) await consumeExam();
-        else {
-          const hasChoice = (await page.locator('.choice-type').count()) > 0;
-          if (hasChoice) await consumeQuiz();
-          else await consumeSurvey();
-        }
+      case 'exam':
+        // 已由硬闸 1/2 拦截；走到这里只可能是判定变化，仍然不点任何按钮。
+        return { stopReason: 'exam' };
+      case 'quiz': {
+        const hasChoice = (await page.locator('.choice-type').count()) > 0;
+        if (hasChoice) await consumeQuiz();
+        else await consumeSurvey();
         break;
       }
       default: throw new Error('Unsupported content kind: ' + inspection.kind);
@@ -817,6 +810,8 @@ globalThis.__skillScripts['ilearning'] = {
   const totalLeaves = initial.items.filter((x) => !x.hasChildren).length;
   const processed = new Set();
   const failed = new Set();
+  // 正式考试单独一类：不算失败、不重试、不参与「必须有绿勾」的判定，最后汇总给用户人工处理。
+  const exams = new Set();
   let stoppedReason = null;
 
   say(`[start] 共 ${totalLeaves} 章`);
@@ -824,13 +819,19 @@ globalThis.__skillScripts['ilearning'] = {
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     const catalog = await extractCatalog();
     const leaves = catalog.items.filter((x) => !x.hasChildren);
-    const target = leaves.find((x) => !x.completed && !processed.has(key(x)) && !failed.has(key(x)));
+    const target = leaves.find((x) => !x.completed && !processed.has(key(x)) && !failed.has(key(x)) && !exams.has(key(x)));
     if (!target) break;
     const id = key(target);
     try {
       const first = await openAndConsume(target, SEEK_MARGIN);
       if (first.stopReason) {
         if (first.stopReason === 'login' || first.stopReason === 'captcha') { stoppedReason = first.stopReason; break; }
+        if (first.stopReason === 'exam') {
+          exams.add(id);
+          say(`[skip-exam] ${target.title} — 正式考试，交给你人工参加`);
+          try { await page.goto(courseUrl, { waitUntil: 'domcontentloaded' }); await waitForCatalog(); } catch (e) {}
+          continue;
+        }
         failed.add(id);
         say(`[skip] ${target.title} — ${first.stopReason}`);
         await page.goto(courseUrl, { waitUntil: 'domcontentloaded' });
@@ -869,14 +870,21 @@ globalThis.__skillScripts['ilearning'] = {
   const finalLeaves = final.items.filter((x) => !x.hasChildren);
   const completedAfter = finalLeaves.filter((x) => x.completed).length;
   const remaining = finalLeaves.filter((x) => !x.completed).map((x) => x.title);
-  say(`[summary] 完成 ${completedAfter}/${totalLeaves} 章` + (stoppedReason ? `（停止：${stoppedReason}）` : ''));
+  const examsPending = [...exams].map((x) => x.split('::')[1]);
+  say(`[summary] 完成 ${completedAfter}/${totalLeaves} 章`
+    + (examsPending.length ? `，跳过 ${examsPending.length} 个正式考试（需人工）` : '')
+    + (stoppedReason ? `（停止：${stoppedReason}）` : ''));
+  if (examsPending.length) say(`[exams] 未参加的正式考试: ${examsPending.join(' | ')}`);
   if (remaining.length) say(`[remaining] 仍未通过: ${remaining.join(' | ')}`);
 
   return {
-    ok: completedAfter === totalLeaves,
+    // 考试不在本技能职责内：其余章节全清、只剩考试，就算这门课做完了，
+    // 否则上层会在「考试永远不通过」上反复重派技能。
+    ok: completedAfter + examsPending.length >= totalLeaves,
     completedAfter,
     total: totalLeaves,
     remaining,
+    examsPending,
     processed: [...processed].map((x) => x.split('::')[1]),
     failed: [...failed].map((x) => x.split('::')[1]),
     stoppedReason,
