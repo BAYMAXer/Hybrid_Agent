@@ -752,59 +752,119 @@ globalThis.__skillScripts['ilearning'] = {
     return reloaded.items.find((x) => key(x) === id);
   }
 
-  // ---------------- 报名入口（课程详情页 → 报名学习 → 查看课程 → 学习页） ----------------
-  async function findVisible(re, timeoutMs) {
+  // ---------------- 报名 / 进入学习页 ----------------
+  // 三种页面形态都要能吃下：
+  //  ① 未报名：详情页只有「报名学习」，点完可能弹确认框、可能在新标签打开报名页、
+  //     也可能原地把按钮变成「进入学习」；
+  //  ② 已报名：只有「查看课程 / 进入学习 / 继续学习」；
+  //  ③ 已经站在学习页：直接有 .catalog-tree-list。
+  const ENTER_TEXT = /查看课程|进入学习|继续学习|开始学习|去学习|进入课程|立即学习/;
+  const DIALOG_TEXT = /确定|确认|同意|继续|提交|确认报名|立即报名|我已阅读/;
+
+  async function findVisible(re, timeoutMs, root = page) {
     const end = Date.now() + timeoutMs;
     while (Date.now() < end) {
-      const loc = page.locator('button, a, [role="button"], [class*="btn"], [class*="button"]').filter({ hasText: re }).first;
+      const loc = root.locator('button, a, [role="button"], [class*="btn"], [class*="button"]').filter({ hasText: re }).first;
       try { if ((await loc.count()) > 0 && (await loc.isVisible())) return loc; } catch (_) {}
       await sleep(500);
     }
     return null;
   }
+
+  // 点一下并等 2.5 秒：可能原地生效、可能弹确认框、可能开新标签开报名页。
+  // 垫片支持 waitForEvent('popup')，拿到的页面句柄能 evaluate/locator（考试逻辑以前就这么用）。
+  async function clickMaybePopup(loc) {
+    let popup = null;
+    const waiting = page.waitForEvent('popup').then((p) => { popup = p; return p; }).catch(() => null);
+    try { await loc.scrollIntoViewIfNeeded(); await loc.click(); }
+    catch (e) { say('[enroll] 点击失败: ' + (e?.message || e)); }
+    await Promise.race([waiting, sleep(2500)]);
+    return popup;
+  }
+
+  async function catalogTabVisible() {
+    if ((await page.locator('.catalog-tree-list .tree-node').count()) > 0) return true;
+    // 详情页形态把目录放在「课程目录」标签页里，点一下再看
+    const tab = page.locator('[role="tab"], .ant-tabs-tab, [class*="tab"]').filter({ hasText: /课程目录|目录/ }).first;
+    try {
+      if ((await tab.count()) > 0 && (await tab.isVisible())) {
+        const before = await page.locator('.catalog-tree-list .tree-node').count();
+        await tab.click();
+        await sleep(1500);
+        const after = (await page.locator('.catalog-tree-list .tree-node').count()) > before;
+        if (after) say('[enroll] 已切到「课程目录」标签页');
+      }
+    } catch (e) {}
+    return (await page.locator('.catalog-tree-list .tree-node').count()) > 0;
+  }
+
   async function ensureEnrolled() {
-    // 已报名的课程在详情页上没有「报名学习」，只有「查看课程 / 进入课程 / 继续学习」；
-    // 目录只在学习页出现，所以这两种入口都要点，缺一不可（9d39329c 就是卡在这里）。
-    const enter = await findVisible(/查看课程|进入课程|继续学习|开始学习|去学习/, 4000);
+    const enter = await findVisible(ENTER_TEXT, 4000);
     if (enter) {
-      try { await enter.scrollIntoViewIfNeeded(); await enter.click(); say('[enroll] 已点击「查看课程」（课程已报名）'); }
-      catch (e) { say('[enroll] 查看课程点击失败: ' + (e?.message || e)); }
+      try { await enter.scrollIntoViewIfNeeded(); await enter.click(); say('[enroll] 已点击「查看课程/进入学习」（课程已报名）'); }
+      catch (e) { say('[enroll] 进入按钮点击失败: ' + (e?.message || e)); }
       await sleep(2500);
-      return;
+      return true;
     }
     const enroll = await findVisible(/报名学习|立即报名|去报名|^报名$/, 2500);
-    if (!enroll) return;
-    try { await enroll.scrollIntoViewIfNeeded(); await enroll.click(); say('[enroll] 已点击「报名学习」'); }
-    catch (e) { say('[enroll] 报名点击失败: ' + (e?.message || e)); return; }
-    await sleep(2000);
-    // 报名确认弹窗（确定/确认/同意）
-    const confirm = await findVisible(/^(确定|确认|同意|继续)$/, 2000);
-    if (confirm) { try { await confirm.click(); say('[enroll] 已确认报名'); } catch (e) {} await sleep(2000); }
-    // 报名成功后必须再点「查看课程」进入学习页，目录才会出现
-    const view = await findVisible(/查看课程|进入课程|开始学习|去学习/, 8000);
-    if (!view) { say('[enroll] 未出现「查看课程」按钮'); return; }
-    try { await view.scrollIntoViewIfNeeded(); await view.click(); say('[enroll] 已点击「查看课程」'); }
-    catch (e) { say('[enroll] 查看课程点击失败: ' + (e?.message || e)); }
-    await sleep(3000);
+    if (!enroll) { say('[enroll] 页面没有报名入口，可能已报名或需要选班级'); return false; }
+    const before = page.url();
+    const popup = await clickMaybePopup(enroll);
+    say('[enroll] 已点击「报名学习」' + (popup ? '（在新标签打开报名页）' : ''));
+    if (popup) {
+      // 报名确认页在新标签：在里面确认一次，再回主页面按 enter 文本兜底
+      try { await popup.waitForLoadState('domcontentloaded'); } catch (e) {}
+      await sleep(2000);
+      const okBtn = await findVisible(DIALOG_TEXT, 3000, popup);
+      if (okBtn) { try { await okBtn.click(); say('[enroll] 新标签里已确认报名'); } catch (e) {} await sleep(2500); }
+      else say('[enroll] 新标签里没找到确认按钮');
+      try { await popup.close(); } catch (e) {}
+    } else {
+      await sleep(1500);
+      const confirm = await findVisible(DIALOG_TEXT, 3000);
+      if (confirm) { try { await confirm.click(); say('[enroll] 已确认报名'); } catch (e) {} await sleep(2500); }
+      else say('[enroll] 没有出现确认弹窗');
+    }
+    // 报名成功的三种表现：出现进入按钮、URL 变了、目录直接出现
+    const view = await findVisible(ENTER_TEXT, 8000);
+    if (view) {
+      try { await view.scrollIntoViewIfNeeded(); await view.click(); say('[enroll] 报名后已点击进入学习页'); }
+      catch (e) { say('[enroll] 进入学习页点击失败: ' + (e?.message || e)); }
+      await sleep(3000);
+      return true;
+    }
+    if ((await catalogTabVisible())) { say('[enroll] 报名后目录已出现'); return true; }
+    say(`[enroll] 报名后既没有进入按钮也没有目录（url=${page.url() === before ? '未变' : '已变'}），可能需要选班级或签署协议`);
+    return false;
   }
 
   // ---------------- 主流程（对应 course.py run_course） ----------------
-  // 详情页 application-description → 学习页 application-learn：点按钮若被 target=_blank
-  // 带进新标签（垫片只盯当前标签，看不到目录），直接用等价 URL 兜底。
-  const learnUrl = courseUrl.replace('/application-description/', '/application-learn/');
+  // 课程详情页有三种路径族：application-description / application-view / application-learn。
+  // 前两种是详情页（要报名或点进入），学习页是第三种；点按钮若被 target=_blank 带走，
+  // 垫片只盯当前标签看不到目录，所以备一条等价 URL 兜底。
+  const learnUrl = courseUrl
+    .replace('/application-description/', '/application-learn/')
+    .replace('/application-view/', '/application-learn/');
   await page.goto(courseUrl, { waitUntil: 'domcontentloaded' });
   // 目录已在（直接落在学习页）就不用找入口；详情页才需要点「查看课程」或走报名流程。
   if (!(await waitForCatalog(8000))) {
     await ensureEnrolled();
-    if (!(await waitForCatalog(20000))) {
+    if (!(await catalogTabVisible()) && !(await waitForCatalog(20000))) {
       // 垫片没有 reload：换等价学习页 URL 再试一次（同时兼容报名后同页刷新出目录的情况）
-      try { await page.goto(learnUrl, { waitUntil: 'domcontentloaded' }); await sleep(1500); } catch (_) {}
-      await ensureEnrolled();
-      await waitForCatalog(15000);
+      if (learnUrl !== courseUrl) {
+        try { await page.goto(learnUrl, { waitUntil: 'domcontentloaded' }); await sleep(1500); } catch (_) {}
+        await waitForCatalog(15000);
+      } else {
+        say('[enroll] 详情页 URL 没有可映射的学习页形态，改用页面内入口重试');
+        try { await page.goto(courseUrl, { waitUntil: 'domcontentloaded' }); await sleep(1000); } catch (_) {}
+        await ensureEnrolled();
+        await waitForCatalog(15000);
+      }
     }
   }
-  if (!(await waitForCatalog(5000))) {
-    throw new Error('目录未加载，可能未登录、未报名或页面异常');
+  if (!(await waitForCatalog(5000)) && !(await catalogTabVisible())) {
+    // 这里给的是可执行的原因，别再落到「目录未加载」这种无从下手的提示上。
+    throw new Error('报名后仍未进入学习页（可能需要选择班级、签署协议或审核通过），请先在页面上手动完成报名再重试');
   }
   const initial = await extractCatalog();
   const totalLeaves = initial.items.filter((x) => !x.hasChildren).length;
