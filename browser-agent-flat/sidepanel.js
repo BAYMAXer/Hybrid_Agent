@@ -402,8 +402,6 @@ render(current);
 displayTimer=setInterval(()=>{if(!stopping)updateTimers();},250);
 void(async()=>{try{const session=await chrome.storage.session.get(draftModeKey);draftMode=session[draftModeKey]===true;renderTranscript();await developerBootstrap();}catch{feedback('首次使用，请在右上角设置中连接服务。');}finally{void poll();}})();
 
-$('open-dashboard').addEventListener('click',()=>{void perform(()=>message('openDashboard'));});
-
 $('start-mode').addEventListener('change',()=>{$('start-url').hidden=$('start-mode').value!=='new_tab';applyScopeCopy();controls();});
 // 操作范围切换时，同步更新输入框占位语与提示行（render 内部的占用态提示会随后覆写，此处只负责基线文案）
 const scopeCopy={

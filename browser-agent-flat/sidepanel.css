@@ -111,7 +111,7 @@ button.secret-toggle:active:not(:disabled){transform:translateY(-50%)}
 .page-dialog>.library-privacy,.page-dialog>#history-search,.page-dialog>.history-list,.page-dialog>.archive-banner,.page-dialog>p,.page-dialog>h3,.page-dialog>.markdown{max-width:620px;margin-left:auto;margin-right:auto}
 @keyframes page-slide-in{from{transform:translateX(100%)}to{transform:translateX(0)}}
 @keyframes page-slide-out{from{transform:translateX(0)}to{transform:translateX(100%)}}
-/* A reply is a compact gray bubble, not a second success dashboard. */
+/* A reply is a compact gray bubble, not a second success panel. */
 .assistant-message,.message.assistant-message.completion-card{background:#f6f6f7;border:0;border-radius:14px;box-shadow:none;padding:17px 18px!important;color:#303137;max-width:100%;margin-top:20px!important;margin-bottom:0!important}
 .message.assistant-message .assistant-label{font-size:11px;color:#85868c;margin-bottom:8px}
 .completion-card .completion-header{gap:0;margin:0 0 8px;min-height:16px}

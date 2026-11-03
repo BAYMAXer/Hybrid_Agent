@@ -1477,23 +1477,17 @@ let contextCommandBusy=false;
 // 走完整 command() 纪律（expectedTabId 校验、waitForIdle、串行队列），sender 视作侧栏。
 globalThis.BrowserAgentCommand = message => command(message,{id:chrome.runtime.id,url:chrome.runtime.getURL('sidepanel.html')});
 async function command(message,sender){
- if(['getTaskRecords','getTaskRecord','getTaskFrame','openDashboard','flushProjectLogs'].includes(message?.type)||message?.type==='getState'||message?.type==='devBootstrap'||message?.type==='testModelProfile'||message?.type==='setObservationMode'&&(busy||cancellationBusy))return commandImpl(message,sender);
+ if(['flushProjectLogs'].includes(message?.type)||message?.type==='getState'||message?.type==='devBootstrap'||message?.type==='testModelProfile'||message?.type==='setObservationMode'&&(busy||cancellationBusy))return commandImpl(message,sender);
  await ready;const expected=panelTargetCommands.has(message?.type)?panelTabId:viewTabId;if(message?.expectedTabId!=null&&expected!==null&&message.expectedTabId!==expected)throw Object.assign(Error(),{uiCode:'TAB_CONTEXT_CHANGED'});await waitForIdle();contextCommandBusy=true;
  try{return await commandImpl(message,sender);}finally{contextCommandBusy=false;schedule();}
 }
 async function commandImpl(message,sender) {
   await ready;
   // Content scripts and websites cannot acquire authority, credentials or state.
-  if(sender?.id===chrome.runtime.id&&[chrome.runtime.getURL('sidepanel.html'),chrome.runtime.getURL('dashboard.html')].includes(sender?.url?.split('#')[0])){
-   if(message.type==='getTaskRecords'){try{return {records:await taskRecords.list(),projectLogs:taskRecords.status};}catch{return {records:[],projectLogs:taskRecords.status};}}
-   if(message.type==='flushProjectLogs'){try{await taskRecords.flush();await flushProjectContexts();await save();return {projectLogs:taskRecords.status};}catch{return {projectLogs:taskRecords.status};}}
-    if(message.type==='setProjectLogDirectory'){try{await taskRecords.setDirectory(message.directory);return {projectLogs:taskRecords.status};}catch(error){return {projectLogs:taskRecords.status,error:String(error?.message||'项目日志目录设置失败')};}}
-   if(message.type==='getTaskRecord')return {record:await taskRecords.get(message.taskId)};
-   if(message.type==='getTaskFrame')return {frame:await taskRecords.image(message.taskId,message.frameId)};
-   if(message.type==='updateTaskRecord'){await taskRecords.update(message.taskId,{title:message.title,pinned:message.pinned});return {records:await taskRecords.list()};}
-   if(message.type==='deleteTaskRecord'){if([s,...Object.values(tabContexts)].some(c=>c.task?.task_id===message.taskId&&!terminal.has(c.task.state)))throw Error('ACTIVE_TASK');await taskRecords.remove(message.taskId);return {records:await taskRecords.list()};}
-   if(message.type==='openDashboard'){await chrome.tabs.create({url:chrome.runtime.getURL('dashboard.html')+(s.task?.task_id?'#'+s.task.task_id:'')});return publicState();}
-  }
+  if(sender?.id===chrome.runtime.id&&sender?.url?.split('#')[0]===chrome.runtime.getURL('sidepanel.html')){
+    if(message.type==='flushProjectLogs'){try{await taskRecords.flush();await flushProjectContexts();await save();return {projectLogs:taskRecords.status};}catch{return {projectLogs:taskRecords.status};}}
+     if(message.type==='setProjectLogDirectory'){try{await taskRecords.setDirectory(message.directory);return {projectLogs:taskRecords.status};}catch(error){return {projectLogs:taskRecords.status,error:String(error?.message||'项目日志目录设置失败')};}}
+   }
   if (sender?.id!==chrome.runtime.id || sender?.url!==chrome.runtime.getURL('sidepanel.html')) throw Error('Only the extension side panel document may issue commands.');
   if (!message || typeof message.type!=='string') throw Error('Invalid message.');
   // 命令桥（command-bridge.js SW 内部转发）：start/pause/resume/cancel/newTask/getState 复用侧栏同一路径。
