@@ -615,11 +615,14 @@ function downloadWaitProgress(records,now=Date.now(),failures=0){
 }
 function enforceDownloadLimit(context){
  if(!context.task||terminal.has(context.task.state))return false;
- const tooLarge=context.downloads?.some(r=>r.source_task_id===context.task.task_id&&['exact_url','tab_request','task_event'].includes(r.attribution)&&Math.max(r.bytes_received||0,r.total_bytes||0)>50*1024*1024);
- if(!tooLarge)return false;
+ // 上限与 browser-downloads 共用一份（原来是写死的 50 MiB，方案中心的完整包常态超限）。
+ const limit=BrowserAgentDownloads.acceptLimitBytes||1024*1024*1024,mib=value=>(Math.max(0,Number(value)||0)/1048576).toFixed(1);
+ const huge=context.downloads?.find(r=>r.source_task_id===context.task.task_id&&['exact_url','tab_request','task_event'].includes(r.attribution)&&Math.max(r.bytes_received||0,r.total_bytes||0)>limit);
+ if(!huge)return false;
  if(context.errorCode!=='DOWNLOAD_SIZE_REVIEW'){
   if(context===s){generation++;interruptLocal();}else localRuntime.interrupt(context.task.task_id,{receipt:context.result});
-  context.paused=true;context.state='waiting_user';context.approvedAction=null;context.errorCode='DOWNLOAD_SIZE_REVIEW';context.error='下载文件超过原框架默认的 50 MiB 验收上限，请人工检查；不会重复下载。';
+  const size=Math.max(huge.bytes_received||0,huge.total_bytes||0);
+  context.paused=true;context.state='waiting_user';context.approvedAction=null;context.errorCode='DOWNLOAD_SIZE_REVIEW';context.error='下载文件 '+mib(size)+' MiB'+(huge.filename?'（'+huge.filename+'）':'')+' 超过自动验收上限 '+mib(limit)+' MiB，请人工确认后处理；不会重复下载。';
  }
  return true;
 }

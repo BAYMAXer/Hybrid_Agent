@@ -3,6 +3,12 @@
  */
 (() => {
   'use strict';
+  // 单文件自动验收上限。原框架写死 50 MiB，方案中心「下载全部」的完整包常有
+  // 60~200 MiB（58232d0f 就卡在 58.8 MiB 的 Z项目 zip），合法下载被判超限、
+  // 任务被停成 waiting_user。放宽到 1 GiB：文档/方案包放得下，仍能拦住误点
+  // 下载映像这类离谱文件；换算与提示语统一走下面的 mib()。
+  const ACCEPT_LIMIT_BYTES = 1024 * 1024 * 1024;
+  const mib = value => (Math.max(0, Number(value) || 0) / 1048576).toFixed(1);
   const safeBaseName=value=>String(value||'').split(/[\\/]/).pop().slice(0,255);
   // Chrome 在部分平台只给 basename。能确认是绝对路径时才透出 file_path，
   // 避免「Downloads\x.pdf」这类相对残留被当成保存位置。
@@ -27,10 +33,13 @@
     }
     let candidates=[...scoped.values()];
     if(requirement.filename){const matched=candidates.filter(item=>matchesName(item.filename,requirement.filename));if(matched.length)candidates=matched;}
-    const oversized=item=>Math.max(Number(item.bytes_received)||0,Number(item.total_bytes)||0)>=50*1024*1024,
+    const oversized=item=>Math.max(Number(item.bytes_received)||0,Number(item.total_bytes)||0)>ACCEPT_LIMIT_BYTES,
       complete=candidates.filter(item=>!oversized(item)&&item.state==='complete'&&item.exists===true&&item.bytes_received>0&&['safe','accepted','allowlisted','deepScannedSafe'].includes(item.danger));
     if(complete.length>=(requirement.minCount||1))return {status:'passed',reason:'已取得匹配的浏览器下载完成回执。',downloadIds:complete.map(item=>item.download_id)};
-    if(candidates.some(oversized))return {status:'failed',reason:'匹配的下载达到或超过单文件 50 MiB 限制。',downloadIds:complete.map(item=>item.download_id)};
+    if(candidates.some(oversized)){
+      const biggest=candidates.reduce((max,item)=>Math.max(max,Number(item.bytes_received)||0,Number(item.total_bytes)||0),0);
+      return {status:'failed',reason:`匹配的下载 ${mib(biggest)} MiB 超过单文件自动验收上限 ${mib(ACCEPT_LIMIT_BYTES)} MiB，请人工确认文件是否正确。`,downloadIds:complete.map(item=>item.download_id)};
+    }
     if(candidates.some(item=>item.state==='in_progress'))return {status:'pending',reason:'匹配的下载仍在进行中。',downloadIds:complete.map(item=>item.download_id)};
     if(candidates.some(item=>item.state==='interrupted'))return {status:'failed',reason:'下载被浏览器报告为中断。若点击后弹出了“另存为/文件夹选择”对话框，请在 Chrome 设置 → 下载 中关闭“下载前询问每个文件的保存位置”，然后取消并重试任务。',downloadIds:complete.map(item=>item.download_id)};
     return {status:'unknown',reason:'缺少满足文件、数量或来源要求的下载完成证据。',downloadIds:complete.map(item=>item.download_id)};
@@ -81,5 +90,5 @@
       criterionIds:[...new Set(checks.map(check=>check.id))],
       reason:worst==='passed'?`步骤下载回执已确认：${[...new Set(downloadIds)].length} 个文件完成。`:reason};
   }
-  globalThis.BrowserAgentDownloads={receipt,evaluate,evaluateAll,stepEvidence,matchesName};
+  globalThis.BrowserAgentDownloads={receipt,evaluate,evaluateAll,stepEvidence,matchesName,acceptLimitBytes:ACCEPT_LIMIT_BYTES};
 })();
