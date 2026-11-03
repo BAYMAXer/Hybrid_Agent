@@ -91,9 +91,17 @@ async function writeModelProfiles(incoming,reset=false){
 }
 async function verifyModelGrounding(action){
  if(!action.tool.startsWith('browser_visual_')&&(!s.modelGroundingCheckEnabled||!['browser_click','browser_type'].includes(action.tool)))return;
- const reject=()=>Object.assign(Error('Grounding was not verified'),{code:'GROUNDING_NOT_VERIFIED',dispatched:false});
- const observation=s.lastSubmission?.arguments?.observation;if(!observation||observation.snapshot_id!==action.observation_id)throw reject();
- try{const answer=await modelRequest('/extension/grounding',{task_id:s.task.task_id,action_id:action.action_id,observation},115000);if(answer?.mode==='model'&&answer.status==='rejected'&&answer.matched===false){log('grounding','定位模型拒绝目标：'+String(answer.reason||'语义目标不匹配').slice(0,500));throw Object.assign(Error('Grounding rejected target'),{code:'GROUNDING_REJECTED',dispatched:false,reason:String(answer.reason||'').slice(0,500)});}if(answer?.mode!=='model'||answer.status!=='matched'||answer.matched!==true){log('grounding','定位模型未确认目标；未点击。');throw reject();}if(action.tool.startsWith('browser_visual_')){const p=answer.point,v=observation.viewport;if(!p||!v||!observation.screenshot||answer.coordinate_space!=='normalized_1000'||![p.x,p.y,v.width,v.height].every(Number.isFinite)||p.x<0||p.x>1000||p.y<0||p.y>1000||v.width<=0||v.height<=0)throw reject();executor.visualPoint={action_id:action.action_id,snapshot_id:action.observation_id,x:Math.min(v.width-1,p.x*v.width/1000),y:Math.min(v.height-1,p.y*v.height/1000)};s.grounding={...executor.visualPoint,method:'qwen_visual',coordinate_space:'viewport_css_pixels'};}}catch(cause){if(['GROUNDING_NOT_VERIFIED','GROUNDING_REJECTED'].includes(cause?.code))throw cause;log('grounding','定位模型调用失败：'+String(cause?.safeCode||cause?.modelCode||cause?.code||cause?.message||'未知原因').slice(0,300));throw Object.assign(Error('Grounding request unavailable'),{code:'GROUNDING_SERVICE_UNAVAILABLE',dispatched:false});}
+ const shortId=value=>String(value||'无').slice(0,8);
+ // 正常流程用提交时记下的观察帧；续接/取消重放才退回 lastSubmission。两者都对不上
+ // 说明这个动作不是从当前这帧观察得出的——那是「重新观察」的信号，不是让人工介入的信号。
+ const full=s.lastSubmission?.arguments?.observation||null;
+ const stub=s.lastSubmittedObservation||null;
+ const frame=[full,stub].find(item=>item&&item.snapshot_id===action.observation_id)||null;
+ const reject=detail=>Object.assign(Error('Grounding was not verified：'+detail),{code:'GROUNDING_NOT_VERIFIED',dispatched:false});
+ if(!frame)throw reject('动作来自 '+shortId(action.observation_id)+'，可用观察帧是 '+shortId(full?.snapshot_id||stub?.snapshot_id));
+ if(action.tool.startsWith('browser_visual_')&&frame!==full)throw reject('视觉动作缺少提交时的完整观察帧');
+ const observation=frame===full?full:{snapshot_id:action.observation_id,url:frame.url||s.tabUrl};
+ try{const answer=await modelRequest('/extension/grounding',{task_id:s.task.task_id,action_id:action.action_id,observation},115000);if(answer?.mode==='model'&&answer.status==='rejected'&&answer.matched===false){log('grounding','定位模型拒绝目标：'+String(answer.reason||'语义目标不匹配').slice(0,500));throw Object.assign(Error('Grounding rejected target'),{code:'GROUNDING_REJECTED',dispatched:false,reason:String(answer.reason||'').slice(0,500)});}if(answer?.mode!=='model'||answer.status!=='matched'||answer.matched!==true){log('grounding','定位模型未确认目标；未点击。');throw reject('定位服务返回 mode='+String(answer?.mode)+' status='+String(answer?.status)+' matched='+String(answer?.matched));}if(action.tool.startsWith('browser_visual_')){const p=answer.point,v=observation.viewport;if(!p||!v||!observation.screenshot||answer.coordinate_space!=='normalized_1000'||![p.x,p.y,v.width,v.height].every(Number.isFinite)||p.x<0||p.x>1000||p.y<0||p.y>1000||v.width<=0||v.height<=0)throw reject('视觉坐标不完整');executor.visualPoint={action_id:action.action_id,snapshot_id:action.observation_id,x:Math.min(v.width-1,p.x*v.width/1000),y:Math.min(v.height-1,p.y*v.height/1000)};s.grounding={...executor.visualPoint,method:'qwen_visual',coordinate_space:'viewport_css_pixels'};}}catch(cause){if(['GROUNDING_NOT_VERIFIED','GROUNDING_REJECTED'].includes(cause?.code))throw cause;log('grounding','定位模型调用失败：'+String(cause?.safeCode||cause?.modelCode||cause?.code||cause?.message||'未知原因').slice(0,300));throw Object.assign(Error('Grounding request unavailable'),{code:'GROUNDING_SERVICE_UNAVAILABLE',dispatched:false});}
 }
 const terminal = new Set(['completed', 'failed', 'cancelled']);
 const mutating = new Set(['browser_navigate','browser_click','browser_type','browser_insert_text','browser_press_key','browser_scroll','browser_visual_click',
@@ -121,7 +129,7 @@ const idleWaiters=[];
 let s, token = '', commandQueue = Promise.resolve(), storageQueue = Promise.resolve();
 let busy = false, timer = null, generation = 0;
 let tabContexts = {}, pendingTabId = null, switchingTab = false, cancellationBusy = false;
-const contextKeys=['initialNavigationRetries','modelGroundingCheckEnabled','continuationTabId','continuedTaskId','floatingPosition','originTabId','backgroundWaiting','tabId','tabUrl','task','pendingAction','state','log','error','errorCode','errorPhase','paused','allowedOrigins','ledger','request','submission','lastSubmission','result','cancelRequested','cancelTaskId','resumeRequest','autoCount','recovered','progress','instruction','monitorDom','monitorScreenshot','monitorStatus','timing','recoveryCount','waitingMessage','captureStatus','approvedAction','downloads','grounding','downloadOutbox','downloadAcks','downloadReconciliation','downloadHold','downloadDiagnostics','downloadRecoveryAttempted','downloadBaselineIds'];
+const contextKeys=['initialNavigationRetries','modelGroundingCheckEnabled','continuationTabId','continuedTaskId','floatingPosition','originTabId','backgroundWaiting','tabId','tabUrl','task','pendingAction','state','log','error','errorCode','errorPhase','paused','allowedOrigins','ledger','request','submission','lastSubmission','lastSubmittedObservation','result','cancelRequested','cancelTaskId','resumeRequest','autoCount','recovered','progress','instruction','monitorDom','monitorScreenshot','monitorStatus','timing','recoveryCount','waitingMessage','captureStatus','approvedAction','downloads','grounding','downloadOutbox','downloadAcks','downloadReconciliation','downloadHold','downloadDiagnostics','downloadRecoveryAttempted','downloadBaselineIds'];
 let causalTabWindow=null;
 contextKeys.push('taskTabIds','taskWindowId','startMode','allowBlankStart');
 const captureUnavailable=new Map();
@@ -131,7 +139,7 @@ const uid = () => crypto.randomUUID();
 function initial() {
   return {modelGroundingCheckEnabled:false,connected:false,server:DEFAULT_SERVER,continuationTabId:null,continuedTaskId:null,floatingPosition:null,originTabId:null,backgroundWaiting:false,tabId:null,tabUrl:'',task:null,state:'disconnected',pendingAction:null,
     log:[],error:null,errorCode:null,errorPhase:null,paused:true,allowedOrigins:[],sessionId:uid(),tabSessions:{},ledger:{},
-    request:null,submission:null,lastSubmission:null,result:null,cancelRequested:false,cancelTaskId:null,
+    request:null,submission:null,lastSubmission:null,lastSubmittedObservation:null,result:null,cancelRequested:false,cancelTaskId:null,
     resumeRequest:null,autoCount:0,recovered:false,progress:null,instruction:'',monitorDom:true,monitorScreenshot:true,monitorStatus:null,timing:null,waitingMessage:'',captureStatus:null,grounding:null,downloads:[],downloadOutbox:null,downloadAcks:[],downloadReconciliation:null,downloadHold:false,downloadDiagnostics:null,downloadRecoveryAttempted:false,downloadBaselineIds:null,popupPolicy:{status:'not_granted'},permissionMode:'auto',observationMode:'auto'};
 }
 function log(kind, message) { s.log.push({time:new Date().toISOString(),kind,message}); s.log=s.log.slice(-100); try{BrowserAgentBridge?.notify('log',{kind,message:String(message).slice(0,600)});}catch(_){} }
@@ -1126,6 +1134,10 @@ async function retainSubmission() {
   const args={task_id:s.task.task_id,submission_id:uid(),observation};
   if (s.result) args.action_result=clone(s.result);
   s.submission={tool:'browser_task_advance',arguments:args};
+  // 记住「这个决定是从哪一帧观察出来的」：verifyModelGrounding 必须按同一帧核对目标，
+  // 而 s.lastSubmission 只在取消/续接时才会被赋值，正常流程里始终是 null，
+  // 于是开启定位模型后每次点击都会被判 GROUNDING_NOT_VERIFIED（8654fd4e 就卡在这里）。
+  s.lastSubmittedObservation={snapshot_id:observation.snapshot_id,url:observation.url,at:Date.now()};
   // Persist immutable bytes before sending. Never replace this on network failure/resume.
   await commit();
   await shareObservation(observation);
@@ -1640,7 +1652,7 @@ async function commandImpl(message,sender) {
       s.initialNavigationRetries=0;s.recoveryCount=0;s.log=[];s.timing={startedAt:Date.now(),activeMs:0,activeSince:null,endedAt:null};s.waitingMessage='';
       s.instruction=message.instruction.trim();s.monitorDom=message.monitorDom!==false;s.monitorScreenshot=s.server===BrowserAgentLocal.LOCAL||s.observationMode!=='dom';s.monitorStatus=null;s.captureStatus=null;
       progress('starting','正在创建任务',s.server===BrowserAgentLocal.LOCAL?'本机直连 · Qwen 决策/定位 · 独立核查':'远程任务服务');
-      generation++;s.continuedTaskId=null;s.continuationTabId=null;s.floatingPosition=null;s.originTabId=s.tabId;s.backgroundWaiting=false;s.allowedOrigins=allowed;s.paused=false;s.cancelRequested=false;s.cancelTaskId=null;s.task=null;s.pendingAction=null;s.result=null;s.ledger={};s.downloads=[];s.downloadOutbox=null;s.downloadAcks=[];s.downloadReconciliation=null;s.downloadHold=false;s.downloadDiagnostics=null;s.downloadRecoveryAttempted=false;s.downloadBaselineIds=null;await captureDownloadBaseline(s);s.approvedAction=null;s.recovered=false;s.autoCount=0;s.resumeRequest=null;s.error=null;s.errorCode=null;s.errorPhase=null;s.state='starting';
+      generation++;s.continuedTaskId=null;s.continuationTabId=null;s.floatingPosition=null;s.originTabId=s.tabId;s.backgroundWaiting=false;s.allowedOrigins=allowed;s.paused=false;s.cancelRequested=false;s.cancelTaskId=null;s.task=null;s.pendingAction=null;s.result=null;s.lastSubmission=null;s.lastSubmittedObservation=null;s.ledger={};s.downloads=[];s.downloadOutbox=null;s.downloadAcks=[];s.downloadReconciliation=null;s.downloadHold=false;s.downloadDiagnostics=null;s.downloadRecoveryAttempted=false;s.downloadBaselineIds=null;await captureDownloadBaseline(s);s.approvedAction=null;s.recovered=false;s.autoCount=0;s.resumeRequest=null;s.error=null;s.errorCode=null;s.errorPhase=null;s.state='starting';
       s.taskTabIds=[s.tabId];s.taskWindowId=tab.windowId;
       const taskSchemas=s.server===BrowserAgentLocal.LOCAL?{...schemas,...BrowserAgentSkillRegistry.toolSchemas()}:Object.fromEntries(Object.entries(schemas).filter(([name])=>!['browser_visual_click','browser_scroll'].includes(name)));
       s.request={tool:'browser_task_create',arguments:{instruction:message.instruction,client_session_id:s.tabSessions[String(s.tabId)]||(s.tabSessions[String(s.tabId)]=s.sessionId+':'+s.tabId),idempotency_key:uid(),allowed_origins:allowed,capabilities:Object.keys(taskSchemas),tool_schemas:taskSchemas,max_steps:40,timeout_s:1800,runtime:{extension_version:chrome.runtime.getManifest().version,merge_direction:'extension_into_colleague',start_mode:s.startMode,initial_tab_id:s.tabId,popup_implementation:'web_navigation_source_v1',web_navigation_listener_available:!!chrome.webNavigation?.onCreatedNavigationTarget}}};
