@@ -951,9 +951,13 @@ const ready = (async()=>{
     for (const entry of Object.values(s.ledger)) {
       if (entry.status === 'executing') { entry.status='uncertain';entry.time=new Date().toISOString();s.result={action_id:entry.action.action_id,status:'uncertain',error:'Worker stopped during execution; action will never be replayed.'}; }
     }
-    log('warning','Worker restarted. Execution is disarmed; manually resume to reconcile retained submissions. An interrupted action is uncertain and is never replayed.');
+    log('warning','插件后台被浏览器回收后重启：进行中的执行已失效，任务暂停。点「继续」会先核对已提交的结果再接着做，不会重放动作。');
   }
   try{await taskRecords.initialize();for(const context of [s,...Object.values(tabContexts)])if(context.task?.archived){const record=await taskRecords.get(context.task.task_id);if(record){context.task=record.task;context.instruction=record.task.instruction||'';context.log=record.log||[];context.ledger=record.ledger||{};}}await flushProjectContexts();}catch{}
+  // 浏览器/后台刚被回收重启时，native host 还在拉起，第一次 flush 很可能失败；
+  // 那样「为什么停了」就只留在面板、不落到记录里（记录 4ea95245 就是这么断的）。
+  // 补一次延迟重写，代价只有一次 save。
+  if(s.recovered)setTimeout(()=>{void flushProjectContexts().catch(()=>{});},5000);
   await save();
 })();
 // Only one newly created foreground child of this exact click may inherit the task.
@@ -1173,6 +1177,13 @@ async function finishCancellation() {
   } catch (_) {s.error='Local execution cancelled. Remote cancellation unacknowledged; cancel again to retry.';await commit();}
   finally{cancellationBusy=false;for(const resolve of idleWaiters.splice(0))resolve();if(pendingTabId!==null&&!busy)await switchTabContext(pendingTabId);schedule();}
 }
+// 泵转看门狗的两档时限：普通一轮（模型+执行+截图）10 分钟够；但 skill:ilearning 这类
+// 「一次调用跑完整门课」的动作本身就几十分钟到数小时，10 分钟会把技能掐断（SKILL_DISARMED，
+// 记录 4ea95245 就是这么断的），所以技能执行时换成 4 小时（与 performSkill 里的 deadline 一致）。
+const TURN_WATCHDOG_MS=600000;
+const SKILL_WATCHDOG_MS=4*60*60*1000;
+let armTurnWatchdog=null;
+function keepAliveForSkill(){try{if(typeof armTurnWatchdog==='function')armTurnWatchdog(SKILL_WATCHDOG_MS);}catch(_){}}
 async function pump() {
   await ready;
   if(busy||cancellationBusy||contextCommandBusy)return;
@@ -1183,15 +1194,19 @@ async function pump() {
    // 泵转看门狗：正常一轮（模型+执行+截图）最多约 8 分钟；超过 10 分钟仍未返回说明
    // 某个 await 挂死（CDP/位图/存储通道）。强制复位 busy 并暂停任务，让用户可手动
    // 恢复核对，而不是永远停在 running（T1 卡死 18 分钟的教训）。
-   const watchdog=setTimeout(()=>{
+   let watchdog=null,watchdogMs=TURN_WATCHDOG_MS;
+   const watchdogBody=()=>{
      if(!busy||run!==generation)return;
-     log('error','泵转看门狗触发：单轮执行超过 10 分钟未返回，强制复位并暂停。');
+     const minutes=Math.round(watchdogMs/60000);
+     log('error','泵转看门狗触发：单轮执行超过 '+minutes+' 分钟未返回，强制复位并暂停。');
      busy=false;generation++;interruptLocal();
      s.paused=true;s.approvedAction=null;s.state='paused';
      s.errorCode='PUMP_WATCHDOG';s.errorPhase='watchdog';
-     s.error='单轮执行超过 10 分钟未返回（底层通道可能挂死），已强制暂停；点击继续会先核对已完成动作，不会重放。';
+     s.error='单轮执行超过 '+minutes+' 分钟未返回（底层通道可能挂死），已强制暂停；点击继续会先核对已完成动作，不会重放。';
      void commit();schedule();
-   },600000);
+   };
+   armTurnWatchdog=ms=>{watchdogMs=ms;if(watchdog)clearTimeout(watchdog);watchdog=setTimeout(watchdogBody,ms);};
+   armTurnWatchdog(TURN_WATCHDOG_MS);
   try {
     if(s.connected){await recoverDownloadEvents();await flushDownloadOutbox();}
     if(s.paused||s.downloadHold||s.cancelRequested||run!==generation)return;
@@ -1258,7 +1273,7 @@ async function pump() {
     s.error=((code==='capture_failed'?s.captureStatus?.error:errors[code]||pageErrors[code]||'客户端观察或请求未完成，请依据错误阶段定位。')+(error?.modelError?.message?(' 原文: '+String(error.modelError.message).slice(0,1500)):'')+(error?.message&&!error?.modelError?(' 详情: '+String(error.message).slice(0,300)):''))+' ['+code+' / '+phase+'] 已暂停；保留原请求和动作结果，不重复派发网页动作。';
     log('error',s.error);await commit();
   } finally {
-    clearTimeout(watchdog);
+    armTurnWatchdog=null;clearTimeout(watchdog);
     rememberContext();busy=false;
     for(const resolve of idleWaiters.splice(0))resolve();
     if(pendingTabId!==null)await switchTabContext(pendingTabId);
@@ -1354,6 +1369,8 @@ async function performSkill(action,run){
         console.log=(...args)=>{try{const text=args.map(a=>typeof a==='string'?a:(a&&typeof a==='object'?JSON.stringify(a):String(a))).join(' ');if(text)hooks.report(text);}catch(_){}};
         try{
           executor.skillExecution=true;
+          // 整门课会在这一次调用里跑完（几十分钟到数小时），先把看门狗从 10 分钟延到 4 小时。
+          keepAliveForSkill();
           const skillResult=await skill.script(page);
           executionReceipt={ok:!!skillResult?.ok,method:'skill',skill_id:skillId,result:skillResult};
           status='executed';
