@@ -770,6 +770,15 @@ globalThis.__skillScripts['ilearning'] = {
     return null;
   }
   async function ensureEnrolled() {
+    // 已报名的课程在详情页上没有「报名学习」，只有「查看课程 / 进入课程 / 继续学习」；
+    // 目录只在学习页出现，所以这两种入口都要点，缺一不可（9d39329c 就是卡在这里）。
+    const enter = await findVisible(/查看课程|进入课程|继续学习|开始学习|去学习/, 4000);
+    if (enter) {
+      try { await enter.scrollIntoViewIfNeeded(); await enter.click(); say('[enroll] 已点击「查看课程」（课程已报名）'); }
+      catch (e) { say('[enroll] 查看课程点击失败: ' + (e?.message || e)); }
+      await sleep(2500);
+      return;
+    }
     const enroll = await findVisible(/报名学习|立即报名|去报名|^报名$/, 2500);
     if (!enroll) return;
     try { await enroll.scrollIntoViewIfNeeded(); await enroll.click(); say('[enroll] 已点击「报名学习」'); }
@@ -787,13 +796,21 @@ globalThis.__skillScripts['ilearning'] = {
   }
 
   // ---------------- 主流程（对应 course.py run_course） ----------------
+  // 详情页 application-description → 学习页 application-learn：点按钮若被 target=_blank
+  // 带进新标签（垫片只盯当前标签，看不到目录），直接用等价 URL 兜底。
+  const learnUrl = courseUrl.replace('/application-description/', '/application-learn/');
   await page.goto(courseUrl, { waitUntil: 'domcontentloaded' });
-  await ensureEnrolled();
-  if (!(await waitForCatalog())) {
-    // 报名后可能是同一页刷新出目录，给一次重载机会
-    try { await page.reload({ waitUntil: 'domcontentloaded' }); await sleep(2000); } catch (_) {}
+  // 目录已在（直接落在学习页）就不用找入口；详情页才需要点「查看课程」或走报名流程。
+  if (!(await waitForCatalog(8000))) {
+    await ensureEnrolled();
+    if (!(await waitForCatalog(20000))) {
+      // 垫片没有 reload：换等价学习页 URL 再试一次（同时兼容报名后同页刷新出目录的情况）
+      try { await page.goto(learnUrl, { waitUntil: 'domcontentloaded' }); await sleep(1500); } catch (_) {}
+      await ensureEnrolled();
+      await waitForCatalog(15000);
+    }
   }
-  if (!(await waitForCatalog())) {
+  if (!(await waitForCatalog(5000))) {
     throw new Error('目录未加载，可能未登录、未报名或页面异常');
   }
   const initial = await extractCatalog();

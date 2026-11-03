@@ -3,6 +3,7 @@
  const preparation=new Set(['validation','durable_boundary','dom_grounding','model_grounding','prepare_dispatch']);
  const messages={
   ACTION_PREPARATION_FAILED:'动作前置检查失败',EXECUTION_INTERRUPTED:'动作执行被中断',
+  SKILL_FAILED:'技能执行失败',SKILL_NOT_FOUND:'没有找到该技能',SKILL_DISARMED:'技能执行中任务被暂停或取消',
   PROJECT_LOG_WRITE_FAILED:'项目日志写入失败',EXECUTION_DISARMED:'动作派发前任务已暂停或取消',
   ATTENTION_TARGET_MISSING:'目标或其关联输入控件已不可用',ATTENTION_TARGET_CHANGED:'输入焦点已改变',
   INVALID_SCRIPT_RESULT:'页面检查没有返回有效结果',SCRIPT_INJECTION_DENIED:'Chrome拒绝页面检查脚本',

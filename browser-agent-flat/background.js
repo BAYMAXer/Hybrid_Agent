@@ -1360,6 +1360,9 @@ async function performSkill(action,run){
         }finally{executor.skillExecution=false;globalThis.fetch=originalFetch;try{delete globalThis.BrowserAgentSkillModel;}catch(_){}console.log=originalConsoleLog;}
       }catch(cause){
         if(typeof cause?.dispatched!=='boolean'){try{cause.dispatched=false;}catch(_){}}
+        // 技能自己抛的普通 Error 没有 code，以前会被归成「动作执行被中断」，把
+        // 「目录未加载」这类可读原因盖掉；这里统一标成 SKILL_FAILED，detail 仍是原话。
+        if(!cause?.code){try{cause.code='SKILL_FAILED';}catch(_){}}
         failureInfo=BrowserAgentActionErrors.classify(cause,executionPhase);
         const code=failureInfo.code;status=failureInfo.status;s.errorCode=code;s.errorPhase=failureInfo.diagnostic.phase;
         error=failureInfo.message+'（'+code+'）';
