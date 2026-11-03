@@ -63,6 +63,9 @@
       locator(sel) { return new Locator(this.steps.concat([{ selector: sel, index: 0, hasText: null }])); }
       async count() { const r = await run('__locatorAll(' + JSON.stringify(this._steps()) + ').length'); return r ? r.value : 0; }
       async click() { await run('(() => { const el = __locator(' + JSON.stringify(this._steps()) + '); if(!el) return false; el.scrollIntoView({block:"center"}); el.click(); return true; })()'); }
+      // Playwright 的 click({force:true}) 语义：跳过可操作性检查直接点。垫片的 click 本来就是
+      // 直接 el.click()，所以两者等价；技能脚本里两种写法都要能跑。
+      async clickWithForce() { return this.click(); }
       async isVisible() { const r = await run('(() => { const el = __locator(' + JSON.stringify(this._steps()) + '); if(!el) return false; const rc = el.getBoundingClientRect(); return rc.width>0 && rc.height>0; })()'); return !!r?.value; }
       async isDisabled() { const r = await run('(() => { const el = __locator(' + JSON.stringify(this._steps()) + '); if(!el) return true; return !!el.disabled; })()'); return !!r?.value; }
       async getAttribute(name) { const r = await run('(() => { const el = __locator(' + JSON.stringify(this._steps()) + '); if(!el) return null; return el.getAttribute(' + JSON.stringify(name) + '); })()'); return r ? r.value : null; }

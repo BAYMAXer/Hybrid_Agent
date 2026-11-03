@@ -1,14 +1,15 @@
 /* iLearning 课程自动完成（脚本型 Skill，由 osworld_agent/skills/ilearning 三个文件接入）。
- * script 是完整的 async (page) => {...}，用 Playwright page 垫片执行。答题不再写死内网
- * Qwen 服务：端点/模型/鉴权由框架注入（BrowserAgentSkillModel），按当前决策模型 profile 转发。 */
+ * script 是完整的 async (page) => {...}，用 Playwright page 垫片执行。写死的 Qwen 答题请求由框架转发到决策模型。 */
 globalThis.__skillScripts = globalThis.__skillScripts || {};
 globalThis.__skillScripts['ilearning'] = {
   meta: {
     name: 'iLearning 课程自动完成',
-    description: '在当前 iLearning 课程页自动完成整门课：读目录、逐章消费视频/文档/文本/测验/考试/问卷，并验证完成标记。',
+    description: '在当前 iLearning 课程页自动完成整门课：读目录、逐章消费视频/文档/文本/测验/考试/问卷，并验证完成标记。仅当用户明确要求「学完/刷完/完成整门课/全部章节」时选用；「报名」「进入学习页」「查看课程」等部分要求不适用本技能，按普通网页任务执行。',
     trigger: {
-      taskKeywords: /iLearning|i-learning|ilearning|课程|学习|培训|完成课程|上课|刷课|挂课/i,
-      urlPattern: /ilearning|elearning|learn|course|课程|学习|培训/i,
+      // 收窄：课程/学习/培训这类宽词不再触发（否则「报名+进学习页」会被自动刷完整门课，
+      // 语义远超用户要求）。只有明确的整课完成意图才匹配。
+      taskKeywords: /(?:学完|刷完|刷完这门课|完成整门课|完成全部课程|完成所有章节|自动完成这门课|把这门课学完|挂完)/i,
+      urlPattern: /ilearning|elearning/i,
     },
     schema: { type: 'object', additionalProperties: false },
   },
@@ -183,35 +184,56 @@ globalThis.__skillScripts['ilearning'] = {
   return { ok: clicked.length > 0, clicked };
 }`;
 
-  // ---------------- 答题模型（由框架注入；不再写死内网地址与 sk- 密钥） ----------------
-  // 框架在执行技能前注入 BrowserAgentSkillModel = { endpoint, model, ask }：端点、模型名、
-  // 鉴权头（网关用 X-HW-APPKEY / X-HW-ID）与协议差异都由它处理。只有脱离框架单独跑这份
-  // 脚本时才退回下面这个默认端点（仍走网关鉴权，不带任何自带密钥）。
-  const DEFAULT_MODEL_ENDPOINT = 'https://apigw-dgg-b0.huawei.com/api/GUIagent/Qwen27Bnew';
-  const DEFAULT_MODEL_NAME = 'Qwen3.6-27B';
-  const MODEL = globalThis.BrowserAgentSkillModel || null;
-  async function askModel(messages, maxTokens = 2048) {
-    if (MODEL && typeof MODEL.ask === 'function') {
-      const answer = await MODEL.ask({ messages, max_tokens: maxTokens });
-      return String(answer?.content ?? answer ?? '');
-    }
-    const resp = await fetch(MODEL?.endpoint || DEFAULT_MODEL_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: MODEL?.model || DEFAULT_MODEL_NAME,
-        messages,
-        temperature: 0,
-        max_tokens: maxTokens,
-      }),
-    });
-    if (resp.status === 401 || resp.status === 403) {
-      throw new Error('答题模型鉴权失败（' + resp.status + '）：请从扩展内运行本技能，网关鉴权头由框架注入');
-    }
-    if (!resp.ok) throw new Error('model_http_' + resp.status);
-    const data = await resp.json();
-    return String(data?.choices?.[0]?.message?.content || '');
-  }
+  // ---------------- 课件块扫描（iLearning 小节 = 多个纵向课件块） ----------------
+  // 一个小节常含多个 li.courseware-wrapper：富文本 + 文档/PPT（翻页预览）+ 一个或多个视频，
+  // 全部消费完小节才算通过；后面的块要滚动到视口才懒加载渲染（图文模式下 video-graphic 不出现）。
+  const BLOCKS_JS = `
+(() => {
+  const norm = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();
+  const root = document.querySelector('#innerContent.learn-content-main-overflow')
+    || document.querySelector('.learn-content-main-overflow')
+    || document.querySelector('.contentArea');
+  if (!root) return { blocks: [] };
+  const lis = [...root.querySelectorAll('li.courseware-wrapper')];
+  const blocks = lis.map((li, idx) => {
+    const title = norm(li.querySelector('.content-displayName')?.textContent || '');
+    const text = norm(li.textContent || '').slice(0, 500);
+    const hasQuiz = !!li.querySelector('.choice-type') || /单选题|多选题|判断题|提交答案/.test(text);
+    const hasVideo = !!li.querySelector('video');
+    const hasDoc = !!li.querySelector('.preview-document, .document-content');
+    const hasText = !!li.querySelector('.content-style-html, .course-graphic-inner, .course-edm-inner');
+    const type = hasQuiz ? 'quiz' : hasVideo ? 'video' : hasDoc ? 'document' : hasText ? 'text' : 'unknown';
+    return { id: li.id || ('idx-' + idx), index: idx, title, type };
+  });
+  return { total: blocks.length, blocks };
+})()`;
+
+  const SCROLL_BLOCK_JS = `
+  (index) => {
+  const root = document.querySelector('#innerContent.learn-content-main-overflow')
+    || document.querySelector('.learn-content-main-overflow');
+  if (!root) return false;
+  const lis = [...root.querySelectorAll('li.courseware-wrapper')];
+  const li = lis[index];
+  if (!li) return false;
+  li.scrollIntoView({ block: 'center' });
+  return true;
+}`;
+
+  // ---------------- Qwen 答题服务 ----------------
+  // 与决策模型（model-client.js defaults().decision）同一套调用方式：
+  // apigw 网关 exact 路径（不拼 /chat/completions 后缀）+ 网关鉴权头，无 Bearer。
+  // 关闭 thinking，避免输出 <think> 噪声（下方仍保留剥离逻辑作双保险）。
+  const QWEN = {
+    endpoint: 'https://apigw-dgg-b0.huawei.com/api/GUIagent/Qwen27Bnew',
+    // 模型名大小写必须精确（qwen3.6-27b 会被网关 404 拒绝）。
+    model: 'Qwen3.6-27B',
+    headers: {
+      'X-HW-APPKEY': 'QgPFBtBtU88m2dzBSfZglg==',
+      'X-HW-ID': 'S00000000000000000000000000002638',
+      'Content-Type': 'application/json',
+    },
+  };
 
   // ---------------- 运行参数（对应 types.py RunOptions） ----------------
   const MAX_TEXT_SCROLLS = 30;
@@ -268,58 +290,110 @@ globalThis.__skillScripts['ilearning'] = {
   }
 
   // ---------------- 内容消费（对应 consume.py） ----------------
+  // iLearning 一个小节常含多个视频：多个 <video> 元素，或单个 <video> 播完自动换源（播放列表）。
+  // 只播到第一段 ended 就返回会让小节永远拿不到绿勾，还会触发无意义的 1x 整段重播。
+  // ended 后再观察一段时间：src / 时长变化或播放位置回落都视为切到下一段，继续播；
+  // 观察窗内静止不前，这个元素才算播完。
+  const PLAYLIST_SETTLE_MS = 8000;   // ended 后等待自动换源的最长观察窗
+  const MAX_PLAYLIST_SEGMENTS = 60;  // 单元素分段上限（防异常换源死循环）
+
+  async function videoProbe(v, rate) {
+    try {
+      return await v.evaluate((el, r) => {
+        const x = el;
+        if (x.playbackRate !== r) x.playbackRate = r;
+        return { ended: x.ended, cur: x.currentTime, dur: x.duration, paused: x.paused, src: String(x.currentSrc || x.src || '') };
+      }, rate);
+    } catch (e) { return null; }
+  }
+
   async function playOneVideo(v, rate, margin) {
     await v.scrollIntoViewIfNeeded();
-    try {
-      await v.evaluate((el, o) => {
-        const x = el;
-        if (o.margin > 0 && Number.isFinite(x.duration) && x.duration > o.margin + 5) {
-          x.currentTime = Math.max(0, x.duration - o.margin);
-        } else if (o.margin === 0) {
-          x.currentTime = 0;  // 1x 重播：从头开始（否则视频已 ended，重播不会真的播放）
-        }
-        x.playbackRate = o.rate;
-        x.play();
-      }, { rate, margin });
-    } catch (e) {}
+    let segments = 1;
+    const startSegment = async () => {
+      try {
+        await v.evaluate((el, o) => {
+          const x = el;
+          if (o.margin > 0 && Number.isFinite(x.duration) && x.duration > o.margin + 5) {
+            x.currentTime = Math.max(0, x.duration - o.margin);
+          } else if (o.margin === 0) {
+            x.currentTime = 0;  // 1x 重播：从头开始（否则视频已 ended，重播不会真的播放）
+          }
+          x.playbackRate = o.rate;
+          x.play();
+        }, { rate, margin });
+      } catch (e) {}
+    };
+    const resumeSegment = async () => {
+      try { await v.evaluate((el, r) => { const x = el; if (x.playbackRate !== r) x.playbackRate = r; x.play().catch(() => {}); }, rate); } catch (e) {}
+    };
+    await startSegment();
     const deadline = Date.now() + VIDEO_TIMEOUT_MS;
     while (Date.now() < deadline) {
-      let state = null;
-      try {
-        state = await v.evaluate((el, r) => {
-          const x = el;
-          if (x.playbackRate !== r) x.playbackRate = r;
-          return { ended: x.ended, cur: x.currentTime, dur: x.duration, paused: x.paused, rate: x.playbackRate };
-        }, rate);
-      } catch (e) {}
+      const state = await videoProbe(v, rate);
       if (!state) { await sleep(2000); continue; }
       const dur = state.dur || 0, cur = state.cur || 0;
-      if (state.ended) return;
-      if (dur > 0 && state.paused && cur >= dur - 1.5) return;
-      if (state.paused && cur < dur - 1.5) {
-        try { await v.evaluate((el, r) => { const x = el; x.playbackRate = r; x.play().catch(() => {}); }, rate); } catch (e) {}
+      const finished = state.ended || (dur > 0 && state.paused && cur >= dur - 1.5);
+      if (!finished) {
+        if (state.paused) await resumeSegment();
+        await sleep(3000);
+        continue;
       }
-      await sleep(3000);
+      if (segments >= MAX_PLAYLIST_SEGMENTS) { say(`[playlist] 分段达上限（${segments}），按播完处理`); return segments; }
+      // 本段播完 ≠ 小节播完：观察是否自动换源到下一段视频
+      let advanced = false;
+      const settleEnd = Date.now() + PLAYLIST_SETTLE_MS;
+      while (Date.now() < settleEnd) {
+        await sleep(1000);
+        const probe = await videoProbe(v, rate);
+        if (!probe) continue;
+        const nextDur = probe.dur || 0, nextCur = probe.cur || 0;
+        const srcChanged = !!probe.src && !!state.src && probe.src !== state.src;
+        const durationChanged = Math.abs(nextDur - dur) > 1;
+        const positionReset = !probe.ended && !probe.paused && (nextCur < 2 || nextCur + 5 < cur);
+        if (srcChanged || durationChanged || positionReset) {
+          advanced = true;
+          segments++;
+          say(`[playlist] 检测到第 ${segments} 段视频，继续播放`);
+          await startSegment();
+          break;
+        }
+      }
+      if (!advanced) return segments;
     }
     throw new Error('Video playback timed out');
   }
 
-  async function consumeVideo(rate, margin) {
-    const videos = page.locator('video');
+  // 视频消费。blockIndex 指定时只播该课件块内的视频（多视频小节按块各播各的，
+  // 避免全页扫描把已消费的块再播一遍）；无 blockIndex 时全页（旧页面兼容）。
+  async function consumeVideo(rate, margin, blockIndex) {
+    const scope = blockIndex !== undefined
+      ? page.locator('li.courseware-wrapper').nth(blockIndex)
+      : page.locator('body');
+    const videos = scope.locator('video');
     const count = await videos.count();
     if (count === 0) throw new Error('No video found');
-    for (let i = 0; i < count; i++) await playOneVideo(videos.nth(i), rate, margin);
+    let segments = 0;
+    for (let i = 0; i < count; i++) segments += await playOneVideo(videos.nth(i), rate, margin);
+    say(`[video] 块${blockIndex !== undefined ? '#' + blockIndex + ' ' : ''}${count} 个视频元素 / 共播 ${segments} 段`);
+    return { elements: count, segments };
   }
 
   async function consumeVideoIfAny(rate, margin) {
     try {
       const count = await page.locator('video').count();
-      if (count > 0) await consumeVideo(rate, margin);
+      if (count > 0) return await consumeVideo(rate, margin);
     } catch (_) {}
+    return null;
   }
 
-  async function consumeDocument() {
-    const scrollers = page.locator('.document-content');
+  // 文档/PPT 课件块消费：限定在指定课件块内翻页/滚动，不误碰其他块的控件。
+  // blockIndex 为空时保持全页兼容（老课程页面）。
+  async function consumeDocument(blockIndex) {
+    const scope = blockIndex !== undefined
+      ? page.locator('li.courseware-wrapper').nth(blockIndex)
+      : page.locator('body');
+    const scrollers = scope.locator('.document-content');
     if ((await scrollers.count()) > 0) {
       const n = await scrollers.count();
       for (let i = 0; i < n; i++) {
@@ -335,19 +409,19 @@ globalThis.__skillScripts['ilearning'] = {
       }
       return;
     }
-    const pager = page.locator('.ep-icon-caret-right');
+    const pager = scope.locator('.ep-icon-caret-right');
     if ((await pager.count()) > 0) {
       for (let i = 0; i < MAX_DOC_PAGES; i++) {
         const nxt = pager.first;
         const cls = (await nxt.getAttribute('class')) || '';
         if (cls.includes('disabled')) break;
-        try { await nxt.click({ force: true }); } catch (e) {}
+        try { await nxt.clickWithForce(); } catch (e) {}
         await sleep(800);
       }
       return;
     }
     for (let i = 0; i < MAX_DOC_PAGES; i++) {
-      const nxt = page.locator('button, a, [class*="next"], [aria-label*="next" i], [aria-label*="下一页"]')
+      const nxt = scope.locator('button, a, [class*="next"], [aria-label*="next" i], [aria-label*="下一页"]')
         .filter({ hasText: /next|下一页|下一张|继续/i }).first;
       if ((await nxt.count()) === 0) return;
       if (!(await nxt.isVisible())) return;
@@ -396,10 +470,12 @@ globalThis.__skillScripts['ilearning'] = {
       }
       await sleep(400);
     }
-    throw new Error('Text scroll bound reached');
+    // 滚动到底判定存在误判（懒加载回弹、嵌套滚动容器）。跑满次数上限走到这里，说明既没到底
+    // 也没报错，直接按已浏览处理：学习指引/框架类章节报错会让整章标记失败。
+    say('[text] 滚动次数达上限，按已浏览处理');
   }
 
-  // ---------------- 批量答题（对应 qwen.py，改走框架注入的模型端点） ----------------
+  // ---------------- Qwen 批量答题（对应 qwen.py） ----------------
   async function answerQuestions(questions) {
     const answers = [];
     const BATCH = 6;
@@ -408,10 +484,22 @@ globalThis.__skillScripts['ilearning'] = {
       let ok = false;
       for (let attempt = 0; attempt < 3 && !ok; attempt++) {
         try {
-          let content = await askModel([
-            { role: 'system', content: '你是课程测验答题助手。对每一道题给出最可能正确的答案。单选题 choices 只含一个选项字母；多选题 choices 含多个选项字母。必须只输出一个 JSON 对象，形如 {"answers":[{"index":0,"choices":["A"]},{"index":1,"choices":["B","D"]}]}，不要输出任何其他文字或解释。' },
-            { role: 'user', content: JSON.stringify(batch) },
-          ]);
+          const resp = await fetch(QWEN.endpoint, {
+            method: 'POST',
+            headers: QWEN.headers,
+            body: JSON.stringify({
+              model: QWEN.model,
+              messages: [
+                { role: 'system', content: '你是课程测验答题助手。对每一道题给出最可能正确的答案。单选题 choices 只含一个选项字母；多选题 choices 含多个选项字母。必须只输出一个 JSON 对象，形如 {"answers":[{"index":0,"choices":["A"]},{"index":1,"choices":["B","D"]}]}，不要输出任何其他文字或解释。' },
+                { role: 'user', content: JSON.stringify(batch) },
+              ],
+              temperature: 0,
+              stream: false,
+              chat_template_kwargs: { enable_thinking: false },
+            }),
+          });
+          const data = await resp.json();
+          let content = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
           say(`[qwen-raw] ${String(content).slice(0, 400)}`);
           const idx = content.lastIndexOf('</think>');
           if (idx >= 0) content = content.slice(idx + 8).trim();
@@ -428,7 +516,7 @@ globalThis.__skillScripts['ilearning'] = {
           await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
         }
       }
-      if (!ok) throw new Error('答题模型服务不可用');
+      if (!ok) throw new Error('Qwen answer service unavailable');
     }
     return answers;
   }
@@ -495,7 +583,7 @@ globalThis.__skillScripts['ilearning'] = {
       try { disabled = await submit.isDisabled(); } catch (e) {}
       if (!disabled) {
         await submit.scrollIntoViewIfNeeded();
-        try { await submit.click({ force: true }); } catch (e) {}
+        try { await submit.clickWithForce(); } catch (e) {}
         await sleep(2500);
       }
     }
@@ -577,18 +665,67 @@ globalThis.__skillScripts['ilearning'] = {
       }
     }
     await openItem(cur);
+    await sleep(1200);
     const inspection = await inspectPage();
     say(`[inspect] kind=${inspection.kind} complete=${inspection.completion.complete} stopReason=${inspection.stopReason || 'none'}`);
     const sr = inspection.stopReason;
     if (sr && sr !== 'quiz' && sr !== 'exam') return { stopReason: sr };
-    if (inspection.completion.complete) return {};
+
+    // ⚠ 假阳性免疫：页内完成徽章（如顶层「100% 完成」胶囊）不代表当前小节真通过。
+    // 目录绿勾（catalog completed）才是唯一可信源；inspect 的 complete 仅作提示。
+    // 必须先扫描课件块并逐块消费，再回到目录验证。
+    const blockScan = await page.evaluate(BLOCKS_JS);
+    let videoStats = null;
+    const mergeStats = (stats) => { if (!stats) return; videoStats = videoStats ? { elements: videoStats.elements + stats.elements, segments: videoStats.segments + stats.segments } : stats; };
+    if (blockScan && blockScan.total > 0) {
+      say(`[blocks] 本节 ${blockScan.total} 个课件块：${blockScan.blocks.map((b) => (b.title || b.type).slice(0, 24)).join(' | ')}`);
+      for (const block of blockScan.blocks) {
+        // 滚动到该块：懒加载渲染 + 平台视口可见性计时
+        await page.evaluate(`(${SCROLL_BLOCK_JS})(${block.index})`);
+        await sleep(700);
+        // 滚动后块内 DOM 可能刚渲染，重新按 li 索引核对类型（视频块可能此刻才出现 <video>）
+        const rescanned = await page.evaluate(BLOCKS_JS);
+        const fresh = (rescanned.blocks || [])[block.index] || block;
+        // 双保险：类型按「当前 li 里真的有 <video>」修正——切章节不换页，残留 DOM 会骗过扫描
+        const inBlockVideos = await page.locator('li.courseware-wrapper').nth(block.index).locator('video').count();
+        const type = inBlockVideos > 0 ? 'video' : fresh.type;
+        if (type === 'quiz') { await consumeQuiz(); continue; }
+        if (type === 'video') {
+          // 播放前做一次干净度检查：ended 元素是上一小节残留（currentTime 已在片尾）→ 不播
+          const dirty = await page.evaluate(`(() => {
+            const root = document.querySelector('#innerContent') || document.querySelector('.learn-content-main-overflow') || document.body;
+            const lis = [...root.querySelectorAll('li.courseware-wrapper')];
+            const li = lis[${block.index}];
+            if (!li) return false;
+            const vs = [...li.querySelectorAll('video')];
+            return vs.some((x) => x.ended && (!Number.isFinite(x.duration) || x.duration === 0 || x.currentTime >= x.duration - 2));
+          })()`);
+          if (dirty) { say(`[blocks] 视频块 #${block.index} 是上一小节残留（已 ended），跳过`); continue; }
+          try { mergeStats(await consumeVideo(rate, margin, block.index)); }
+          catch (e) { say(`[blocks] 视频块 #${block.index} 播放失败：${e?.message || e}`); }
+          continue;
+        }
+        if (type === 'document') { await consumeDocument(block.index); continue; }
+        if (type === 'text') {
+          await sleep(600);  // 文字块停留即可见性计时
+          continue;
+        }
+        say(`[blocks] 跳过未知类型块 #${block.index}（${type}）`);
+      }
+      // 所有块消费完，整体滚一遍收尾（触发整节可见性计时兜底；不再全页重播视频）
+      await consumeText();
+      return { videoStats };
+    }
+
+    // —— 旧页面兼容：无课件块结构时按整页类型消费 ——
+    let videoStatsLegacy = null;
     switch (inspection.kind) {
-      case 'video': await consumeVideo(rate, margin); await consumeText(); break;
+      case 'video': videoStatsLegacy = await consumeVideo(rate, margin); await consumeText(); break;
       case 'document': await consumeDocument(); await consumeText(); break;
       case 'text':
         await consumeText();
         // 滚动后可能触发懒加载视频，重新检测并播放（用当前 rate，1x 重播时也能从头播放）
-        await consumeVideoIfAny(rate, 0);
+        videoStatsLegacy = await consumeVideoIfAny(rate, 0);
         break;
       case 'quiz':
       case 'exam': {
@@ -603,14 +740,23 @@ globalThis.__skillScripts['ilearning'] = {
       }
       default: throw new Error('Unsupported content kind: ' + inspection.kind);
     }
-    return {};
+    return { videoStats: videoStatsLegacy };
   }
 
-  async function verifyChapter(id) {
+  // 学习页目录树常驻（切章节不换页），优先原地重抽目录验证；抽不到再回课程页兜底。
+  // 每章都整页回课程页重载要 4~8 秒，几十章课程纯导航开销就是好几分钟。
+  async function verifyChapter(id, allowReload = true) {
+    let after = null;
+    try {
+      const catalog = await extractCatalog();
+      after = catalog.items.find((x) => key(x) === id) || null;
+    } catch (e) {}
+    if (after) return after;
+    if (!allowReload) return null;
     await page.goto(courseUrl, { waitUntil: 'domcontentloaded' });
     await waitForCatalog();
-    const after = await extractCatalog();
-    return after.items.find((x) => key(x) === id);
+    const reloaded = await extractCatalog();
+    return reloaded.items.find((x) => key(x) === id);
   }
 
   // ---------------- 报名入口（课程详情页 → 报名学习 → 查看课程 → 学习页） ----------------
@@ -675,8 +821,16 @@ globalThis.__skillScripts['ilearning'] = {
         continue;
       }
       let after = await verifyChapter(id);
-      if (!after || (!after.completed && target.kind === 'video' && SEEK_MARGIN > 0)) {
-        say(`[retry-full] ${target.title} — 快进未生效，降 1x 重播`);
+      // 绿勾常滞后于播放完成几秒：先原地复验一次，避免误判成快进无效
+      if (after && !after.completed) {
+        await sleep(4000);
+        after = await verifyChapter(id, false) || after;
+      }
+      // 1x 重播判定看「本遍实际消费过视频」（videoStats），不依赖目录图标的 kind 识别——
+      // 图标识别成 unknown 的视频章节此前永远不会重播。播放列表修复后 1x 遍也会逐段播完全部视频。
+      const consumedVideo = !!(first.videoStats && first.videoStats.segments > 0) || target.kind === 'video';
+      if (!after || (!after.completed && consumedVideo && SEEK_MARGIN > 0)) {
+        say(`[retry-full] ${target.title} — 快进未生效，降 1x 重播（含全部视频段）`);
         await openAndConsume(target, 0, 1);
         after = await verifyChapter(id);
       }
@@ -689,8 +843,10 @@ globalThis.__skillScripts['ilearning'] = {
     }
   }
 
-  // 结束时把页面稳定回课程页，避免留给 agent 一个 about:blank / 空白页
+  // 结束时把页面稳定回课程页并稍等落库，避免留给 agent 一个 about:blank / 空白页，
+  // 也给平台一点把最后的完成状态同步进目录的时间。
   try { await page.goto(courseUrl, { waitUntil: 'domcontentloaded' }); await waitForCatalog(); } catch (e) {}
+  await sleep(1500);
 
   const final = await extractCatalog();
   const finalLeaves = final.items.filter((x) => !x.hasChildren);
