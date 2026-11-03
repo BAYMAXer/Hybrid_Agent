@@ -303,10 +303,17 @@ globalThis.__skillScripts['ilearning'] = {
       return await v.evaluate((el, r) => {
         const x = el;
         if (x.playbackRate !== r) x.playbackRate = r;
-        return { ended: x.ended, cur: x.currentTime, dur: x.duration, paused: x.paused, src: String(x.currentSrc || x.src || '') };
+        return { ended: x.ended, cur: x.currentTime, dur: x.duration, paused: x.paused, src: String(x.currentSrc || x.src || ''),
+          readyState: x.readyState, rateNow: x.playbackRate };
       }, rate);
     } catch (e) { return null; }
   }
+
+  const mmss = (s) => {
+    if (!Number.isFinite(s) || s <= 0) return '--:--';
+    const t = Math.round(s);
+    return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0');
+  };
 
   async function playOneVideo(v, rate, margin) {
     await v.scrollIntoViewIfNeeded();
@@ -328,16 +335,54 @@ globalThis.__skillScripts['ilearning'] = {
     const resumeSegment = async () => {
       try { await v.evaluate((el, r) => { const x = el; if (x.playbackRate !== r) x.playbackRate = r; x.play().catch(() => {}); }, rate); } catch (e) {}
     };
+    // 播放器大按钮：自动播放被拦、或播放器自己暂停时，只有点它才真的动起来。
+    const clickPlayButton = async () => {
+      for (const sel of ['.vjs-big-play-button', '[class*="big-play"]', '[class*="play-btn"]', '[class*="playBtn"]', '[aria-label*="播放"]', '[title*="播放"]']) {
+        try {
+          const btn = page.locator(sel).first;
+          if ((await btn.count()) > 0 && (await btn.isVisible())) { await btn.click(); return true; }
+        } catch (e) {}
+      }
+      return false;
+    };
     await startSegment();
+    const first = await videoProbe(v, rate);
+    const totalDur = first?.dur || 0;
+    say(`[video] 开始播放：时长 ${mmss(totalDur)}，${rate}x${totalDur > 0 ? '（约 ' + mmss(totalDur / Math.max(rate, 1)) + ' 播完）' : '（时长未就绪）'}`);
     const deadline = Date.now() + VIDEO_TIMEOUT_MS;
+    let lastCur = -1, lastMoveAt = Date.now(), lastLogAt = Date.now(), stalls = 0, noMetaSince = 0;
     while (Date.now() < deadline) {
       const state = await videoProbe(v, rate);
       if (!state) { await sleep(2000); continue; }
       const dur = state.dur || 0, cur = state.cur || 0;
       const finished = state.ended || (dur > 0 && state.paused && cur >= dur - 1.5);
       if (!finished) {
+        // 时长一直读不到（源没加载/被拦）也不能傻等 4 小时
+        if (!(dur > 0)) {
+          noMetaSince = noMetaSince || Date.now();
+          if (Date.now() - noMetaSince > 30000) {
+            throw new Error(`视频元数据 30 秒未就绪（readyState=${state.readyState}，paused=${state.paused}），可能被浏览器拦截或播放器未加载`);
+          }
+        } else noMetaSince = 0;
+        // 每 15 秒报一次进度：长时间没有输出会被当成卡死（19:13-19:15 就是这么被人工取消的）
+        if (Date.now() - lastLogAt > 15000) {
+          lastLogAt = Date.now();
+          const pct = dur > 0 ? ' ' + Math.floor((cur / dur) * 100) + '%' : '';
+          say(`[video] 播放中 ${mmss(cur)}/${mmss(dur)}${pct}${state.paused ? '（已暂停）' : ''} 速率 ${state.rateNow}x`);
+        }
+        if (cur > lastCur + 0.4) { lastCur = cur; lastMoveAt = Date.now(); stalls = 0; }
         if (state.paused) await resumeSegment();
-        await sleep(3000);
+        if (Date.now() - lastMoveAt > 20000) {
+          stalls++;
+          say(`[video] 位置停在 ${mmss(cur)}/${mmss(dur)} 已 20 秒（第 ${stalls} 次），尝试重新播放`);
+          await resumeSegment();
+          if (!(await clickPlayButton())) say('[video] 没找到播放器大按钮，只重发了 play()');
+          if (stalls >= 3) {
+            throw new Error(`视频停在 ${mmss(cur)}/${mmss(dur)} 不动（readyState=${state.readyState}，paused=${state.paused}，实际速率 ${state.rateNow}x），可能被浏览器拦截自动播放或播放器需要人工点击`);
+          }
+          lastMoveAt = Date.now();
+        }
+        await sleep(5000);
         continue;
       }
       if (segments >= MAX_PLAYLIST_SEGMENTS) { say(`[playlist] 分段达上限（${segments}），按播完处理`); return segments; }
@@ -357,6 +402,7 @@ globalThis.__skillScripts['ilearning'] = {
           segments++;
           say(`[playlist] 检测到第 ${segments} 段视频，继续播放`);
           await startSegment();
+          lastLogAt = Date.now();
           break;
         }
       }
