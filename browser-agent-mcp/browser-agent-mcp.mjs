@@ -38,6 +38,17 @@ const FALLBACK_PORTS = (process.env.BAGENT_WS_PORTS || '17901')
 const WS_PATH = '/ws';
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const SERVER_INFO = { name: 'browser-agent', version: '0.2.0' };
+// 客户端会把这段文字并进系统提示（dsh-mcp-client：server instructions join the system
+// prompt），因此它比任何技能描述都早、都稳——放不住"必须先读技能"这类硬约束，只放
+// 调用协议本身。
+const SERVER_INSTRUCTIONS = [
+  '本服务把网页任务交给用户真实 Chrome 里已登录的扩展执行。调用协议：',
+  '1) start_browser_flow 的 raw_user_message 逐字复制用户本轮原话，禁止润色/缩写/翻译/手工换算相对时间；用户给了链接就原样放进 source_urls，原话里也保留。',
+  '2) 返回 kind=pending 后继续调 wait_browser_flow（默认 240s，大文件下载可多轮等待）。',
+  '3) kind=needs_user_input 时把 waiting 原因转述给用户，用户回复后用 continue_browser_flow 传其原话恢复。',
+  '4) kind=complete_text 时把 answer 原样转达，不要删掉末尾的「文件已保存到：<路径>」。',
+  '详细判定规则见技能 browser-web-tasks；任务是一次完整的网页操作就一次 start，不要拆成多次调用。',
+].join('\n');
 const STARTED_AT = Date.now();
 // 插件未连接时是否自动打开浏览器（默认开启；设 AUTO_LAUNCH_CHROME=0/false/no 可关）
 const AUTO_LAUNCH_CHROME = !['0', 'false', 'no'].includes(String(process.env.AUTO_LAUNCH_CHROME || '').toLowerCase());
@@ -780,12 +791,13 @@ const TOOLS = [
   {
     name: 'start_browser_flow',
     description: '向浏览器 Agent 提交一个自然语言任务，由用户 Chrome 里已登录的扩展去执行（后台新标签或当前页）。' +
-      '调用后通常返回 kind=pending，需要继续调用 wait_browser_flow 等待结果。',
+      '调用后通常返回 kind=pending，需要继续调用 wait_browser_flow 等待结果。' +
+      'raw_user_message 必须是用户原话，不要替换成你自己归纳的任务描述。',
     inputSchema: {
       type: 'object',
       properties: {
-        raw_user_message: { type: 'string', description: '完整自然语言需求（要做什么，1~10000 字）。' },
-        source_urls: { type: 'array', items: { type: 'string' }, description: '起始页面链接（可选，取第一个作为后台任务起始页）。' },
+        raw_user_message: { type: 'string', description: '用户本轮的完整原话（1~10000 字）。逐字复制：不改写、不缩写、不翻译、不把「明天下午两点」换算成日期，也不要去掉其中的链接。' },
+        source_urls: { type: 'array', items: { type: 'string' }, description: '用户消息里出现的 http(s) 链接，原样收录（起点取第一个）。用户给了链接就必须传，且原话里同样保留。' },
         scope: { type: 'string', enum: ['new_tab', 'current'], description: 'new_tab=后台新标签执行（默认，不打扰当前浏览）；current=在当前授权页执行。' },
         observation_mode: { type: 'string', enum: ['auto', 'dom', 'gui'], description: '观测模式：dom=只用 DOM（后台标签页默认，最稳）；auto=每步截图后选取；gui=强制截图（要求页面可见）。' },
         target: TARGET_PROP,
@@ -895,7 +907,7 @@ function writeJson(obj) { process.stdout.write(JSON.stringify(obj) + '\n'); }
 async function dispatch(method, params) {
   switch (method) {
     case 'initialize':
-      return { protocolVersion: params && params.protocolVersion ? params.protocolVersion : '2024-11-05', capabilities: { tools: {} }, serverInfo: SERVER_INFO };
+      return { protocolVersion: params && params.protocolVersion ? params.protocolVersion : '2024-11-05', capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: SERVER_INSTRUCTIONS };
     case 'tools/list':
       return { tools: TOOLS };
     case 'tools/call': {
