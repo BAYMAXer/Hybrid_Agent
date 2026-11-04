@@ -277,7 +277,7 @@ class AgentLoop {
   const revision=t.revision||0,o=C.assertObservation(args.observation);P.assertCurrent(t,revision);
   this.memory.initialize(t);
   if(Date.now()>=t.deadline){t.state='waiting_user';t.waiting_reason='任务总时间预算已耗尽。';return this.public(t);}
-  if(!t.plan){t.plan=await this.planner.createPlan(t,null);P.assertCurrent(t,revision);t.planStepIndex=0;await this.save();}
+  if(!t.plan){t.plan=await this.planner.createPlan(t,null);P.assertCurrent(t,revision);t.planStepIndex=0;t.finishActions=0;await this.save();}
   t.plan=C.migratePlan(t.plan,{instruction:t.instruction,requiresDownload:t.requires_download});
   t.visited_urls=[...new Set([...(t.visited_urls||[]),o.url])].slice(-100);
   // 登录/单点认证墙：被 SSO 弹到 iauth/passport 等页面时，必须停下来让用户登录，不能在登录页继续点
@@ -370,6 +370,13 @@ class AgentLoop {
    if(t.last_result?.value_mismatch===true)hints.push('上一次输入没有真正落值：输入框最终值与你输入的目标值不一致。改用 browser_type 重新输入一次（日期 YYYY-MM-DD、时间 HH:mm），输入后必须回车或用 page 的 change/失焦让组件收下值，再回读输入框确认。');
    const pageError=P.pageValidationError(o);
    if(pageError)hints.push(`页面当前存在校验错误：「${pageError}」。不要重复点提交按钮：先逐项核对主题、开始日期、开始时间、结束日期、结束时间，尤其确认日期/时间是否真的写进了控件（只看到输入框文本不足以证明），修正后再提交。`);
+   // 计划子目标全过但必需下载还没回执时，route 已经进了 finish：模型很容易以为该收尾，
+   // 或者乱猜下载按钮（2056416f 连点 n10/n12）。把「还缺什么」直接说明白。
+   if(route.mode==='finish'){
+    const needDownload=(t.plan?.completion?.criteria||[]).some(c=>c.required&&c.kind==='download');
+    if(needDownload&&!BrowserAgentDownloads.evaluate({},t.downloads,t.task_id).downloadIds.length)
+     hints.push('计划里的子目标都已独立通过，但任务要求的下载回执还没有：现在声明完成会被拒绝。必须真的触发一次文件下载（点页面上的下载/PDF 按钮，或 browser_navigate 到 PDF 直链），下载记录里出现文件才算完成。');
+   }
    if(!budget.length)return hints.length?hints.join(' '):null;
    budget.sort((a,b)=>(b[1]?.count||0)-(a[1]?.count||0));
    const [ref,entry]=budget[0];
@@ -416,7 +423,17 @@ class AgentLoop {
      }
     }
     else if(typeof d?.wait_user!=='string'){
-     if(route.mode==='finish')throw fail('invalid_decision','finish 模式下既无 finish 也无 wait_user：'+JSON.stringify(d).slice(0,200));
+     // 计划子目标全过 ≠ 任务完成。2056416f：PDF 预览页已经打开（step 3 的 doneWhen 写的是
+     // 「开始下载或打开 PDF 预览页」），子目标判过 → route 进 finish，但下载回执还是 0，模型
+     // 只能继续点下载按钮。以前这里直接判 invalid_decision，而 route 在重试循环外算好不会变，
+      // 4 次重试全是同一个错误 → 必然暂停，人工续跑也必然再卡。改成有限次放行动作，让模型
+      // 自己把收尾做完；超过上限仍按协议拒绝。
+     if(route.mode==='finish'){
+      const used=t.finishActions|0;
+      if(used>=6)throw fail('invalid_decision','收尾阶段已放行 '+used+' 次动作仍未结束（finish 模式下既无 finish 也无 wait_user）：'+JSON.stringify(d).slice(0,200));
+      t.finishActions=used+1;
+      this.emit('planning','计划子目标已全部独立通过，本次决策仍是动作（'+String(d.tool||'')+'）：收尾阶段放行第 '+(used+1)+' 次，执行后重新观察。');
+     }
      this.validateAction(t,o,d);
      // 同一目标已经点了 2 次且页面毫无变化：直接拒绝这次决策，逼模型换动作，而不是再点一次。
      const prior=t.clickBudget?.[String(d.arguments?.target||'')];
@@ -484,7 +501,7 @@ class AgentLoop {
   const remaining=next.steps.filter(step=>!retained.some(old=>old.goal.trim().toLowerCase()===step.goal.trim().toLowerCase()));
   if(!remaining.length||retained.length+remaining.length>32)return false;
   next.steps=[...retained,...remaining.map((step,i)=>({...step,id:`repair-${next.revision}-${i+1}`}))];
-  t.plan=C.validatePlan(next);t.planStepIndex=retained.length;t.replanCount=(t.replanCount||0)+1;t.pending_action=null;t.state='running';t.reviewPending=false;t.repeatCount=0;t.judgeRechecks={};
+  t.plan=C.validatePlan(next);t.planStepIndex=retained.length;t.replanCount=(t.replanCount||0)+1;t.pending_action=null;t.state='running';t.reviewPending=false;t.repeatCount=0;t.judgeRechecks={};t.finishActions=0;
   this.progress.delete(t.task_id);
   const keep=new Set(retained.map(step=>step.id));t.checkpoints=(t.checkpoints||[]).filter(check=>keep.has(check.stepId));t.acceptedSteps=Object.fromEntries(Object.entries(t.acceptedSteps||{}).filter(([id])=>keep.has(id)));
   // 重规划给同名步骤换了新 id：已核实的目标不能凭空作废。否则终验一直判「仍有前置任务
