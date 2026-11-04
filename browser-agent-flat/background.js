@@ -27,6 +27,10 @@ async function flushProjectContexts(){
  for(const context of contexts.values())await persistProjectContext(clone(context));
 }
 const STORE = 'browserAgentSessionV1';
+// storage.session 在扩展被重载/浏览器重启后会被清空，而 storage.local 会落盘；
+// 两者对不上时就能断定「后台重启 + 状态丢失」，否则永远只能猜（55e4cf86 就是这样）。
+const ACTIVE_MARKER = 'browserAgentActiveTaskV1';
+let saveMarker = null;
 const POPUP_ORIGINS_KEY = 'browserAgentPopupOrigins';
 const MODEL_PROFILES_KEY='browserAgentModelProfilesV1';
 const modelProfileCache=new Map();
@@ -264,7 +268,13 @@ function save() {
   const compact=c=>terminal.has(c?.task?.state)&&!c.task.archived&&persistedTerminals.get(c.task.task_id)!==projectContextSignature(c)?clone(c):BrowserAgentProjectLogs.sessionContext(c);
   const sessionState=()=>({state:compact(s),token:credential,tabContexts:Object.fromEntries(Object.entries(tabContexts).map(([id,c])=>[id,compact(c)])),viewTabId,panelIdentity:{panelTabId,panelTabUrl,panelTabTitle,panelWindowId},downloadWindows:clone(downloadWindows)});
   const op = storageQueue.then(async()=>{await chrome.storage.session.set({[STORE]:{state:value,token:credential,tabContexts:contexts,viewTabId,panelIdentity:{panelTabId,panelTabUrl,panelTabTitle,panelWindowId},downloadWindows:clone(downloadWindows)}});
-   try{await persistProjectContext(value);await chrome.storage.session.set({[STORE]:sessionState()});}
+   try{await persistProjectContext(value);await chrome.storage.session.set({[STORE]:sessionState()});
+    const liveTask=value.task&&!terminal.has(value.task.state)?value.task.task_id:null;
+    if(liveTask&&(!saveMarker||saveMarker.id!==liveTask||Date.now()-saveMarker.at>60000)){
+      saveMarker={id:liveTask,at:Date.now()};
+      void chrome.storage.local.set({[ACTIVE_MARKER]:{task_id:liveTask,url:String(value.tabUrl||'').slice(0,200),at:new Date().toISOString()}}).catch(()=>{});
+    }else if(!liveTask&&saveMarker){saveMarker=null;void chrome.storage.local.remove(ACTIVE_MARKER).catch(()=>{});}
+   }
    catch(error){taskRecords.client.state={...taskRecords.client.state,status:'unavailable',message:'写入项目日志失败；已暂停任务，防止执行过程丢失。'};
     const current=s.task?.task_id===value.task?.task_id?s:Object.values(tabContexts).find(c=>c.task?.task_id===value.task?.task_id);
     if(current&&!terminal.has(current.task?.state)){if(current===s){generation++;interruptLocal();}else localRuntime.interrupt(current.task.task_id,{receipt:current.result});notePause('PROJECT_LOG_WRITE_FAILED',taskRecords.status.message,current);}
@@ -934,7 +944,7 @@ function schedule(delay = 0) {
   timer = setTimeout(()=>{timer=null;void pump();},delay);
 }
 executor.check = () => { if (!s || s.paused || s.cancelRequested || !s.connected) throw Error('Local execution is disarmed.'); };
-const ready = (async()=>{
+const readyInit = (async()=>{
   await localRuntime.load();
   await chrome.storage.session.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
   await chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
@@ -984,6 +994,15 @@ const ready = (async()=>{
       log('warning','插件后台被浏览器回收后重启：进行中的执行已失效，任务暂停。点「继续」会先核对已提交的结果再接着做，不会重放动作。');
     }
   }
+  // 内存状态没了但标记还在：说明扩展被重载或浏览器重启，任务无法自动续跑。
+  try{
+    const marker=(await chrome.storage.local.get(ACTIVE_MARKER))[ACTIVE_MARKER];
+    if(marker?.task_id&&(!s.task||s.task.task_id!==marker.task_id)){
+      const shortId=String(marker.task_id).slice(0,8);
+      log('boot','后台重启后内存中的任务状态已丢失（扩展被重载或浏览器重启），任务 '+shortId+' 停在 '+(marker.at||'未知')+'；无法自动续跑，请重新发起任务。');
+      if(!s.task){s.paused=true;if(!terminal.has(s.state))s.state='paused';}
+    }
+  }catch(_){}
   try{await taskRecords.initialize();for(const context of [s,...Object.values(tabContexts)])if(context.task?.archived){const record=await taskRecords.get(context.task.task_id);if(record){context.task=record.task;context.instruction=record.task.instruction||'';context.log=record.log||[];context.ledger=record.ledger||{};}}await flushProjectContexts();}catch{}
   // 浏览器/后台刚被回收重启时，native host 还在拉起，第一次 flush 很可能失败；
   // 那样「为什么停了」就只留在面板、不落到记录里（记录 4ea95245 就是这么断的）。
@@ -1003,6 +1022,13 @@ const ready = (async()=>{
   // 自动续跑：重启后没有挂起的定时器，pump 不会被任何事件唤醒，必须自己踢一脚。
   if(autoSkillResume){try{executor.invalidate();}catch(_){}schedule(1200);}
 })();
+// 初始化任何一步抛错（storage 配额、native host 冷启动等）都会让 ready 直接 reject，
+// 后续所有 handler 都在半初始化状态里跑，而且什么都不会写进记录。这里兜住并重试补写。
+const ready = readyInit.catch(async(error)=>{
+  const reason=(error?.message||String(error)).slice(0,200);
+  try{ s.paused=true; if(!terminal.has(s.state))s.state='paused'; s.errorCode='BOOT_FAILED'; s.error='后台启动失败：'+reason+'；已暂停，请点「继续」重试。'; log('error',s.error); }catch(_){}
+  for(let i=0;i<8;i++){ try{ await new Promise(r=>setTimeout(r,3000)); await taskRecords.initialize(); await flushProjectContexts(); break; }catch(_){} }
+});
 // Only one newly created foreground child of this exact click may inherit the task.
 async function beginCausalTabWindow(action,run){
   if(!['browser_click','browser_visual_click','browser_double_click','browser_visual_double_click','browser_press_key'].includes(action.tool)||!chrome.tabs.onCreated)return null;
