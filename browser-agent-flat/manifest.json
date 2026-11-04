@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Browser Agent",
-  "version": "0.15.118",
+  "version": "0.15.119",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",

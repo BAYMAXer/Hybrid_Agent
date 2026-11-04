@@ -2,7 +2,7 @@
 (() => {
 'use strict';
 const P=BrowserAgentPolicy,C=BrowserAgentContracts;
-const fail=code=>Object.assign(Error(code),{safeCode:code});
+const fail=(code,detail)=>Object.assign(Error(detail?code+' '+String(detail).slice(0,240):code),{safeCode:code});
 class AgentLoop {
  constructor({modelsForTask,planner,memory,context,finishService,emit=()=>{},save=async()=>{},publicTask}){
   Object.assign(this,{models:modelsForTask,planner,memory,context,finishService,emit,save,public:publicTask});
@@ -385,11 +385,11 @@ class AgentLoop {
     const links=[...new Set([...P.relevantNavigationLinks(t,t.instruction),(P.observedLinks?P.observedLinks(o):[])])];
     return links.filter(url=>{try{return (t.allowed_origins||[]).includes('*')||(t.allowed_origins||[]).includes(new URL(url).origin);}catch{return false;}}).slice(0,5);
   }catch{return [];}})();
-  for(let attempt=0;attempt<3;attempt++){
+  for(let attempt=0;attempt<4;attempt++){
    try{
     d=await this.context.decide(t,o,route,input);P.assertCurrent(t,revision);
     if(d?.finish===true){
-     if(typeof d.answer!=='string'||!d.answer.trim())throw fail('invalid_decision');
+     if(typeof d.answer!=='string'||!d.answer.trim())throw fail('invalid_decision','finish 缺 answer：'+JSON.stringify(d).slice(0,200));
      // 计划里还有未完成的步骤时不允许声明完成：模型经常在第 3、5 步就 finish，
      // 整任务验收只能判证据不足（1d1523cd 就是这样卡在 waiting_user 的）。
      // 同一个未完成步骤只拦一次，避免模型反复 finish 造成死循环。
@@ -416,7 +416,7 @@ class AgentLoop {
      }
     }
     else if(typeof d?.wait_user!=='string'){
-     if(route.mode==='finish')throw fail('invalid_decision');
+     if(route.mode==='finish')throw fail('invalid_decision','finish 模式下既无 finish 也无 wait_user：'+JSON.stringify(d).slice(0,200));
      this.validateAction(t,o,d);
      // 同一目标已经点了 2 次且页面毫无变化：直接拒绝这次决策，逼模型换动作，而不是再点一次。
      const prior=t.clickBudget?.[String(d.arguments?.target||'')];
@@ -424,12 +424,13 @@ class AgentLoop {
     }
     break;
    }catch(error){P.assertCurrent(t,revision);
-    if(error.safeCode==='repeated_target'&&attempt===2){
+    if(error.safeCode==='repeated_target'&&attempt===3){
      t.state='waiting_user';t.pending_action=null;
      t.waiting_reason=`目标 ${String(d?.arguments?.target||'')} 连续被点击且页面没有任何变化，已停止重复点击。该控件可能需要先展开菜单/先滚动到可见，或应在输入框直接输入值；请人工确认页面后继续。`;
      return this.public(t);
     }
-    if(attempt===2||!['invalid_decision','invalid_json','unobserved_navigation','repeated_target','target_name_mismatch','form_error_pending','finish_with_pending_step','finish_without_download'].includes(error.safeCode))throw error;
+    if(attempt>=3||!['invalid_decision','invalid_json','unobserved_navigation','repeated_target','target_name_mismatch','form_error_pending','finish_with_pending_step','finish_without_download'].includes(error.safeCode))throw error;
+    this.emit('planning','第 '+(attempt+1)+' 次决策未通过校验（'+error.safeCode+'），已带上修正提示重试');
     input.format_feedback=error.safeCode==='target_name_mismatch'
      ?{error:'target_name_mismatch',instruction:`ref=${error.detail?.ref} 指向的控件实际名称是「${error.detail?.actual}」，与这次决策声称的「${error.detail?.claimed}」不一致。请重新核对该控件名称/href 后再决定；要找的是「${error.detail?.claimed}」，不要点这个 ref。`}
      :error.safeCode==='form_error_pending'
@@ -533,9 +534,9 @@ class AgentLoop {
   t.state='waiting_user';t.waiting_reason=verdict.reason||'独立终验仍不确定，请检查结果。';t.outcome={answer,verification_status:verdict.status==='passed'?'unknown':verdict.status};return this.public(t);
  }
  validateAction(t,o,d){
-  const schema=t.schemas[d?.tool];if(!schema||!d.arguments||typeof d.arguments!=='object'||Array.isArray(d.arguments))throw fail('invalid_decision');
-  if(['browser_switch_tab','browser_close_tab'].includes(d.tool)&&!(o.task_tabs||[]).some(tab=>(tab.tab_id??tab.id)===d.arguments.tab_id))throw fail('invalid_decision');
-  if(['browser_navigate','browser_new_tab'].includes(d.tool)){let u;try{u=new URL(d.arguments.url);}catch{throw fail('invalid_decision');}if((!t.allowed_origins.includes('*')&&!t.allowed_origins.includes(u.origin))||!['http:','https:'].includes(u.protocol)||u.username||u.password)throw fail('invalid_decision');if(!P.knownNavigation(t,o,u.href)){const error=fail('unobserved_navigation');error.detail={url:String(u.href||'').slice(0,300)};throw error;}}
+  const schema=t.schemas[d?.tool];if(!schema||!d.arguments||typeof d.arguments!=='object'||Array.isArray(d.arguments))throw fail('invalid_decision','tool='+String(d?.tool)+' 不在可用工具里或参数不是对象：'+JSON.stringify(d).slice(0,200));
+  if(['browser_switch_tab','browser_close_tab'].includes(d.tool)&&!(o.task_tabs||[]).some(tab=>(tab.tab_id??tab.id)===d.arguments.tab_id))throw fail('invalid_decision','tab_id='+String(d.arguments.tab_id)+' 不在任务标签里');
+  if(['browser_navigate','browser_new_tab'].includes(d.tool)){let u;try{u=new URL(d.arguments.url);}catch{throw fail('invalid_decision','网址无法解析：'+String(d.arguments.url).slice(0,180));}if((!t.allowed_origins.includes('*')&&!t.allowed_origins.includes(u.origin))||!['http:','https:'].includes(u.protocol)||u.username||u.password)throw fail('invalid_decision');if(!P.knownNavigation(t,o,u.href)){const error=fail('unobserved_navigation');error.detail={url:String(u.href||'').slice(0,300)};throw error;}}
   // 目标身份核对：决策理由写「会议预订」，ref 却指到相邻的「政策文件直通车」，
   // 会让整轮任务跑偏（01dc6ab8 就是这样白跑 29 秒）。名称明显对不上时拒绝一次，
   // 并把该 ref 的真实名称回报给模型，让它重新核对；同一组合只拦一次，避免死循环。
