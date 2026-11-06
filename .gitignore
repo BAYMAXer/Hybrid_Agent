@@ -36,3 +36,10 @@ runs/
 *.tar
 *.tar.gz
 
+# CRX 打包产物（用 package-crx.py 随时可重新生成，私钥在库里、ID 恒定）
+*.crx
+dist/
+
+# 客户交付包（用 make-delivery.py 随时可重新组装）
+delivery/
+

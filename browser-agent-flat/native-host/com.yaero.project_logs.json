@@ -1,9 +1,9 @@
 {
   "name": "com.yaero.project_logs",
   "description": "Browser Agent 项目日志写入组件",
-  "path": "D:\\MCP_SERVER_SF\\browser-agent-0.15.76-flat\\native-host\\project_logs_host.bat",
+  "path": "D:\\MCP_SERVER_SF\\browser-agent-flat\\native-host\\project_logs_host.bat",
   "type": "stdio",
   "allowed_origins": [
-    "chrome-extension://kodkmnaedajcommecpbfogdpbcfdpjpk/"
+    "chrome-extension://cmipmgkpmmdgipefgnhjcjgihblipfhg/"
   ]
 }

@@ -1,10 +1,9 @@
-/* Local task orchestration. No task service, page code, or OS shell execution.
- * Model credentials stay in trusted extension storage. Actions still use Executor. */
+/* Local task orchestration. The MCP bridge runs model requests. Actions still use Executor. */
 (() => {
 'use strict';
 const LOCAL='local://browser', KEY='browserAgentLocalRuntimeV1';
 const copy=x=>JSON.parse(JSON.stringify(x));
-const {defaults,modelEndpoint,sameModelEndpoint,mergeProfileKey,chatCompletionText}=BrowserAgentModelClient;
+const {ROLES}=BrowserAgentModelClient;
 const fail=code=>Object.assign(Error(code),{safeCode:code});
 // 模型常把 JSON 包进 ```json 代码块，或在前后加一句解释；这里做三层容错：
 // 整段解析 → 去围栏解析 → 取第一个括号平衡的 JSON 对象。
@@ -45,27 +44,58 @@ function venusCoord(text){
 const {currentTimeContext,imageOf,evidence,navigationRequirements,matchesNavigation,navigationEvidence,observedLinks,accessibilityText,relevantNavigationLinks,rememberSource,knownNavigation,failedLinkRecovery}=BrowserAgentPolicy;
 const {simpleSearchProof}=BrowserAgentFinish;
 
+function stripLegacyProfiles(tasks){
+ let changed=false;
+ for(const task of Object.values(tasks||{})){
+  if(!task||typeof task!=='object'||!Object.hasOwn(task,'profiles'))continue;
+  delete task.profiles;
+  task.modelRoles=[...ROLES];
+  changed=true;
+ }
+ return changed;
+}
 class Runtime {
- constructor({storage,knowledgeProvider,finishService,fetcher=globalThis.fetch.bind(globalThis),emit=()=>{},keepAlive=()=>{}}){this.storage=storage;this.fetcher=fetcher;this.emit=emit;this.keepAlive=keepAlive;this.tasks={};this.inflight=new Map();this.controllers=new Map();this.loaded=false;this.modelClient=new BrowserAgentModelClient.Client({fetcher:(...args)=>this.fetcher(...args),keepAlive:()=>this.keepAlive()});
+ constructor({storage,knowledgeProvider,finishService,getBridge,emit=()=>{},keepAlive=()=>{}}){this.storage=storage;this.emit=emit;this.tasks={};this.inflight=new Map();this.controllers=new Map();this.loaded=false;this.modelClient=new BrowserAgentModelClient.Client({getBridge,keepAlive});
   const modelsForTask=t=>this.models(t);
   this.memory=new BrowserAgentMemory.Memory();
   this.planner=new BrowserAgentPlanner.Planner({modelsForTask,knowledgeProvider});
   this.context=new BrowserAgentContext.Context({modelsForTask,memory:this.memory});
   this.loop=new BrowserAgentStrategy.AgentLoop({modelsForTask,planner:this.planner,memory:this.memory,context:this.context,finishService:finishService||new BrowserAgentFinish.FinishService(),emit:this.emit,save:()=>this.save(),publicTask:t=>this.public(t)});
  }
- async load(){if(!this.loading)this.loading=(async()=>{this.tasks=(await this.storage.get(KEY))[KEY]||{};this.loaded=true;})();await this.loading;}
+ async load(){
+  if(!this.loading)this.loading=this.loadTasks().catch(error=>{this.loading=null;throw error;});
+  await this.loading;
+ }
+ async loadTasks(){
+  const local=globalThis.chrome?.storage?.local;
+  if(local){
+   await local.remove(['browserAgentModelProfilesV1','browserAgentLocalModelsV1']);
+   const old=(await local.get(KEY))[KEY];
+   if(stripLegacyProfiles(old))await local.set({[KEY]:old});
+  }
+  this.tasks=(await this.storage.get(KEY))[KEY]||{};
+  if(stripLegacyProfiles(this.tasks))await this.storage.set({[KEY]:this.tasks});
+  this.loaded=true;
+ }
  async save(){await this.load();await this.storage.set({[KEY]:this.tasks});}
- // Compatibility entry points. C's implementation lives in model-client.js.
- profiles(incoming){return this.modelClient.profiles(incoming);}
- publicProfiles(value){return this.modelClient.publicProfiles(value);}
- raw(...args){return this.modelClient.raw(...args);}
- http(...args){return this.modelClient.http(...args);}
- completion(...args){return this.modelClient.completion(...args);}
+ requireModels(){return this.modelClient.requireModels();}
+ taskSignal(t){
+  if(!this.controllers.has(t.task_id))this.controllers.set(t.task_id,new AbortController());
+  return this.controllers.get(t.task_id).signal;
+ }
+ async skillAnswer(t,{messages,max_tokens=2048}={}){
+  if(!t||this.tasks[t.task_id]!==t)throw fail('task_not_found');
+  if(t.paused||['completed','failed','cancelled'].includes(t.state))throw fail('cancelled');
+  if(!Array.isArray(messages)||!messages.length||!Number.isInteger(max_tokens)||max_tokens<1||max_tokens>16384)throw fail('invalid_request');
+  const timeoutMs=Math.min(180000,t.deadline-Date.now());
+  if(!(timeoutMs>0))throw fail('timeout');
+  const answer=await this.modelClient.completion('decision',messages,{maxTokens:max_tokens,timeoutMs,signal:this.taskSignal(t),temperature:0});
+  return answer.content;
+ }
   models(t){
-   if(!this.controllers.has(t.task_id))this.controllers.set(t.task_id,new AbortController());
-   const api=this.modelClient.createApi({profiles:t.profiles,signal:this.controllers.get(t.task_id).signal,deadlineAt:t.deadline,onCall:meta=>{
-    const role=meta.role==='judge'?'verification':meta.role,p=t.profiles?.[role];
-    t.calls.push({role,model:p?.model,protocol:p?.protocol||'openai',call_id:meta.callId,purpose:meta.purpose,elapsed_ms:meta.durationMs,usage:meta.usage||{}});t.calls=t.calls.slice(-100);
+   const api=this.modelClient.createApi({roles:t.modelRoles||ROLES,signal:this.taskSignal(t),deadlineAt:t.deadline,onCall:meta=>{
+    const role=meta.role==='judge'?'verification':meta.role;
+    t.calls.push({role,call_id:meta.callId,purpose:meta.purpose,elapsed_ms:meta.durationMs,usage:meta.usage||{}});t.calls=t.calls.slice(-100);
    }});
    // 内网网关偶发连不上：可重试的网络/超时错误自动重试 2 次，避免整任务因一次抖动停摆。
    const RETRY_CODES=new Set(['NETWORK_ERROR','TIMEOUT']);
@@ -98,15 +128,12 @@ class Runtime {
    const codes={INVALID_ARGUMENT:'invalid_decision',NOT_CONFIGURED:'invalid_configuration',UNSUPPORTED_PROTOCOL:'invalid_configuration',TIMEOUT:'timeout',CANCELLED:'cancelled',HTTP_ERROR:'http_status',NETWORK_ERROR:'transport_error',INVALID_RESPONSE:'invalid_response',INVALID_JSON:'invalid_json',SCHEMA_MISMATCH:'invalid_review',OUTPUT_TRUNCATED:'response_truncated',REFUSED:'response_refused',PROVIDER_ERROR:'provider_error'};
    throw Object.assign(fail(codes[result.error.code]||'invalid_response'),{status:result.error.status});
   }
- testProfile(role,profile){return this.modelClient.testProfile(role,profile);}
  // Adapters for existing A orchestration; new A/B code uses models(t) directly.
  async chat(t,role,system,state,images=[]){
-  const p=t.profiles[role],start=Date.now();
   this.emit(role==='grounding'?'grounding':'planning',role==='grounding'?'定位模型正在定位或核对目标':'决策模型正在分析页面');
   return this.modelData(await this.models(t).callDecisionModel({purpose:'custom',systemPrompt:system,input:state,images:this.modelImages(images),outputSchema:{type:'object'}}));
  }
  async locate(t,description,image){
-  const p=t.profiles.grounding,start=Date.now();
   const data=this.modelData(await this.models(t).callGroundingModel({target:description,image:{imageId:'grounding:'+t.step,dataUrl:image}}));
   return data.point?JSON.stringify([data.point.x,data.point.y]):'[-1,-1]';
  }
@@ -135,13 +162,16 @@ class Runtime {
   }else if(!t.reviewPending){t.pending_action=null;t.before=null;}
  }
  interruptCreation(key,options){for(const t of Object.values(this.tasks))if(t.create_key===key)this.interrupt(t.task_id,options);}
- async api(tool,args,profiles){
-  await this.load();if(tool==='browser_capabilities')return {ready:true,execution_mode:'local'};
+ async api(tool,args){
+  await this.load();if(tool==='browser_capabilities'){
+   const roles=this.modelClient.roles();
+   return {ready:ROLES.every(role=>roles.includes(role)),execution_mode:'local',model_roles:roles};
+  }
   const requestKey=args.submission_id||args.idempotency_key||args.request_id;
   if(tool==='browser_task_create'){
-   if(!profiles.decision.api_key&&new URL(profiles.decision.endpoint).hostname==='dashscope.aliyuncs.com')throw fail('model_key_missing');
    const old=Object.values(this.tasks).find(t=>t.create_key===args.idempotency_key);if(old)return this.public(old);
-   const t={task_id:crypto.randomUUID(),create_key:args.idempotency_key,instruction:args.instruction,allowed_origins:args.allowed_origins,schemas:args.tool_schemas,profiles:copy(profiles),state:'running',step:0,max_steps:Math.min(args.max_steps||40,100),deadline:Date.now()+(args.timeout_s||1800)*1000,calls:[],reviews:[],sources:[],memory:[],downloads:[],responses:{},revision:0,paused:false,runtime:args.runtime,requires_download:/(?:下载|导出|保存|download|export|save)/i.test(args.instruction.replace(/(?:不(?:需要|要求|用|必|要)?|无需)(?:下载|导出|保存)|(?:do not|don't|no need to) (?:download|export|save)/gi,''))};
+   const modelRoles=this.requireModels();
+   const t={task_id:crypto.randomUUID(),create_key:args.idempotency_key,instruction:args.instruction,allowed_origins:args.allowed_origins,schemas:args.tool_schemas,modelRoles,state:'running',step:0,max_steps:Math.min(args.max_steps||40,100),deadline:Date.now()+(args.timeout_s||1800)*1000,calls:[],reviews:[],sources:[],memory:[],downloads:[],responses:{},revision:0,paused:false,runtime:args.runtime,requires_download:/(?:下载|导出|保存|download|export|save)/i.test(args.instruction.replace(/(?:不(?:需要|要求|用|必|要)?|无需)(?:下载|导出|保存)|(?:do not|don't|no need to) (?:download|export|save)/gi,''))};
    const completed=Object.values(this.tasks).filter(x=>['completed','failed','cancelled'].includes(x.state));for(const old of completed.slice(0,Math.max(0,Object.keys(this.tasks).length-5)))delete this.tasks[old.task_id];
    this.tasks[t.task_id]=t;this.memory.initialize(t);await this.save();
    try{t.plan=await this.planner.createPlan(t,null);t.planStepIndex=0;t.requires_download=t.requires_download||t.plan.completion.criteria.some(c=>c.required&&c.kind==='download');if(t.requires_download&&!t.plan.completion.criteria.some(c=>c.kind==='download'))t.plan.completion.criteria.push({id:'required-download',kind:'download',description:'取得与当前任务关联的真实下载完成回执。',required:true});}
@@ -169,7 +199,7 @@ class Runtime {
   if(tool!=='browser_task_advance')throw fail('unsupported_tool');
   if(this.inflight.has(t.task_id))return this.inflight.get(t.task_id);
   const revision=t.revision;
-  const job=this.advance(t,args).catch(error=>{if(t.paused||t.state==='cancelled')return this.public(t);throw error;}).then(async response=>{if(t.state==='cancelled'||t.paused||revision!==t.revision)response=this.public(t);if(requestKey&&!t.paused&&revision===t.revision)t.responses[requestKey]=copy(response);if(['completed','failed','cancelled'].includes(t.state)){t.before=null;delete t.profiles;this.memory.release(t.task_id);this.controllers.get(t.task_id)?.abort();}await this.save();return response;}).finally(()=>this.inflight.delete(t.task_id));this.inflight.set(t.task_id,job);return job;
+  const job=this.advance(t,args).catch(error=>{if(t.paused||t.state==='cancelled')return this.public(t);throw error;}).then(async response=>{if(t.state==='cancelled'||t.paused||revision!==t.revision)response=this.public(t);if(requestKey&&!t.paused&&revision===t.revision)t.responses[requestKey]=copy(response);if(['completed','failed','cancelled'].includes(t.state)){t.before=null;this.memory.release(t.task_id);this.controllers.get(t.task_id)?.abort();}await this.save();return response;}).finally(()=>this.inflight.delete(t.task_id));this.inflight.set(t.task_id,job);return job;
  }
  mergeDownloads(t,items){for(const d of items||[]){if(!Number.isInteger(d.download_id))continue;const i=t.downloads.findIndex(x=>x.download_id===d.download_id);if(i>=0)t.downloads[i]={...t.downloads[i],...d};else t.downloads.push(d);}t.downloads=t.downloads.slice(-30);}
  advance(t,args){this.mergeDownloads(t,args.observation?.downloads);return this.loop.advance(t,args);}
@@ -190,5 +220,5 @@ class Runtime {
   return {mode:'model',matched:true,status:'matched',reason:'DOM ref 由执行器确定性校验'};
  }
 }
-globalThis.BrowserAgentLocal={Runtime,LOCAL,defaults,modelEndpoint,sameModelEndpoint,mergeProfileKey,chatCompletionText,choice,venusCoord,simpleSearchProof,navigationRequirements,matchesNavigation,navigationEvidence,rememberSource,knownNavigation,failedLinkRecovery,accessibilityText,relevantNavigationLinks};
+globalThis.BrowserAgentLocal={Runtime,LOCAL,choice,venusCoord,simpleSearchProof,navigationRequirements,matchesNavigation,navigationEvidence,rememberSource,knownNavigation,failedLinkRecovery,accessibilityText,relevantNavigationLinks};
 })();

@@ -8,14 +8,67 @@ const RECONNECT_MIN_MS=2000,RECONNECT_MAX_MS=30000;
 // 新机器部署只需 17902，测试机器同时开着也不冲突。
 const BRIDGE_WS_PORTS=[17902,17903];
 let portIndex=0;
-let ws=null,backoff=RECONNECT_MIN_MS,timer=null,closedByUs=false,seq=0;
+let ws=null,backoff=RECONNECT_MIN_MS,timer=null,closedByUs=false;
+let modelRoles=[];
+let modelStatus='disconnected';
+const untrustedPorts=new Set();
 const pending=new Map();
 let config={enabled:false,port:17901};
 
-function port_(){return config.port;}
-function send(obj){try{if(ws&&ws.readyState===1){ws.send(JSON.stringify(obj));return true;}}catch(_){}return false;}
-function reply(id,ok,data,error){send({type:'result',id,ok:!!ok,data:data||{},error:error?String(error).slice(0,500):undefined});}
+function send(obj,socket=ws){try{if(socket&&socket===ws&&socket.readyState===1){socket.send(JSON.stringify(obj));return true;}}catch(_){}return false;}
+function reply(socket,id,ok,data,error){send({type:'result',id,ok:!!ok,data:data||{},error:error?String(error).slice(0,500):undefined},socket);}
 function emit(event,data){send({type:'event',event,data});}
+
+function modelError(code,status){
+  const error=Object.assign(Error(code),{safeCode:code});
+  if(code==='model_bridge_unavailable')error.uiCode='MODEL_BRIDGE_UNAVAILABLE';
+  if(Number.isInteger(status)&&status>=100&&status<=599)error.status=status;
+  return error;
+}
+function updateModelStatus(roles,status){
+  const next=['decision','grounding','verification'].filter(role=>roles.includes(role));
+  if(modelStatus===status&&next.join()===modelRoles.join())return;
+  modelRoles=next;
+  modelStatus=status;
+  try{globalThis.BrowserAgentModelStatusChanged?.();}catch{}
+}
+function getModelStatus(){
+  if(!config.enabled)return 'disabled';
+  return modelStatus==='ready'&&ws?.readyState!==1?'disconnected':modelStatus;
+}
+function requestModel(role,payload,{timeoutMs,signal}={}){
+  const socket=ws;
+  if(signal?.aborted)return Promise.reject(modelError('cancelled'));
+  if(!config.enabled||!socket||socket.readyState!==1||!modelRoles.includes(role))return Promise.reject(modelError('model_bridge_unavailable'));
+  if(!Number.isFinite(timeoutMs)||timeoutMs<=0)return Promise.reject(modelError('timeout'));
+  const id=crypto.randomUUID();
+  return new Promise((resolve,reject)=>{
+    const finish=(data,error)=>{
+      clearTimeout(timeoutId);
+      signal?.removeEventListener('abort',abort);
+      pending.delete(id);
+      if(error)reject(error);else resolve(data);
+    };
+    const cancel=code=>{
+      send({type:'model.cancel',id},socket);
+      finish(null,modelError(code));
+    };
+    const abort=()=>cancel('cancelled');
+    const timeoutId=setTimeout(()=>cancel('timeout'),timeoutMs);
+    signal?.addEventListener('abort',abort,{once:true});
+    pending.set(id,{socket,finish});
+    if(!send({type:'model.request',id,role,payload,timeoutMs:Math.ceil(timeoutMs)},socket)){
+      finish(null,modelError('model_bridge_unavailable'));
+    }
+  });
+}
+const modelErrorCodes=new Set(['invalid_configuration','http_status','timeout','cancelled','transport_error','invalid_response','invalid_json','response_truncated','response_refused','provider_error','model_bridge_unavailable']);
+function finishModel(socket,msg){
+  const item=pending.get(msg.id);
+  if(!item||item.socket!==socket)return;
+  if(msg.ok===true&&msg.data&&typeof msg.data==='object'&&!Array.isArray(msg.data))item.finish(msg.data);
+  else item.finish(null,modelError(modelErrorCodes.has(msg.error?.code)?msg.error.code:'invalid_response',msg.error?.status));
+}
 
 async function handle(action,payload){
   // 白名单：ensureReady 供控制台连接时一次性完成「连接 + 锚定标签」引导。
@@ -74,27 +127,63 @@ async function pickAnchorTab(payload){
 }
 
 function connect(){
-  clearTimeout(timer);
-  if(!config.enabled)return;
+  clearTimeout(timer);timer=null;
+  if(!config.enabled||ws)return;
   const port=BRIDGE_WS_PORTS[portIndex%BRIDGE_WS_PORTS.length];
   let socket;
   try{socket=new WebSocket(`ws://127.0.0.1:${port}/ws`);}catch{portIndex++;schedule();return;}
   ws=socket;
+  let handshakeTimer;
   socket.onopen=()=>{
-    backoff=RECONNECT_MIN_MS;
-    send({type:'hello',agent:'browser-agent-bridge',version:chrome.runtime.getManifest?.().version||'0'});
+    if(ws!==socket)return;
+    // If a legacy control-only daemon occupies this port, try the other port.
+    handshakeTimer=setTimeout(()=>socket.close(),5000);
+    send({type:'hello',agent:'browser-agent-bridge',version:chrome.runtime.getManifest?.().version||'0',capabilities:['model-rpc-v1']},socket);
     // 连上桥即视为"已部署"：自动完成弹窗放行（contentSettings API 无需用户手势；
     // host 权限已在 manifest 静态声明，安装即授予）。失败不阻塞——侧栏按钮仍可手动做。
     void autoGrantPopups();
   };
   socket.onmessage=event=>{
+    if(ws!==socket||!config.enabled)return;
     let msg;try{msg=JSON.parse(event.data);}catch{return;}
+    if(msg?.type==='model.ready'&&msg.version===1&&Array.isArray(msg.roles)){
+      clearTimeout(handshakeTimer);
+      // Trust is evaluated during the WebSocket upgrade. A new connection lets MCP
+      // see Preferences written since initial install, or discover the other MCP port.
+      if(msg.code==='untrusted_bridge'){
+        untrustedPorts.add(port);
+        updateModelStatus([],'untrusted_bridge');
+        socket.close();
+        return;
+      }
+      untrustedPorts.delete(port);
+      const roles=msg.code?[]:['decision','grounding','verification'].filter(role=>msg.roles.includes(role));
+      if(roles.length<3&&untrustedPorts.size){
+        // A different process with incomplete env must not pin us away from
+        // the port where Chrome was still registering this extension.
+        updateModelStatus([],'untrusted_bridge');
+        socket.close();
+        return;
+      }
+      untrustedPorts.clear();
+      backoff=RECONNECT_MIN_MS;
+      updateModelStatus(roles,roles.length===3?'ready':'invalid_configuration');
+      return;
+    }
+    if(msg?.type==='model.result'){finishModel(socket,msg);return;}
     if(msg?.type!=='cmd'||typeof msg.id!=='string')return;
     handle(String(msg.action||''),msg.payload||{})
-      .then(data=>reply(msg.id,true,{state:data}))
-      .catch(error=>reply(msg.id,false,null,error?.message||String(error)));
+      .then(data=>reply(socket,msg.id,true,{state:data}))
+      .catch(error=>reply(socket,msg.id,false,null,error?.message||String(error)));
   };
-  socket.onclose=()=>{if(ws===socket)ws=null;portIndex++;schedule();};
+  socket.onclose=()=>{
+    clearTimeout(handshakeTimer);
+    for(const item of pending.values())if(item.socket===socket)item.finish(null,modelError('model_bridge_unavailable'));
+    if(ws!==socket)return;
+    ws=null;
+    updateModelStatus([],untrustedPorts.size?'untrusted_bridge':'disconnected');
+    portIndex++;schedule();
+  };
   socket.onerror=()=>{try{socket.close();}catch(_){}}
 }
 // 一键授权的自动化：全站弹窗放行写 contentSettings（与侧栏"一键授权"按钮同一后端命令）。
@@ -130,19 +219,29 @@ async function loadConfig(){
       config={enabled:!explicitlyOff,port:Number(stored.bridgePort)||17901};
       if(stored.bridgeEnabled===undefined)void chrome.storage.local.set({bridgeEnabled:true,bridgePort:config.port});
   }catch{config={enabled:true,port:17901};}
-  if(config.enabled)connect();
+  if(config.enabled)connect();else updateModelStatus([],'disabled');
 }
 async function setConfig(patch){
   config={...config,...patch};
+  if(config.enabled){
+    closedByUs=false;
+    if(modelStatus==='disabled')updateModelStatus([],'disconnected');
+    connect();
+  }else{
+    closedByUs=true;clearTimeout(timer);timer=null;
+    untrustedPorts.clear();backoff=RECONNECT_MIN_MS;
+    const socket=ws;
+    ws=null;updateModelStatus([],'disabled');
+    for(const item of pending.values())if(item.socket===socket)item.finish(null,modelError('model_bridge_unavailable'));
+    try{socket?.close();}catch{}
+  }
   await chrome.storage.local.set({bridgeEnabled:config.enabled,bridgePort:config.port});
-  if(config.enabled){closedByUs=false;connect();}
-  else{closedByUs=true;clearTimeout(timer);try{ws?.close();}catch(_){}ws=null;}
   return {...config};
 }
 
 // 桥接命令入口：由 background 的 onMessage 路由（bridgeStart/bridgeCommand 已在内部放行）
 chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
-  if(message?.type==='bridgeGetStatus'){sendResponse({ok:true,enabled:config.enabled,port:config.port,connected:ws?.readyState===1});return false;}
+  if(message?.type==='bridgeGetStatus'){sendResponse({ok:true,enabled:config.enabled,port:config.port,connected:ws?.readyState===1,modelRoles:globalThis.BrowserAgentBridge.modelRoles(),modelStatus:getModelStatus()});return false;}
   if(message?.type==='bridgeSetConfig'){setConfig({enabled:message.enabled,port:message.port}).then(value=>sendResponse({ok:true,config:value}),error=>sendResponse({ok:false,error:String(error)}));return true;}
 });
 
@@ -150,6 +249,9 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
 globalThis.BrowserAgentBridge={
   notify(event,data){try{pushEvent(event,data);}catch(_){}},
   connected(){return ws?.readyState===1;},
+  modelRoles(){return ws?.readyState===1&&config.enabled?[...modelRoles]:[];},
+  modelStatus:getModelStatus,
+  requestModel,
 };
 
 // SW 冷启动即加载配置并尝试连接（桥在，就一直挂着；MV3 有 WS 活动可保活）
@@ -157,5 +259,5 @@ void loadConfig();
 // 保活与自愈：SW 休眠后 WS 断开无人重连。chrome.alarms 最短周期 30s，
 // 到点唤醒 SW → reload 配置 → connect()；桥未运行时 connect 失败退避，无副作用。
 chrome.alarms?.create('bridge-keepalive',{periodInMinutes:0.5});
-chrome.alarms?.onAlarm.addListener(alarm=>{if(alarm?.name==='bridge-keepalive'&&config.enabled&&!ws)void loadConfig();});
+chrome.alarms?.onAlarm.addListener(alarm=>{if(alarm?.name==='bridge-keepalive'&&config.enabled&&!ws&&!timer)void loadConfig();});
 })();

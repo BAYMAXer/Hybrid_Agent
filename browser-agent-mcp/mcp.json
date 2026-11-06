@@ -7,7 +7,15 @@
         "D:/MCP_SERVER_SF/browser-agent-mcp/browser-agent-mcp.mjs"
       ],
       "env": {
-        "BAGENT_WS_PORT": "17902"
+        "BAGENT_WS_PORT": "17902",
+        "BAGENT_DECISION_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/Qwen27Bnew",
+        "BAGENT_DECISION_HW_APPKEY": "",
+        "BAGENT_DECISION_HW_ID": "",
+        "BAGENT_GROUNDING_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/groundingcloud",
+        "BAGENT_VERIFICATION_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/Jevcloud",
+        "BAGENT_CLOUD_AUTHORIZATION": "",
+        "BAGENT_CLOUD_HW_APPKEY": "",
+        "BAGENT_CLOUD_HW_ID": ""
       },
       "enabled": true,
       "timeout": 300000

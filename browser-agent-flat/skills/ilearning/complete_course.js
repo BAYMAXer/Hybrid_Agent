@@ -1,5 +1,5 @@
 /* iLearning 课程自动完成（脚本型 Skill，由 osworld_agent/skills/ilearning 三个文件接入）。
- * script 是完整的 async (page) => {...}，用 Playwright page 垫片执行。写死的 Qwen 答题请求由框架转发到决策模型。 */
+ * script 是完整的 async (page) => {...}，用 Playwright page 垫片执行。答题使用当前任务的 MCP 决策服务。 */
 globalThis.__skillScripts = globalThis.__skillScripts || {};
 globalThis.__skillScripts['ilearning'] = {
   meta: {
@@ -13,7 +13,7 @@ globalThis.__skillScripts['ilearning'] = {
     },
     schema: { type: 'object', additionalProperties: false },
   },
-  script: async (page) => {
+  script: async (page, {askDecision}) => {
 
   const courseUrl = page.url();
   const log = [];
@@ -218,21 +218,6 @@ globalThis.__skillScripts['ilearning'] = {
   li.scrollIntoView({ block: 'center' });
   return true;
 }`;
-
-  // ---------------- Qwen 答题服务 ----------------
-  // 与决策模型（model-client.js defaults().decision）同一套调用方式：
-  // apigw 网关 exact 路径（不拼 /chat/completions 后缀）+ 网关鉴权头，无 Bearer。
-  // 关闭 thinking，避免输出 <think> 噪声（下方仍保留剥离逻辑作双保险）。
-  const QWEN = {
-    endpoint: 'https://apigw-dgg-b0.huawei.com/api/GUIagent/Qwen27Bnew',
-    // 模型名大小写必须精确（qwen3.6-27b 会被网关 404 拒绝）。
-    model: 'Qwen3.6-27B',
-    headers: {
-      'X-HW-APPKEY': 'QgPFBtBtU88m2dzBSfZglg==',
-      'X-HW-ID': 'S00000000000000000000000000002638',
-      'Content-Type': 'application/json',
-    },
-  };
 
   // ---------------- 运行参数（对应 types.py RunOptions） ----------------
   const MAX_TEXT_SCROLLS = 30;
@@ -548,22 +533,13 @@ globalThis.__skillScripts['ilearning'] = {
       let ok = false;
       for (let attempt = 0; attempt < 3 && !ok; attempt++) {
         try {
-          const resp = await fetch(QWEN.endpoint, {
-            method: 'POST',
-            headers: QWEN.headers,
-            body: JSON.stringify({
-              model: QWEN.model,
-              messages: [
-                { role: 'system', content: '你是课程测验答题助手。对每一道题给出最可能正确的答案。单选题 choices 只含一个选项字母；多选题 choices 含多个选项字母。必须只输出一个 JSON 对象，形如 {"answers":[{"index":0,"choices":["A"]},{"index":1,"choices":["B","D"]}]}，不要输出任何其他文字或解释。' },
-                { role: 'user', content: JSON.stringify(batch) },
-              ],
-              temperature: 0,
-              stream: false,
-              chat_template_kwargs: { enable_thinking: false },
-            }),
+          let content = await askDecision({
+            messages: [
+              { role: 'system', content: '你是课程测验答题助手。对每一道题给出最可能正确的答案。单选题 choices 只含一个选项字母；多选题 choices 含多个选项字母。必须只输出一个 JSON 对象，形如 {"answers":[{"index":0,"choices":["A"]},{"index":1,"choices":["B","D"]}]}，不要输出任何其他文字或解释。' },
+              { role: 'user', content: JSON.stringify(batch) },
+            ],
+            max_tokens: 2048,
           });
-          const data = await resp.json();
-          let content = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
           say(`[qwen-raw] ${String(content).slice(0, 400)}`);
           const idx = content.lastIndexOf('</think>');
           if (idx >= 0) content = content.slice(idx + 8).trim();
@@ -576,7 +552,8 @@ globalThis.__skillScripts['ilearning'] = {
             say('[qwen-parse] 未匹配到 JSON: ' + String(content).slice(0, 300));
           }
         } catch (e) {
-          say('[qwen-error] ' + (e?.message || e));
+          if (['cancelled','model_bridge_unavailable','invalid_configuration'].includes(e?.safeCode) || e?.code === 'SKILL_DISARMED') throw e;
+          say('[qwen-error] ' + (e?.safeCode || e?.message || 'unknown'));
           await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
         }
       }

@@ -60,5 +60,24 @@
 - 任务栏出现进度，日志区滚动「核查/授权/执行」条目；
 - 结束后显示任务状态 completed，项目日志目录出现新记录文件，即安装成功。
 
+## 打包成 CRX（固定扩展 ID）
+
+扩展 ID 已**永久固定**：`cmipmgkpmmdgipefgnhjcjgihblipfhg`
+
+- 它由仓库根目录的私钥 **`browser-agent-flat.crx-key.pem`** 唯一决定（公钥 SHA-256 派生），与安装目录、安装方式都无关；
+- `manifest.json` 里的 `"key"` 字段就是这把私钥的公钥——所以「加载已解压目录」和「安装 CRX」两种方式拿到的 ID 完全相同，native-host 只需要认这一个 ID；
+- **私钥唯一且永不轮换**：换了私钥 = 换了扩展 ID = 所有已装机器的 native-host allowlist 全部失配。它随仓库走，不要重新生成、不要删除（Chrome 打包只认 PKCS#8 PEM 格式，仓库里这把已是 PKCS#8）。
+
+打包：
+
+```bat
+cd /d D:\MCP_SERVER_SF
+python package-crx.py
+```
+
+输出 `dist\browser-agent-<版本号>.crx`。打包自动剔除机器侧文件（`native-host/`、`*.bat`、`*.py`、`README.md`、`*.d.ts`），`knowledge/`、`skills/`、`icons/` 等运行时依赖（`getURL` / `importScripts` 加载）全部保留。
+
+安装 CRX：`chrome://extensions` → 开发者模式 → 把 `.crx` 拖进页面 → 确认安装。若被浏览器/公司策略拦截拖装，退回「加载已解压的扩展程序」——ID 一样，native-host 通用。
+
 
 

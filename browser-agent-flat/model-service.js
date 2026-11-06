@@ -183,7 +183,7 @@ const FRAMEWORK = Object.freeze({modelTimeoutMs:180000,reviewTimeoutMs:120000,je
         const maxTokens=options.maxOutputTokens??(role==='grounding'?256:role==='judge'?4096:2048);
         if(!Number.isInteger(maxTokens)||maxTokens<1||maxTokens>16384)fail('INVALID_ARGUMENT');
         const profile=await within(()=>this.#backend.getProfile(role),timeoutMs,signals);
-        if(!profile?.endpoint||!profile?.model)fail('NOT_CONFIGURED');
+        if(!profile)fail('NOT_CONFIGURED');
         const protocol=profile.protocol||'openai';
         if(!['openai','responses','anthropic'].includes(protocol)&&!(role==='judge'&&protocol==='systemone'))fail('UNSUPPORTED_PROTOCOL');
         if(role==='judge')timeoutMs=Math.min(timeoutMs,protocol==='systemone'?FRAMEWORK.jevTimeoutMs:FRAMEWORK.reviewTimeoutMs);
@@ -196,10 +196,12 @@ const FRAMEWORK = Object.freeze({modelTimeoutMs:180000,reviewTimeoutMs:120000,je
         meta.durationMs=Date.now()-started;
         return {ok:true,data:result,meta};
       }catch(e){
-        const code=own(descriptions,e?.modelCode)?e.modelCode:codes[e?.safeCode]||'INTERNAL_ERROR';
+        const bridgeOffline=e?.safeCode==='model_bridge_unavailable';
+        const code=bridgeOffline?'NETWORK_ERROR':own(descriptions,e?.modelCode)?e.modelCode:codes[e?.safeCode]||'INTERNAL_ERROR';
         const status=Number.isInteger(e?.status)?e.status:undefined;
         meta.durationMs=Date.now()-started;
-        return {ok:false,error:{code,message:(descriptions[code]||descriptions.INTERNAL_ERROR)+(e?.detail?(' 原文: '+e.detail):''),retryable:['TIMEOUT','NETWORK_ERROR'].includes(code)||code==='HTTP_ERROR'&&(status===429||status>=500),...(status?{status}: {})},meta};
+        const description=bridgeOffline?'MCP 模型服务未连接，请启动已配置的 MCP 服务后继续。':descriptions[code]||descriptions.INTERNAL_ERROR;
+        return {ok:false,error:{code,message:description+(e?.detail?(' 原文: '+e.detail):''),retryable:['TIMEOUT','NETWORK_ERROR'].includes(code)||code==='HTTP_ERROR'&&(status===429||status>=500),...(status?{status}: {})},meta};
       }finally{
         try{this.#backend.onCall?.(json(meta));}catch{}
       }
@@ -250,7 +252,7 @@ const FRAMEWORK = Object.freeze({modelTimeoutMs:180000,reviewTimeoutMs:120000,je
           // System One's state is serialized text, as in DecisionJudge.decide.
           const state=JSON.stringify({purpose:request.purpose,input,imageOrder:frames.map(({imageId,observationId,label})=>({imageId,observationId,label}))});
           if(state.length>32000)fail('INVALID_ARGUMENT');
-          const r=await this.#backend.systemOne(profile,{model:profile.model,state,images:frames.map(f=>f.dataUrl),questions:typed},limits);
+          const r=await this.#backend.systemOne(profile,{state,images:frames.map(f=>f.dataUrl),questions:typed},limits);
           if(!record(r))fail('INVALID_RESPONSE');
           if(r.error||r.error_type)fail('PROVIDER_ERROR');
           meta.usage=usage(r.usage);

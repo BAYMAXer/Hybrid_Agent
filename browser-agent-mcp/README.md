@@ -158,8 +158,31 @@ curl http://127.0.0.1:17902/__agent_mcp_whoami
 | `BAGENT_WS_PORT` | `17902` | WebSocket 端口（与插件 `BRIDGE_WS_PORT` 一致） |
 | `AUTO_LAUNCH_CHROME` | `1`(开) | 插件未连接时自动打开浏览器（设 `0`/`false`/`no` 关闭） |
 | `CHROME_PATH` | 自动探测 | 浏览器可执行文件路径（缺省自动找 Chrome，找不到再找 Edge） |
+| `BAGENT_EXTENSION_ID` | 自动识别 | 仅授权本机 Browser Agent 扩展调用模型。CRX 装机的固定 ID 已内置，无需填写；解压加载识别失败时从扩展管理页复制 32 位 ID 填入 |
 
 日志全部写 stderr；stdout 只输出 MCP 协议 JSON，避免污染。
+
+### 模型请求代理（凭证不出 MCP 进程）
+
+扩展**不在任何地方写死模型地址与凭证**。三个模型角色的推理请求由插件经同一条
+WebSocket 提交（`model.request`），本进程按下面的环境变量选择网关、构造鉴权头、
+转发并回传结果——端点与凭证只存在于 MCP 进程环境（即 MCP 客户端的私有配置），
+扩展与页面拿不到。配置由 MCP 进程启动时读取，改动后需重连/重启 MCP。
+
+| 角色 | URL 环境变量 | 模型与协议 | 鉴权取值 |
+|---|---|---|---|
+| 决策、技能答题 | `BAGENT_DECISION_URL` | `Qwen3.6-27B`，Chat Completions | `BAGENT_DECISION_HW_APPKEY` / `BAGENT_DECISION_HW_ID`（对应网关 `X-HW-APPKEY` / `X-HW-ID`） |
+| 截图定位 | `BAGENT_GROUNDING_URL` | `UI-Venus-2-9B`，Chat Completions | 共用云网关请求头 |
+| JEV 核验 | `BAGENT_VERIFICATION_URL` | `d3-flash`，System One | 共用云网关请求头 |
+
+- 云网关请求头：`BAGENT_CLOUD_AUTHORIZATION`（完整 `Authorization` 值，含 `bearer ` 前缀）、
+  `BAGENT_CLOUD_HW_APPKEY` / `BAGENT_CLOUD_HW_ID`（`X-HW-APPKEY` / `X-HW-ID`）。
+- 模型部署名可用 `BAGENT_DECISION_MODEL` / `BAGENT_GROUNDING_MODEL` / `BAGENT_VERIFICATION_MODEL` 覆盖。
+- 一个角色只有 URL、模型名、鉴权头**全部合法**才算配置就绪；任一缺失则该角色不可用，
+  插件侧栏会显示「MCP 模型未就绪 / invalid_configuration」。
+- **唯一填写处**：本目录 `mcp.json` 的 `env`（仓库保留空值模板，凭证只填在各自机器的
+  私有副本里，不进 git）。`deploy-new-pc.py` 会把它写进 GTS 配置并转发给 17902 持有实例。
+- 独立运行的 `start-holder.bat` 只读取其启动环境（不从 mcp.json 读），须单独提供同样的变量。
 
 ### 自动打开浏览器（浏览器没开也能用）
 
@@ -181,7 +204,7 @@ curl http://127.0.0.1:17902/__agent_mcp_whoami
 
 ### 5.1 标准 `mcpServers` 格式（Claude Desktop / Cursor / 通用 MCP 客户端）
 
-直接粘贴即可（也可直接拷贝本目录的 `mcp.json`）：
+直接粘贴即可（也可直接拷贝本目录的 `mcp.json`，把 `env` 里空着的凭证填上）：
 
 ```json
 {
@@ -193,7 +216,15 @@ curl http://127.0.0.1:17902/__agent_mcp_whoami
         "D:/MCP_SERVER_SF/browser-agent-mcp/browser-agent-mcp.mjs"
       ],
       "env": {
-        "BAGENT_WS_PORT": "17902"
+        "BAGENT_WS_PORT": "17902",
+        "BAGENT_DECISION_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/Qwen27Bnew",
+        "BAGENT_DECISION_HW_APPKEY": "",
+        "BAGENT_DECISION_HW_ID": "",
+        "BAGENT_GROUNDING_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/groundingcloud",
+        "BAGENT_VERIFICATION_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/Jevcloud",
+        "BAGENT_CLOUD_AUTHORIZATION": "",
+        "BAGENT_CLOUD_HW_APPKEY": "",
+        "BAGENT_CLOUD_HW_ID": ""
       },
       "enabled": true,
       "timeout": 300000
@@ -204,6 +235,10 @@ curl http://127.0.0.1:17902/__agent_mcp_whoami
 
 - `command` 可写 `node`，也可写绝对路径 `D:/node-v21.7.1-win-x64/node.exe`（若客户端 PATH 里没有 node）。
 - `env.BAGENT_WS_PORT` 与插件 `command-bridge.js` 的 `BRIDGE_WS_PORT` 一致，默认 17902；省略也默认 17902。
+- `env.BAGENT_*` 模型配置见第四节：端点可保留模板值，`*_HW_APPKEY` / `*_HW_ID` /
+  `BAGENT_CLOUD_AUTHORIZATION` 按网关发放的值填写（只填在私有副本，不进仓库）。
+  CRX/策略装机模式**不需要** `BROWSER_AGENT_EXT_DIR`（客户机没有扩展源码目录，
+  桥会自动跳过 `--load-extension`，靠注册表策略装好的扩展自行连入）。
 - `timeout` 是**单次工具调用超时（毫秒）**，`300000`(5 分钟) 要大于 `wait_browser_flow` 的 240s 等待窗口，否则会被外层超时打断。
 - `enabled` 用于开关该 server（GTS 的字段，部分客户端可省略）。
 

@@ -8,23 +8,32 @@
  *   1) stdio MCP 服务端（stdin/stdout，newline-delimited JSON-RPC 2.0）
  *   2) WebSocket 服务端（127.0.0.1:<BAGENT_WS_PORT>/ws，默认 17902），插件主动连入
  *
- * 插件侧协议（与现有 command-bridge.js 完全一致，无需改插件）：
- *   插件 → 桥：{"type":"hello",...}
+ * 插件侧协议（与 command-bridge.js 配套）：
+ *   插件 → 桥：{"type":"hello",...,"capabilities":["model-rpc-v1"]}
  *   桥  → 插件：{"type":"cmd","id","action","payload"}
  *   插件 → 桥：{"type":"result","id","ok","data","error"} / {"type":"event","event","data"}
+ *   插件 → 桥：model.request/cancel；桥 → 插件：model.ready/result（模型代理，凭证不出本进程）
  *
  * 环境变量：
  *   BAGENT_WS_HOST         默认 127.0.0.1
  *   BAGENT_WS_PORT         默认 17902
  *   AUTO_LAUNCH_CHROME     插件未连接时自动打开浏览器（默认开启；0/false/no 关闭）
  *   CHROME_PATH            浏览器可执行文件路径（缺省自动探测 Chrome/Edge）
+ *   BAGENT_DECISION_URL / BAGENT_DECISION_HW_APPKEY / BAGENT_DECISION_HW_ID
+ *   BAGENT_GROUNDING_URL / BAGENT_VERIFICATION_URL
+ *   BAGENT_CLOUD_AUTHORIZATION / BAGENT_CLOUD_HW_APPKEY / BAGENT_CLOUD_HW_ID
+ *                          三个模型角色的端点与网关鉴权（详见 model-proxy.mjs；
+ *                          由 MCP 客户端配置传入，扩展内不再写死任何凭证）
  *
  * 注意：stdout 只输出 MCP 协议 JSON；所有日志走 stderr。
  */
 import { createServer, request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createModelProxy, MAX_MODEL_MESSAGE_BYTES } from './model-proxy.mjs';
 
 // ---------------------------------------------------------------------------
 // 配置与日志
@@ -54,8 +63,68 @@ const STARTED_AT = Date.now();
 const AUTO_LAUNCH_CHROME = !['0', 'false', 'no'].includes(String(process.env.AUTO_LAUNCH_CHROME || '').toLowerCase());
 // 显式指定浏览器可执行文件路径（缺省自动探测 Chrome / Edge）
 const CHROME_PATH = process.env.CHROME_PATH || '';
-// Browser Agent 扩展目录（用于 --load-extension 兜底）
-const EXT_DIR = process.env.BROWSER_AGENT_EXT_DIR || 'D:\\MCP_SERVER_SF\\browser-agent-0.15.76-flat';
+// Browser Agent 扩展目录（用于 --load-extension 兜底；默认相对本脚本定位，随仓库走）
+const HERE = dirname(fileURLToPath(import.meta.url)); // …/browser-agent-mcp
+const EXT_DIR = process.env.BROWSER_AGENT_EXT_DIR || join(HERE, '..', 'browser-agent-flat');
+
+// ── CRX 分发（企业策略装机）───────────────────────────────────────────────
+// Chrome 的 ExtensionInstallForcelist 策略把更新源指向本端口（公司自管扩展
+// 同样走 127.0.0.1 更新源，本机 Chrome 已验证该模式）：浏览器从这里拉
+// update.xml 和 .crx，实现「注册表装机、免商店、免拖拽」。
+// dist/ 在仓库根（本脚本上级），CRX 由 package-crx.py 生成。
+const DIST_DIR = join(HERE, '..', 'dist');
+// 交付包布局里 CRX 直接放在包根（与本目录平级），因此按顺序搜多个候选目录。
+// （注意声明顺序：CRX_DIRS 引用 DIST_DIR，必须放在其后——写反了是 TDZ 运行时崩溃，
+//  node --check 查不出来，新起的桥进程会秒崩，GTS 表现为「连不上」。）
+const CRX_DIRS = [DIST_DIR, join(HERE, '..'), HERE];
+// 扩展 ID 由打包私钥钉死（见 package-crx.py），与 manifest "key" 一致，永不变化
+const EXTENSION_ID = 'cmipmgkpmmdgipefgnhjcjgihblipfhg';
+
+// 模型代理：插件把 model.request 发到本进程，由这里按 BAGENT_* 环境变量配置的
+// 端点/凭证转发——凭证只存在于 MCP 进程环境（MCP 客户端私有配置），扩展拿不到。
+const modelProxy = createModelProxy();
+
+function latestCrx() {
+  // 各候选目录里所有 browser-agent-<版本>.crx 中挑版本号最大的一个
+  let best = null;
+  let bestKey = null;
+  for (const dir of CRX_DIRS) {
+    let names;
+    try { names = readdirSync(dir); } catch { continue; }
+    for (const f of names) {
+      if (!/^browser-agent-[\d.]+\.crx$/.test(f)) continue;
+      const key = f.replace(/^browser-agent-|\.crx$/g, '').split('.').map(Number);
+      let newer = bestKey === null;
+      if (!newer) {
+        for (let i = 0; i < Math.max(key.length, bestKey.length); i++) {
+          const d = (key[i] || 0) - (bestKey[i] || 0);
+          if (d) { newer = d > 0; break; }
+        }
+      }
+      if (newer) { best = { name: f, dir, version: key.join('.') }; bestKey = key; }
+    }
+  }
+  return best;
+}
+
+function crxFilePath(name) {
+  for (const dir of CRX_DIRS) {
+    const p = join(dir, name);
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
+
+function extensionUpdateXml() {
+  const latest = latestCrx();
+  if (!latest) return null;
+  const codebase = `http://127.0.0.1:${WS_PORT}/extension/${latest.name}`;
+  return '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">\n' +
+    `  <app appid="${EXTENSION_ID}">\n` +
+    `    <updatecheck codebase="${codebase}" version="${latest.version}" />\n` +
+    '  </app>\n</gupdate>\n';
+}
 // 接入令牌：跨机部署时必须设置（插件侧「命令桥地址/令牌」填同样的值）
 const WS_TOKEN = String(process.env.BAGENT_WS_TOKEN || '');
 // 观测模式：auto=每步截图后选 GUI/DOM；dom=只用 DOM（后台标签页更稳）；gui=必须截图
@@ -81,9 +150,11 @@ class WsConnection {
   constructor(socket) {
     this.socket = socket;
     this.buf = Buffer.alloc(0);
+    this.frame = null;
     this.closed = false;
     this.onFrame = null; // (fin, opcode, payloadBuffer) => void
-    this._text = null;   // 分片文本累积
+    this.textParts = null;
+    this.textBytes = 0;
   }
 
   _writeFrame(opcode, payloadBuf) {
@@ -110,32 +181,44 @@ class WsConnection {
   sendPing() { this._writeFrame(0x9, Buffer.alloc(0)); }
   sendClose(code = 1000) { const p = Buffer.alloc(2); p.writeUInt16BE(code, 0); this._writeFrame(0x8, p); }
 
+  // 流式帧解析：跨 TCP 分片重组 + continuation 帧拼接 + 严格协议校验。
+  // 模型消息（含 base64 截图）可达数十 MB，必须有 MAX_MODEL_MESSAGE_BYTES 上限（1009）
+  // 与非法帧拒绝（1002），否则坏帧/超大帧会拖垮桥进程。
   feed(chunk) {
     if (this.closed) return;
-    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
-    while (true) {
-      if (this.buf.length < 2) break;
-      const b0 = this.buf[0];
-      const b1 = this.buf[1];
-      const fin = (b0 & 0x80) !== 0;
-      const opcode = b0 & 0x0f;
-      const masked = (b1 & 0x80) !== 0;
-      let len = b1 & 0x7f;
-      let offset = 2;
-      if (len === 126) { if (this.buf.length < offset + 2) break; len = this.buf.readUInt16BE(offset); offset += 2; }
-      else if (len === 127) { if (this.buf.length < offset + 8) break; len = Number(this.buf.readBigUInt64BE(offset)); offset += 8; }
-      let maskKey = null;
-      if (masked) { if (this.buf.length < offset + 4) break; maskKey = this.buf.subarray(offset, offset + 4); offset += 4; }
-      if (this.buf.length < offset + len) break;
-      let payload = this.buf.subarray(offset, offset + len);
-      if (masked) {
-        const out = Buffer.alloc(len);
-        for (let i = 0; i < len; i++) out[i] = payload[i] ^ maskKey[i & 3];
-        payload = out;
+    if (this.buf.length) { chunk = Buffer.concat([this.buf, chunk]); this.buf = Buffer.alloc(0); }
+    while (chunk.length && !this.closed) {
+      if (!this.frame) {
+        if (chunk.length < 2) { this.buf = chunk; return; }
+        const b0 = chunk[0], b1 = chunk[1], opcode = b0 & 15, fin = !!(b0 & 128);
+        const code = b1 & 127, lengthBytes = code === 126 ? 2 : code === 127 ? 8 : 0;
+        const start = 2 + lengthBytes, headerSize = start + 4;
+        if (!(b1 & 128) || (b0 & 112) || ![0, 1, 8, 9, 10].includes(opcode)) return this.rejectFrame(1002);
+        if (chunk.length < headerSize) { this.buf = chunk; return; }
+        const length = code === 127 ? Number(chunk.readBigUInt64BE(2)) : code === 126 ? chunk.readUInt16BE(2) : code;
+        if (opcode >= 8 && (!fin || length > 125)) return this.rejectFrame(1002);
+        if (opcode === 0 && !this.textParts || opcode === 1 && this.textParts) return this.rejectFrame(1002);
+        if (length > MAX_MODEL_MESSAGE_BYTES || opcode === 0 && this.textBytes + length > MAX_MODEL_MESSAGE_BYTES) return this.rejectFrame(1009);
+        this.frame = { fin, opcode, mask: Buffer.from(chunk.subarray(start, headerSize)), length, remaining: length, parts: [] };
+        chunk = chunk.subarray(headerSize);
       }
-      this.buf = this.buf.subarray(offset + len);
-      this._dispatch(fin, opcode, payload);
+      const f = this.frame;
+      const take = Math.min(f.remaining, chunk.length);
+      if (take) f.parts.push(chunk.subarray(0, take));
+      f.remaining -= take;
+      chunk = chunk.subarray(take);
+      if (f.remaining) return;
+      this.frame = null;
+      const payload = Buffer.concat(f.parts, f.length);
+      for (let i = 0; i < payload.length; i++) payload[i] ^= f.mask[i & 3];
+      this._dispatch(f.fin, f.opcode, payload);
     }
+  }
+
+  rejectFrame(code) {
+    this.sendClose(code);
+    this.closed = true;
+    this.socket.destroy();
   }
 
   _dispatch(fin, opcode, payload) {
@@ -150,13 +233,15 @@ class WsConnection {
       return;
     }
     if (opcode === 0xa) return; // pong
-    if (opcode === 0x1) this._text = payload.toString('utf8');
-    else if (opcode === 0x0 && this._text !== null) this._text += payload.toString('utf8');
-    else return; // binary/unknown -> ignore
-    if (fin && this._text !== null && typeof this.onFrame === 'function') {
-      const text = this._text;
-      this._text = null;
-      this.onFrame(text);
+    if (opcode === 0x1 && fin) { this.onFrame?.(payload.toString('utf8')); return; }
+    if (opcode === 0x1) { this.textParts = []; this.textBytes = 0; }
+    if (payload.length) this.textParts.push(payload);
+    this.textBytes += payload.length;
+    if (fin) {
+      const text = Buffer.concat(this.textParts, this.textBytes).toString('utf8');
+      this.textParts = null;
+      this.textBytes = 0;
+      this.onFrame?.(text);
     }
   }
 }
@@ -210,11 +295,12 @@ function sessionList() {
   }));
 }
 
-function failAllPending(reason, sid = null) {
+function failAllPending(reason, sid = null, conn = null) {
   // sid=null：清理全部（进程退出等全局场景）；指定 sid：只清发往该会话的等待项，
-  // 不影响其他浏览器会话上仍在等的命令（多机部署时 A 断线不能连累 B）
+  // 不影响其他浏览器会话上仍在等的命令（多机部署时 A 断线不能连累 B）；
+  // 指定 conn：同一 sid 重连后，旧连接的迟到 result 不得误清新连接的等待项
   for (const [id, p] of pending) {
-    if (sid !== null && p.sid !== sid) continue;
+    if ((sid !== null && p.sid !== sid) || (conn && p.conn !== conn)) continue;
     clearTimeout(p.timer);
     pending.delete(id);
     p.reject(new Error(reason));
@@ -231,6 +317,9 @@ function startKeepalive() {
 
 function attachPlugin(socket, ctx = {}) {
   const conn = new WsConnection(socket);
+  // 模型代理会话：trusted 由 upgrade 时的 Origin 校验决定（trustedModelOrigin）。
+  // 凭证与端点都在本进程，插件只拿到 model.ready/result 的净荷。
+  const inference = modelProxy.openSession({ trusted: !!ctx.modelTrusted, send: msg => conn.sendText(JSON.stringify(msg)) });
   const sid = String(ctx.sid || '').trim() || ('s-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8));
   // 同一个 sid 重连：替换旧连接（同一浏览器的断线重连）
   const old = sessions.get(sid);
@@ -252,11 +341,15 @@ function attachPlugin(socket, ctx = {}) {
       s.ua = String(msg.ua || '');
       s.label = labelOf(s.ua);
       log('插件握手 sid=' + sid + ' ' + String(msg.agent || '') + ' v' + s.version + '（' + s.label + '）');
+      // 插件声明支持 model-rpc-v1 时通告模型服务状态（roles 或错误码）
+      if (Array.isArray(msg.capabilities) && msg.capabilities.includes('model-rpc-v1')) inference.hello();
       return;
     }
+    // 模型请求/取消优先路由给代理会话；不是模型消息则落回命令通道
+    if (inference.handle(msg)) return;
     if (msg.type === 'result') {
       const p = pending.get(String(msg.id));
-      if (p) { clearTimeout(p.timer); pending.delete(String(msg.id)); p.resolve(msg); }
+      if (p && p.conn === conn) { clearTimeout(p.timer); pending.delete(String(msg.id)); p.resolve(msg); }
       return;
     }
     if (msg.type === 'event') {
@@ -273,13 +366,15 @@ function attachPlugin(socket, ctx = {}) {
   socket.on('data', (c) => conn.feed(c));
   socket.on('error', () => {});
   socket.on('close', () => {
+    conn.closed = true;
+    inference.close();
     if (sessions.get(sid) === s) sessions.delete(sid);
     if (activeSid === sid) {
       const rest = liveSessions();
       activeSid = rest.length ? rest[0].sid : null;
     }
     ensured.delete(sid);
-    failAllPending('插件连接已断开（sid=' + sid + '）', sid);
+    failAllPending('插件连接已断开（sid=' + sid + '）', sid, conn);
     log('插件断开 sid=' + sid + '（剩余在线 ' + countSessions() + '）');
   });
 
@@ -327,7 +422,10 @@ function launchBrowser(newWindow = false, withExtension = false) {
   lastLaunchAt = Date.now();
   log(newWindow ? '浏览器无窗口，正在新开窗口：' + p : '插件未连接，自动打开浏览器：' + p);
   try {
-    const child = spawn(p, args, { detached: true, stdio: 'ignore' });
+    // 剥掉 BAGENT_* 环境变量再拉浏览器：模型凭证只允许留在本进程，
+    // 不能跟着环境进入 Chrome（任何扩展/页面都可能读进程环境的话就是泄漏面）。
+    const childEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^BAGENT_/i.test(name)));
+    const child = spawn(p, args, { detached: true, stdio: 'ignore', env: childEnv });
     child.unref();
     return true;
   } catch (e) {
@@ -400,7 +498,7 @@ async function sendCommand(action, payload = {}, timeoutMs = 30000, target = nul
   return new Promise((resolve, reject) => {
     const id = 'mcp-' + (++seq);
     const timer = setTimeout(() => { pending.delete(id); reject(new Error('插件响应超时(' + timeoutMs + 'ms)：' + action)); }, timeoutMs);
-    pending.set(id, { resolve, reject, timer, sid: s.sid });
+    pending.set(id, { resolve, reject, timer, sid: s.sid, conn: s.conn });
     try {
       s.conn.sendText(JSON.stringify({ type: 'cmd', id, action, payload }));
     } catch (e) {
@@ -1025,11 +1123,70 @@ function httpHandler(req, res) {
     setTimeout(() => process.exit(0), 50);
     return;
   }
+  // ── 扩展分发：企业策略（ExtensionInstallForcelist）装机入口 ──
+  // 浏览器更新器请求会带 ?prodversion=... 等查询参数，路由匹配一律剥掉 query。
+  const extPath = url.split('?')[0];
+  if (extPath === '/extension/update.xml') {
+    const xml = extensionUpdateXml();
+    if (!xml) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('没有可用的 .crx（仓库布局：先跑 python package-crx.py；交付包：确认 CRX 在包根）');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8' });
+    res.end(xml);
+    return;
+  }
+  if (extPath.startsWith('/extension/') && extPath.endsWith('.crx')) {
+    // 只放行 browser-agent-<版本>.crx（在候选目录里找），杜绝路径穿越
+    const name = extPath.slice('/extension/'.length);
+    const file = crxFilePath(name);
+    if (!/^browser-agent-[\d.]+\.crx$/.test(name) || !file) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('not found');
+      return;
+    }
+    const buf = readFileSync(file);
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': buf.length });
+    res.end(buf);
+    return;
+  }
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('browser-agent-mcp ok');
 }
 
-function upgradeHandler(req, socket) {
+// 模型 RPC 信任判定：哪些扩展 Origin 允许使用模型代理（凭证在本进程，这是最后一道门）。
+// CRX/策略装机：扩展 ID 由打包私钥钉死（EXTENSION_ID），ID 本身就是信任锚，直接放行；
+// 解压加载（仓库模式）：ID 随目录路径变化，按 Chrome Preferences 里记录的安装路径匹配 EXT_DIR；
+// 显式 BAGENT_EXTENSION_ID 可覆盖。无 Origin 的本地进程可用命令通道，但永远不给模型 RPC。
+function trustedModelOrigin(remote, origin) {
+  if (!isLoopback(remote)) return false;
+  const match = /^chrome-extension:\/\/([a-p]{32})$/.exec(origin || '');
+  if (!match) return false;
+  if (match[1] === EXTENSION_ID) return true; // CRX 固定 ID（策略装机/拖装/商店同 ID）
+  if (process.env.BAGENT_EXTENSION_ID) return match[1] === process.env.BAGENT_EXTENSION_ID.trim();
+  const local = process.env.LOCALAPPDATA;
+  if (!local) return false;
+  const expected = normalize(EXT_DIR).replace(/[\\/]+$/, '').toLowerCase();
+  for (const browser of ['Google/Chrome', 'Microsoft/Edge']) {
+    const root = join(local, browser, 'User Data');
+    let dirs;
+    try { dirs = readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    for (const dir of dirs) {
+      if (!dir.isDirectory() || !/^(Default|Profile \d+)$/.test(dir.name)) continue;
+      for (const file of ['Secure Preferences', 'Preferences']) {
+        try {
+          const prefs = JSON.parse(readFileSync(join(root, dir.name, file), 'utf8'));
+          const path = prefs.extensions?.settings?.[match[1]]?.path;
+          if (typeof path === 'string' && normalize(path).replace(/[\\/]+$/, '').toLowerCase() === expected) return true;
+        } catch { /* Missing or rotating preference file. */ }
+      }
+    }
+  }
+  return false;
+}
+
+function upgradeHandler(req, socket, head) {
   let parsed = null;
   try { parsed = new URL(req.url, `http://${WS_HOST}:${WS_PORT}`); } catch (_) {}
   const pathname = parsed ? parsed.pathname : req.url;
@@ -1072,7 +1229,8 @@ function upgradeHandler(req, socket) {
   }
   const accept = createHash('sha1').update(key + WS_GUID).digest('base64');
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
-  attachPlugin(socket, { sid: parsed ? (parsed.searchParams.get('sid') || '') : '' });
+  attachPlugin(socket, { sid: parsed ? (parsed.searchParams.get('sid') || '') : '', modelTrusted: trustedModelOrigin(remote, req.headers.origin) });
+  if (head?.length) socket.emit('data', head);
 }
 
 // 端口被占用时：先确认占用者是不是「同类新版本实例」，是才请它退出；否则只重试，不误杀

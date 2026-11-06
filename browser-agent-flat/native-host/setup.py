@@ -7,11 +7,16 @@
 2. 写好 com.yaero.project_logs.json（path + allowed_origins）；
 3. 写好 config.json（默认日志目录 = 用户文档\browser-agent-logs）。
 
-用法：双击 setup.bat，或命令行 `python setup.py [扩展ID]`。
+扩展 ID 已由 manifest.json 的 "key" 字段钉死（固定私钥派生），识别不到时
+直接用固定值，无需人工粘贴。用法：双击 setup.bat，或 `python setup.py [扩展ID]`。
 """
 import json
 import os
 import sys
+
+# 固定扩展 ID：与 manifest.json "key" / browser-agent-flat.crx-key.pem 对应，
+# 解压加载与 CRX 安装都是同一个 ID，永不变化。
+FIXED_EXT_ID = 'cmipmgkpmmdgipefgnhjcjgihblipfhg'
 
 
 def find_extension_id(agent_dir):
@@ -51,8 +56,8 @@ def find_extension_id(agent_dir):
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))       # native-host 目录
-    root = os.path.dirname(here)                            # 上层目录
-    agent_dir = os.path.join(root, 'browser-agent')         # 插件目录
+    root = os.path.dirname(here)                            # 上层目录 = 扩展根目录（扁平布局）
+    agent_dir = root                                        # 插件目录就是上层目录本身
     bat = os.path.join(here, 'project_logs_host.bat')
     default_logroot = os.path.join(os.path.expanduser('~'), 'Documents', 'browser-agent-logs')
 
@@ -66,10 +71,9 @@ def main():
         if ext_id:
             print('已自动识别扩展 ID :', ext_id)
         else:
-            print('未自动识别到扩展 ID（可能还没在 Chrome/Edge 里加载插件）。')
-
-    if not ext_id:
-        ext_id = input('请粘贴你的扩展 ID（chrome://extensions 里能看到，32 位字母，留空则不更新）：').strip()
+            # manifest "key" 已钉死扩展 ID：识别不到（尚未加载/CRX 安装）也能确定
+            ext_id = FIXED_EXT_ID
+            print('未在浏览器里识别到已加载扩展，使用固定扩展 ID :', ext_id)
 
     if ext_id:
         ext_id = ext_id.strip().lower().replace('chrome-extension://', '').rstrip('/')

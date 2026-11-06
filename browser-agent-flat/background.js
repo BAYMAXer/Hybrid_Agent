@@ -32,66 +32,15 @@ const STORE = 'browserAgentSessionV1';
 const ACTIVE_MARKER = 'browserAgentActiveTaskV1';
 let saveMarker = null;
 const POPUP_ORIGINS_KEY = 'browserAgentPopupOrigins';
-const MODEL_PROFILES_KEY='browserAgentModelProfilesV1';
-const modelProfileCache=new Map();
-function modelFailure(){return Object.assign(Error('Model configuration request rejected'),{uiCode:'MODEL_SETTINGS_FAILED'});}
-function modelEndpoint(value){
- if(typeof value!=='string'||value.length>2048)throw modelFailure();let u;try{u=new URL(value);}catch{throw modelFailure();}
- if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.search||u.hash)throw modelFailure();return u.href.replace(/\/$/,'');
-}
-function validateModelRoles(roles){
- if(!roles||typeof roles!=='object'||Array.isArray(roles)||Object.keys(roles).some(k=>!['decision','verification','grounding'].includes(k)))throw modelFailure();
- const clean={};for(const [role,r]of Object.entries(roles)){
-  if(!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).some(k=>!['mode','endpoint','model','api_key','clear_key','protocol','selection_policy','headers','path_mode'].includes(k)))throw modelFailure();
-  const fallback=role==='grounding'?'dom':'default';if(!['custom',fallback].includes(r.mode))throw modelFailure();
-  if(r.mode!== 'custom'){clean[role]={mode:fallback};continue;}
-  if(typeof r.model!=='string'||!r.model.trim()||r.model.length>256||/[\r\n]/.test(r.model))throw modelFailure();
-  if(r.protocol!==undefined&&!['openai','systemone','responses','anthropic'].includes(r.protocol))throw modelFailure();
-  if(r.protocol==='systemone'&&role!=='verification')throw modelFailure();
-  if(r.path_mode!==undefined&&!['exact','base'].includes(r.path_mode))throw modelFailure();
-  let headers;if(r.headers!==undefined){
-   if(!r.headers||typeof r.headers!=='object'||Array.isArray(r.headers)||Object.keys(r.headers).length>20)throw modelFailure();
-   headers={};
-   for(const [name,value]of Object.entries(r.headers)){
-    if(!/^[A-Za-z0-9-]{1,64}$/.test(name)||/^(content-length|host|connection|transfer-encoding)$/i.test(name))throw modelFailure();
-    if(typeof value!=='string'||!value||value.length>2048||/[\r\n]/.test(value))throw modelFailure();
-    headers[name]=value;
-   }
-  }
-  const item={mode:'custom',endpoint:modelEndpoint(r.endpoint),model:r.model.trim(),...(r.protocol?{protocol:r.protocol}:{}),...(r.path_mode?{path_mode:r.path_mode}:{}),...(headers?{headers}:{})};
-  if(role==='verification'){if(r.selection_policy!==undefined&&!['maximum_probability','threshold'].includes(r.selection_policy))throw modelFailure();item.selection_policy=r.selection_policy||'maximum_probability';}
-  if(r.api_key!==undefined){if(typeof r.api_key!=='string'||r.api_key.length>8192||/[\r\n]/.test(r.api_key))throw modelFailure();if(r.api_key)item.api_key=r.api_key;}
-  if(r.clear_key!==undefined&&typeof r.clear_key!=='boolean')throw modelFailure();if(r.clear_key)item.clear_key=true;clean[role]=item;
- }return clean;
-}
-function sanitizeModelProfiles(body){
- if(!body||typeof body!=='object'||!body.roles)throw modelFailure();const roles={};
- for(const role of ['decision','verification','grounding']){const r=body.roles[role];if(!r||!['custom',role==='grounding'?'dom':'default'].includes(r.mode))throw modelFailure();roles[role]={mode:r.mode,protocol:r.protocol||'openai',endpoint:r.endpoint?modelEndpoint(r.endpoint):'',model:typeof r.model==='string'?r.model.slice(0,256):'',has_key:r.has_key===true,is_default:r.is_default!==false,...(role==='verification'?{selection_policy:r.selection_policy||'maximum_probability'}:{})};}
- const result={revision:Number.isSafeInteger(body.revision)?body.revision:0,roles,storage:body.storage||'server-memory',applies_to:'new-tasks',defaults:body.defaults&&typeof body.defaults==='object'?body.defaults:null};
- for(const k of ['grounding_semantics','verification_semantics'])if(typeof body[k]==='string')result[k]=body[k].slice(0,600);return result;
-}
-async function modelRequest(path,body,timeout=30000){
- const server=s.server,credential=token;
- if(server===BrowserAgentLocal.LOCAL){if(path==='/extension/models')return localRuntime.publicProfiles(await localRuntime.profiles(body?.roles));if(path==='/extension/grounding')return localRuntime.grounding(body);throw modelFailure();}
- try{
-  if(body?.roles){body=clone(body);for(const r of Object.values(body.roles)){if(r.protocol==='systemone')throw modelFailure();delete r.protocol;}}
-  const response=await fetch(server+path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json',...authHeaders(credential)},...(body===undefined?{}:{body:JSON.stringify(body)}),credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(timeout)});
-  if(!response.ok)throw modelFailure();return await response.json();
- }catch{throw modelFailure();}
-}
-async function storedModelProfiles(){const value=(await chrome.storage.local.get(MODEL_PROFILES_KEY))[MODEL_PROFILES_KEY];return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}
-async function ensureModelProfiles(){
- if(s.server===BrowserAgentLocal.LOCAL){const result=sanitizeModelProfiles(await modelRequest('/extension/models'));modelProfileCache.set(s.server,result);return result;}
- const all=await storedModelProfiles(),saved=all[s.server];if(saved?.roles){const raw=validateModelRoles(saved.roles),answer=sanitizeModelProfiles(await modelRequest('/extension/models',{roles:raw}));modelProfileCache.set(s.server,answer);return answer;}return modelProfileCache.get(s.server)||null;
-}
-async function readModelProfiles(){const restored=await ensureModelProfiles();if(restored)return restored;const answer=sanitizeModelProfiles(await modelRequest('/extension/models'));modelProfileCache.set(s.server,answer);return answer;}
-async function writeModelProfiles(incoming,reset=false){
- if(reset&&s.server===BrowserAgentLocal.LOCAL)await chrome.storage.local.remove('browserAgentLocalModelsV1');
- const roles=validateModelRoles(incoming),all=await storedModelProfiles(),previous=all[s.server]?.roles||{},merged={...previous};
- for(const [role,r]of Object.entries(roles)){merged[role]=r.mode==='custom'?BrowserAgentLocal.mergeProfileKey(previous[role],r):{...r};}
- const answer=sanitizeModelProfiles(await modelRequest('/extension/models',{roles:validateModelRoles(merged)}));
- if(reset)delete all[s.server];else{const persisted=clone(merged);for(const r of Object.values(persisted))delete r.clear_key;all[s.server]={roles:persisted};}
- await chrome.storage.local.set({[MODEL_PROFILES_KEY]:all});modelProfileCache.set(s.server,answer);return answer;
+async function checkActionTarget(body) {
+  if (s.server === BrowserAgentLocal.LOCAL) return localRuntime.grounding(body);
+  const response = await fetch(s.server + '/extension/grounding', {
+    method: 'POST', headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify(body), credentials: 'omit', redirect: 'error', cache: 'no-store',
+    signal: AbortSignal.timeout(115000)
+  });
+  if (!response.ok) throw Error('Grounding request failed');
+  return response.json();
 }
 async function verifyModelGrounding(action){
  if(!action.tool.startsWith('browser_visual_')&&(!s.modelGroundingCheckEnabled||!['browser_click','browser_type'].includes(action.tool)))return;
@@ -105,7 +54,7 @@ async function verifyModelGrounding(action){
  if(!frame)throw reject('动作来自 '+shortId(action.observation_id)+'，可用观察帧是 '+shortId(full?.snapshot_id||stub?.snapshot_id));
  if(action.tool.startsWith('browser_visual_')&&frame!==full)throw reject('视觉动作缺少提交时的完整观察帧');
  const observation=frame===full?full:{snapshot_id:action.observation_id,url:frame.url||s.tabUrl};
- try{const answer=await modelRequest('/extension/grounding',{task_id:s.task.task_id,action_id:action.action_id,observation},115000);if(answer?.mode==='model'&&answer.status==='rejected'&&answer.matched===false){log('grounding','定位模型拒绝目标：'+String(answer.reason||'语义目标不匹配').slice(0,500));throw Object.assign(Error('Grounding rejected target'),{code:'GROUNDING_REJECTED',dispatched:false,reason:String(answer.reason||'').slice(0,500)});}if(answer?.mode!=='model'||answer.status!=='matched'||answer.matched!==true){log('grounding','定位模型未确认目标；未点击。');throw reject('定位服务返回 mode='+String(answer?.mode)+' status='+String(answer?.status)+' matched='+String(answer?.matched));}if(action.tool.startsWith('browser_visual_')){const p=answer.point,v=observation.viewport;if(!p||!v||!observation.screenshot||answer.coordinate_space!=='normalized_1000'||![p.x,p.y,v.width,v.height].every(Number.isFinite)||p.x<0||p.x>1000||p.y<0||p.y>1000||v.width<=0||v.height<=0)throw reject('视觉坐标不完整');executor.visualPoint={action_id:action.action_id,snapshot_id:action.observation_id,x:Math.min(v.width-1,p.x*v.width/1000),y:Math.min(v.height-1,p.y*v.height/1000)};s.grounding={...executor.visualPoint,method:'qwen_visual',coordinate_space:'viewport_css_pixels'};}}catch(cause){if(['GROUNDING_NOT_VERIFIED','GROUNDING_REJECTED'].includes(cause?.code))throw cause;log('grounding','定位模型调用失败：'+String(cause?.safeCode||cause?.modelCode||cause?.code||cause?.message||'未知原因').slice(0,300));throw Object.assign(Error('Grounding request unavailable'),{code:'GROUNDING_SERVICE_UNAVAILABLE',dispatched:false});}
+ try{const answer=await checkActionTarget({task_id:s.task.task_id,action_id:action.action_id,observation});if(answer?.mode==='model'&&answer.status==='rejected'&&answer.matched===false){log('grounding','定位模型拒绝目标：'+String(answer.reason||'语义目标不匹配').slice(0,500));throw Object.assign(Error('Grounding rejected target'),{code:'GROUNDING_REJECTED',dispatched:false,reason:String(answer.reason||'').slice(0,500)});}if(answer?.mode!=='model'||answer.status!=='matched'||answer.matched!==true){log('grounding','定位模型未确认目标；未点击。');throw reject('定位服务返回 mode='+String(answer?.mode)+' status='+String(answer?.status)+' matched='+String(answer?.matched));}if(action.tool.startsWith('browser_visual_')){const p=answer.point,v=observation.viewport;if(!p||!v||!observation.screenshot||answer.coordinate_space!=='normalized_1000'||![p.x,p.y,v.width,v.height].every(Number.isFinite)||p.x<0||p.x>1000||p.y<0||p.y>1000||v.width<=0||v.height<=0)throw reject('视觉坐标不完整');executor.visualPoint={action_id:action.action_id,snapshot_id:action.observation_id,x:Math.min(v.width-1,p.x*v.width/1000),y:Math.min(v.height-1,p.y*v.height/1000)};s.grounding={...executor.visualPoint,method:'qwen_visual',coordinate_space:'viewport_css_pixels'};}}catch(cause){if(['GROUNDING_NOT_VERIFIED','GROUNDING_REJECTED'].includes(cause?.code))throw cause;log('grounding','定位模型调用失败：'+String(cause?.safeCode||cause?.modelCode||cause?.code||cause?.message||'未知原因').slice(0,300));throw Object.assign(Error('Grounding request unavailable'),{code:'GROUNDING_SERVICE_UNAVAILABLE',dispatched:false});}
 }
 const terminal = new Set(['completed', 'failed', 'cancelled']);
 const mutating = new Set(['browser_navigate','browser_click','browser_type','browser_insert_text','browser_press_key','browser_scroll','browser_visual_click',
@@ -180,6 +129,8 @@ function publicState() {
   value.page_url = context.tabUrl||s.tabUrl||(context.task?.before?.url)||null;
   value.observationMode=context.observationMode||s.observationMode;
   value.actualObservationMode=context.captureStatus?.observationMode||null;
+  value.modelServiceStatus=BrowserAgentBridge.modelStatus();
+  value.modelServiceReady=value.modelServiceStatus==='ready';
   value.projectLogs=taskRecords.status;
   value.clientBuild={version:chrome.runtime.getManifest?.().version||'unknown',adapter:'dom-layout-grounding-v2'};
   value.switchingTabId = null;
@@ -294,6 +245,7 @@ async function syncFloatingCard(context){
  if(context?.task?.task_id&&Number.isInteger(context.tabId))await removeFloatingCard(context.tabId,context.task.task_id);
 }
 let __bridgeLastStateSig='';
+globalThis.BrowserAgentModelStatusChanged = () => { if (s) publish(); };
 function publish() { syncTiming();void syncFloatingCard(clone(s));try { Promise.resolve(chrome.runtime.sendMessage({type:'state',...publicState()})).catch(()=>{}); } catch (_) {} try{const __sig=[s.state,s.task?.step,s.task?.task_id,s.progress?.stage,s.progress?.label,s.error?'E':''].join('|');if(__sig!==__bridgeLastStateSig){__bridgeLastStateSig=__sig;BrowserAgentBridge?.notify('state',{state:s.state,task_id:s.task?.task_id,step:s.task?.step,instruction:s.instruction,progress:s.progress,error:s.error,downloads:(s.downloads||[]).length});}}catch(_){} }
 function syncTiming(){
   const timing=s.timing;if(!timing)return;
@@ -927,7 +879,7 @@ function serverURL(value) {
   return u.origin;
 }
 async function api(tool, args, credentials = {server:s.server,token}) {
-  if(credentials.server===BrowserAgentLocal.LOCAL)return localRuntime.api(tool,args,(await localRuntime.profiles()).roles);
+  if(credentials.server===BrowserAgentLocal.LOCAL)return localRuntime.api(tool,args);
   if (!credentials.token&&!s.autoAuth&&!credentials.autoAuth) throw Error('Not connected.');
   const abort = new AbortController(), timeout = setTimeout(()=>abort.abort(),110000);
   try {
@@ -962,7 +914,7 @@ const readyInit = (async()=>{
   const mode=(await chrome.storage.local.get('browserAgentPermissionMode')).browserAgentPermissionMode;s.permissionMode=mode==='confirm'?'confirm':'auto';
   const remembered=(await chrome.storage.local.get('browserAgentRemembered')).browserAgentRemembered;
   token = stored?.token || remembered?.token || '';
-  // 本机直连模式：始终本地调用模型，不恢复远程任务服务地址。
+  // 本机执行浏览器任务，模型推理由 MCP 代理。
   if(s.server!==BrowserAgentLocal.LOCAL)s.server=BrowserAgentLocal.LOCAL;
   const platform=await chrome.runtime.getPlatformInfo();
   const explicitlyChosen=(await chrome.storage.local.get('browserAgentRuntimeChosen')).browserAgentRuntimeChosen;
@@ -1338,7 +1290,7 @@ async function pump() {
     // Never echo exceptions: CDP/provider errors can contain URLs, page data or credentials.
     s.paused=true;
     if (!s.cancelRequested) s.state='paused';
-    const errors={PROJECT_LOG_UNAVAILABLE:'项目日志组件不可用，请检查本机组件后重试。',PROJECT_LOG_TIMEOUT:'写入项目日志超时。',PROJECT_LOG_WRITE_FAILED:'写入项目日志失败。',model_key_missing:'请在设置中保存决策模型 API Key 后再启动本机任务。',capture_failed:'截图采集失败：请保持目标网页活动，并从该页工具栏打开插件授予activeTab截图权限；不会降级为仅DOM。',unobserved_navigation:'模型尝试导航到未经观察的深层网址，已拦截。',invalid_decision:'模型返回的决策格式不符合协议。',required_navigation_missing:'模型尚未访问用户指定的网址，完成请求已被拦截。',invalid_review:'独立核查模型返回格式错误。',invalid_json:'模型未返回合法JSON。',timeout:'模型请求超时。',http_status:'模型服务返回失败状态。',transport_error:'服务器与模型连接失败。',response_truncated:'模型输出超出长度限制。'};
+    const errors={PROJECT_LOG_UNAVAILABLE:'项目日志组件不可用，请检查本机组件后重试。',PROJECT_LOG_TIMEOUT:'写入项目日志超时。',PROJECT_LOG_WRITE_FAILED:'写入项目日志失败。',capture_failed:'截图采集失败：请保持目标网页活动，并从该页工具栏打开插件授予activeTab截图权限；不会降级为仅DOM。',unobserved_navigation:'模型尝试导航到未经观察的深层网址，已拦截。',invalid_decision:'模型返回的决策格式不符合协议。',required_navigation_missing:'模型尚未访问用户指定的网址，完成请求已被拦截。',invalid_review:'独立核查模型返回格式错误。',invalid_json:'模型未返回合法JSON。',timeout:'模型请求超时。',http_status:'模型服务返回失败状态。',model_bridge_unavailable:'MCP 模型服务未连接。请启动 MCP 后继续。',transport_error:'服务器与模型连接失败。',response_truncated:'模型输出超出长度限制。'};
     const pageErrors={BROWSER_ERROR_PAGE:'网站未能加载，Chrome显示网络错误页；不是插件权限问题。请检查网络或代理后继续。',TARGET_NOT_ACTIVE:'任务目标标签页已不在前台，请切回目标页。',ORIGIN_NOT_ALLOWED:'当前页面已离开任务授权的网站范围。',TAB_UNAVAILABLE:'任务标签页已关闭或不可访问。',NO_AUTHORIZED_TAB:'任务尚未绑定可操作标签页。',DOCUMENT_CHANGED:'页面在读取过程中发生刷新或跳转，请等待页面稳定后继续。',STALE_SNAPSHOT:'页面引用已过期，需要重新观察。',SCRIPT_INJECTION_DENIED:'Chrome拒绝读取页面；请确认网站访问权限仍有效并等待页面加载完成。',INVALID_SCRIPT_RESULT:'页面脚本未返回有效观察，可能仍在加载或已切换文档。',INVALID_DOCUMENT:'页面文档尚未就绪。',NATIVE_INPUT_FAILED:'无法读取页面，请确认网站已加载完成、可访问且未被浏览器缩放。',PINCH_ZOOM_UNSUPPORTED:'页面处于缩放状态，请将浏览器缩放恢复为 100% 后重试。'};
     const code=error?.safeCode|| (Object.hasOwn(pageErrors,error?.code)?error.code:error instanceof ReferenceError?'CLIENT_INTERNAL_STATE_ERROR':'CLIENT_OBSERVATION_FAILED');
     s.errorCode=code;s.errorPhase=phase;
@@ -1353,48 +1305,6 @@ async function pump() {
     if(observeRetryHold)return;
     if(nextRunnable()!==null)schedule(150);
   }
-}
-// 技能里写死的答题请求 → 转发到决策模型。两个坑都要防住：
-// ① 鉴权头：决策端点靠 X-HW-APPKEY / X-HW-ID（profile.headers），只拼 Authorization 会被网关
-//    拒绝，技能拿到的响应没有 choices，只记一句「Qwen answer service unavailable」就跳过小测；
-// ② 传输选项：这里只用 method/headers/body 三个字段（技能原来那条链路就是这么发的、可达），
-//    不要再叠加 credentials/redirect/cache/referrerPolicy/signal —— 这套组合在扩展 SW 里会让
-//    fetch 直接 reject，表现成 answer_service_transport_error。
-function skillAnswerFetch(profile,{fetcher}={}){
-  const passthrough=fetcher||globalThis.fetch.bind(globalThis);
-  const endpoint=BrowserAgentModelClient.modelEndpoint(profile);
-  const headers={'Content-Type':'application/json',...(profile.headers||{}),...(profile.api_key?{Authorization:'Bearer '+profile.api_key}:{})};
-  return async(url,opts)=>{
-    // 旧技能把地址写死成 10.90.50.146 的内网 Qwen 服务；新技能用注入的网关端点或模型网关域名。
-    // 三种都认，其它 URL 一律放行（技能里正常访问页面的 fetch 不能被改写）。
-    const target=String(url);
-    if(!(target.includes('10.90.50.146')||target===String(endpoint)||target.includes('apigw-dgg-b0.huawei.com')))return passthrough(url,opts);
-    let payload={};
-    try{payload=JSON.parse(opts?.body||'{}');}catch(_){}
-    if(!Array.isArray(payload.messages))return passthrough(url,opts);
-    const model=profile.model||payload.model;
-    const body={model,messages:payload.messages,max_tokens:payload.max_tokens||2048,stream:false,temperature:0,
-      ...(/glm|deepseek|kimi|qwen/i.test(String(model))?{chat_template_kwargs:{enable_thinking:false}}:{})};
-    let response;
-    try{response=await passthrough(endpoint,{method:'POST',headers,body:JSON.stringify(body)});}
-    catch(cause){
-      const detail=String(cause?.message||cause);
-      throw Object.assign(new Error('answer_service_transport_error: '+detail),{safeCode:'skill_model_transport_error'});
-    }
-    if(!response.ok){
-      let detail='';try{detail=String(await response.clone().text()).slice(0,200);}catch(_){}
-      throw Object.assign(new Error('answer_service_http_'+response.status+(detail?' '+detail:'')),{safeCode:'skill_model_http_status'});
-    }
-    let data=null;
-    try{data=await response.json();}catch(_){}
-    // 技能只读 choices[0].message.content，这里统一换成 OpenAI 形状，顺带把网关错误消息透出来。
-    if(!data||!Array.isArray(data.choices)){
-      const reason=String(data?.error?.message||data?.error||data?.message||'').slice(0,200);
-      throw Object.assign(new Error('answer_service_invalid_response'+(reason?' '+reason:'')),{safeCode:'skill_model_invalid_response'});
-    }
-    const content=String(data.choices?.[0]?.message?.content||'');
-    return new Response(JSON.stringify({choices:[{message:{content}}]}),{status:200,headers:{'Content-Type':'application/json'}});
-  };
 }
 async function performSkill(action,run){
   const skillId=action.tool.slice('skill:'.length);
@@ -1427,20 +1337,6 @@ async function performSkill(action,run){
           close:async()=>{},
           tabId:s.tabId,hooks,
         });
-        // 写死的答题请求 → 转发到决策模型（复用 model-client 的鉴权头与协议处理）
-        const originalFetch=globalThis.fetch;
-        const decisionProfile=t?.profiles?.decision;
-        const decisionEndpoint=decisionProfile?BrowserAgentLocal.modelEndpoint(decisionProfile):null;
-        if(decisionEndpoint){
-          globalThis.fetch=skillAnswerFetch(decisionProfile,{fetcher:originalFetch});
-          // 技能不再自带内网地址与 sk- 密钥：端点、模型名、鉴权都从这里取，框架按当前 profile 转发。
-          globalThis.BrowserAgentSkillModel={endpoint:decisionEndpoint,model:decisionProfile?.model||null,
-            ask:async({messages,max_tokens}={})=>{
-              const response=await globalThis.fetch(decisionEndpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:decisionProfile?.model,messages,max_tokens:max_tokens||2048,temperature:0})});
-              const data=await response.json();
-              return {content:String(data?.choices?.[0]?.message?.content||''),usage:data?.usage||{}};
-            }};
-        }
         const originalConsoleLog=console.log;
         console.log=(...args)=>{try{const text=args.map(a=>typeof a==='string'?a:(a&&typeof a==='object'?JSON.stringify(a):String(a))).join(' ');if(text)hooks.report(text);}catch(_){}};
         try{
@@ -1459,10 +1355,13 @@ async function performSkill(action,run){
             if(pulseTicks%5===0)log('pulse','技能仍在运行（'+pulseTicks+' 分钟），记录每 60 秒回写一次');
             void save().catch(()=>{});
           }catch(_){}} ,60000);
-          const skillResult=await skill.script(page);
+          const skillResult=await skill.script(page, {askDecision: request => {
+            hooks.check();
+            return localRuntime.skillAnswer(t,request);
+          }});
           executionReceipt={ok:!!skillResult?.ok,method:'skill',skill_id:skillId,result:skillResult};
           status='executed';
-        }finally{executor.skillExecution=false;if(skillPulse){clearInterval(skillPulse);skillPulse=null;}if(skillPulseSave){clearInterval(skillPulseSave);skillPulseSave=null;}globalThis.fetch=originalFetch;try{delete globalThis.BrowserAgentSkillModel;}catch(_){}console.log=originalConsoleLog;}
+        }finally{executor.skillExecution=false;if(skillPulse){clearInterval(skillPulse);skillPulse=null;}if(skillPulseSave){clearInterval(skillPulseSave);skillPulseSave=null;}console.log=originalConsoleLog;}
       }catch(cause){
         if(typeof cause?.dispatched!=='boolean'){try{cause.dispatched=false;}catch(_){}}
         // 技能自己抛的普通 Error 没有 code，以前会被归成「动作执行被中断」，把
@@ -1585,10 +1484,28 @@ async function perform(action,run) {
 }
 let contextCommandBusy=false;
 // 命令桥 SW 内部入口：command-bridge.js 直调（sendMessage 在 SW 内部无法投递给自己）。
-// 走完整 command() 纪律（expectedTabId 校验、waitForIdle、串行队列），sender 视作侧栏。
-globalThis.BrowserAgentCommand = message => command(message,{id:chrome.runtime.id,url:chrome.runtime.getURL('sidepanel.html')});
+// Keep status and stop available while the task awaits a model reply on this socket.
+globalThis.BrowserAgentCommand = message => {
+  const sender={id:chrome.runtime.id,url:chrome.runtime.getURL('sidepanel.html')};
+  if(message?.type==='bridgeCommand'){
+    if(message.command==='getState')return commandImpl({type:'getState'},sender);
+    if(busy && canStopViewedTask(message.command,message.expectedTabId))return stopViewedTask(message.command);
+  }
+  return command(message,sender);
+};
+function canStopViewedTask(action,expectedTabId) {
+  return (action==='pause'||action==='cancel') && s && viewTabId===s.tabId && (expectedTabId==null||expectedTabId===s.tabId);
+}
+async function stopViewedTask(action) {
+  const cancel=action==='cancel';
+  generation++;interruptLocal(cancel);s.paused=true;s.approvedAction=null;s.state=cancel?'cancelled':'paused';
+  if(cancel){s.cancelRequested=true;s.pendingAction=null;executor.invalidate();void finishCancellation();}
+  log('control','Stopped immediately; already dispatched effects are not replayed.');
+  await commit();
+  return publicState();
+}
 async function command(message,sender){
- if(['flushProjectLogs'].includes(message?.type)||message?.type==='getState'||message?.type==='devBootstrap'||message?.type==='testModelProfile'||message?.type==='setObservationMode'&&(busy||cancellationBusy))return commandImpl(message,sender);
+ if(['flushProjectLogs'].includes(message?.type)||message?.type==='getState'||message?.type==='devBootstrap'||message?.type==='setObservationMode'&&(busy||cancellationBusy))return commandImpl(message,sender);
  await ready;const expected=panelTargetCommands.has(message?.type)?panelTabId:viewTabId;if(message?.expectedTabId!=null&&expected!==null&&message.expectedTabId!==expected)throw Object.assign(Error(),{uiCode:'TAB_CONTEXT_CHANGED'});await waitForIdle();contextCommandBusy=true;
  try{return await commandImpl(message,sender);}finally{contextCommandBusy=false;schedule();}
 }
@@ -1614,8 +1531,6 @@ async function commandImpl(message,sender) {
           return publicState();
         }
         s.autoAuth=true;
-        const caps=await api('browser_capabilities',{}, {server:s.server,token});
-        if(caps.ready!==true)throw Object.assign(Error(),{uiCode:'MODEL_SETTINGS_FAILED'});
         s.connected=true;
       }
       if(!s.task&&!s.request&&!s.submission&&!s.result){s.state=s.connected?(s.tabId==null?'connected':'authorized'):'disconnected';}
@@ -1648,25 +1563,6 @@ async function commandImpl(message,sender) {
       if(busy||cancellationBusy||s.request||s.submission||s.result||s.resumeRequest||(s.task&&!terminal.has(s.task.state)))throw Object.assign(Error(),{uiCode:'TASK_ACTIVE'});
       await persistProjectContext(clone(s));
       generation++;executor.invalidate();s.task=null;s.pendingAction=null;s.approvedAction=null;s.ledger={};s.downloads=[];s.downloadOutbox=null;s.downloadAcks=[];s.downloadReconciliation=null;s.downloadHold=false;s.downloadDiagnostics=null;s.downloadRecoveryAttempted=false;s.downloadBaselineIds=null;s.lastSubmission=null;s.instruction='';s.progress=null;s.captureStatus=null;s.grounding=null;s.monitorStatus=null;s.waitingMessage='';s.timing=null;s.error=null;s.errorCode=null;s.errorPhase=null;s.cancelRequested=false;s.cancelTaskId=null;s.autoCount=0;s.paused=true;s.state=s.connected?(s.tabId==null?'connected':'authorized'):'disconnected';s.log=[];await commit();break;
-    }
-    case 'getModelProfiles': return {...publicState(),modelProfiles:await readModelProfiles()};
-    case 'saveModelProfiles': return {...publicState(),modelProfiles:await writeModelProfiles(message.roles)};
-    case 'resetModelProfiles': return {...publicState(),modelProfiles:await writeModelProfiles({decision:{mode:'default'},verification:{mode:'default'},grounding:{mode:'dom'}},true)};
-    case 'testModelProfile': {
-      if(!['decision','grounding','verification'].includes(message.role))throw Object.assign(Error('无效的角色'),{uiCode:'MODEL_TEST_FAILED'});
-      let base;try{const u=new URL(message.endpoint||'');if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.search||u.hash)throw Error();base=u.href.replace(/\/$/,'');}catch{throw Object.assign(Error('接口地址无效'),{uiCode:'MODEL_TEST_FAILED'});}
-      if(typeof message.model!=='string'||!message.model.trim())throw Object.assign(Error('请填写模型名称'),{uiCode:'MODEL_TEST_FAILED'});
-      const protocol=message.protocol||'openai';
-      if(!['openai','systemone','anthropic','responses'].includes(protocol)||protocol==='systemone'&&message.role!=='verification')throw Object.assign(Error('不支持的模型协议'),{uiCode:'MODEL_TEST_FAILED'});
-      const saved=s.server===BrowserAgentLocal.LOCAL?(await localRuntime.profiles()).roles[message.role]:(await storedModelProfiles())[s.server]?.roles?.[message.role];
-      const profile=BrowserAgentLocal.mergeProfileKey(saved,{mode:'custom',endpoint:base,model:message.model.trim(),protocol,api_key:typeof message.api_key==='string'?message.api_key:'',clear_key:message.clear_key===true,...(message.role==='verification'?{selection_policy:message.selection_policy||'maximum_probability'}:{})});
-      if(profile.api_key&&(/[\r\n]/.test(profile.api_key)||profile.api_key.length>8192))throw Object.assign(Error('API Key 格式无效'),{uiCode:'MODEL_TEST_FAILED'});
-      try{
-        return await localRuntime.testProfile(message.role,profile);
-      }catch(error){
-        const descriptions={timeout:'连接超时',http_status:'接口返回 HTTP '+(error.status||'错误'),transport_error:'无法连接模型服务',invalid_response:'接口未返回完整、有效的文本应答',invalid_json:'模型未返回有效 JSON',invalid_review:'System One 未返回有效的就绪判断',response_truncated:'模型输出被截断，请检查服务的生成上限',response_refused:'模型拒绝了测试请求',provider_error:'模型服务返回错误'};
-        throw Object.assign(Error(descriptions[error?.safeCode]||'模型测试失败'),{uiCode:'MODEL_TEST_FAILED'});
-      }
     }
     case 'setObservationMode': {
       if(!['auto','dom','gui'].includes(message.mode))throw Error('Invalid observation mode');
@@ -1709,7 +1605,7 @@ async function commandImpl(message,sender) {
       if(!s.connected){
          if(s.server===BrowserAgentLocal.LOCAL){s.autoAuth=true;}else if(!token){const r=await fetch(s.server+'/extension/session',{method:'POST',mode:'cors',credentials:'omit',cache:'no-store',headers:{'Content-Type':'application/json'},body:'{}'});if(!r.ok)throw Error('Current workstation not authorized.');s.autoAuth=true;}
         const caps=await api('browser_capabilities',{}, {server:s.server,token});
-        if(caps.ready!==true)throw Error('Remote model not ready.');
+        if(s.server!==BrowserAgentLocal.LOCAL && caps.ready!==true)throw Error('Remote model not ready.');
         s.connected=true;
       }
       if(!s.task&&!s.request&&!s.submission&&!s.result){s.state=s.connected?(s.tabId==null?'connected':'authorized'):'disconnected';}
@@ -1725,7 +1621,7 @@ async function commandImpl(message,sender) {
        let automatic=false;
        if(server===BrowserAgentLocal.LOCAL){automatic=true;}else if(!provided){const r=await fetch(server+'/extension/session',{method:'POST',mode:'cors',credentials:'omit',cache:'no-store',headers:{'Content-Type':'application/json'},body:'{}'});if(!r.ok)throw Error('Current workstation not authorized.');automatic=true;}
        const remoteCapabilities=await api('browser_capabilities',{}, {server,token:provided,autoAuth:automatic});
-       if(remoteCapabilities.ready!==true)throw Error('Remote model not configured.');
+       if(server!==BrowserAgentLocal.LOCAL && remoteCapabilities.ready!==true)throw Error('Remote model not ready.');
        await chrome.storage.local.set({browserAgentRemembered:{server},browserAgentRuntimeChosen:true});token=provided;s.autoAuth=automatic;s.server=server;s.connected=true;s.paused=true;s.state='connected';s.error=null;s.errorCode=null;s.errorPhase=null;log('connection',automatic?'开发机自动连接，无需访问令牌。':'已连接。');await commit();break;
      }
      case 'authorize': {
@@ -1756,7 +1652,7 @@ async function commandImpl(message,sender) {
        }
        let tab=await chrome.tabs.get(s.tabId);const allowed=s.server===BrowserAgentLocal.LOCAL?['*']:[origin(tab.url)];
       if(!newBackground&&tab.url!=='about:blank'&&!allows(allowed,tab.url))throw Error('Authorized tab is outside the requested origins.');
-      const modelProfiles=await ensureModelProfiles();
+      if(s.server===BrowserAgentLocal.LOCAL)localRuntime.requireModels();
       if(message.expectedTabId!=null&&(s.tabId!==message.expectedTabId||panelTabId!==message.expectedTabId))throw Object.assign(Error(),{uiCode:'TAB_CONTEXT_CHANGED'});
        await validatePanelTarget(message);
       const modelTab=await chrome.tabs.get(s.tabId);if(modelTab.url!==tab.url)throw Object.assign(Error(),{uiCode:'TAB_CONTEXT_CHANGED'});
@@ -1765,10 +1661,10 @@ async function commandImpl(message,sender) {
         if((message.observationMode||s.observationMode||'auto')!=='dom'){try{await chrome.tabs.update(created.id,{active:true});await chrome.windows.update(tab.windowId,{focused:true});}catch(_){}}
         try{await switchTabContext(created.id);activateContext(created.id);tab=created;s.tabUrl=created.url||requestedStart;}catch(error){await chrome.tabs.remove(created.id).catch(()=>{});throw error;}}
       s.startMode=newBackground?'new_tab':'current';s.allowBlankStart=newBackground&&requestedStart==='about:blank';
-      s.modelGroundingCheckEnabled=modelProfiles?.roles?.grounding?.mode==='custom';
+      s.modelGroundingCheckEnabled=s.server===BrowserAgentLocal.LOCAL;
       s.initialNavigationRetries=0;s.recoveryCount=0;s.log=[];s.timing={startedAt:Date.now(),activeMs:0,activeSince:null,endedAt:null};s.waitingMessage='';
       s.instruction=message.instruction.trim();s.monitorDom=message.monitorDom!==false;s.monitorScreenshot=s.server===BrowserAgentLocal.LOCAL||s.observationMode!=='dom';s.monitorStatus=null;s.captureStatus=null;
-      progress('starting','正在创建任务',s.server===BrowserAgentLocal.LOCAL?'本机直连 · 决策/定位模型 · 独立核查':'远程任务服务');
+      progress('starting','正在创建任务',s.server===BrowserAgentLocal.LOCAL?'本机执行 · MCP 模型服务':'远程任务服务');
       generation++;s.continuedTaskId=null;s.continuationTabId=null;s.floatingPosition=null;s.originTabId=s.tabId;s.backgroundWaiting=false;s.allowedOrigins=allowed;s.paused=false;s.cancelRequested=false;s.cancelTaskId=null;s.task=null;s.pendingAction=null;s.result=null;s.lastSubmission=null;s.lastSubmittedObservation=null;s.ledger={};s.downloads=[];s.downloadOutbox=null;s.downloadAcks=[];s.downloadReconciliation=null;s.downloadHold=false;s.downloadDiagnostics=null;s.downloadRecoveryAttempted=false;s.downloadBaselineIds=null;await captureDownloadBaseline(s);s.approvedAction=null;s.recovered=false;s.autoCount=0;s.resumeRequest=null;s.error=null;s.errorCode=null;s.errorPhase=null;s.state='starting';
       s.taskTabIds=[s.tabId];s.taskWindowId=tab.windowId;
       const taskSchemas=s.server===BrowserAgentLocal.LOCAL?{...schemas,...BrowserAgentSkillRegistry.toolSchemas()}:Object.fromEntries(Object.entries(schemas).filter(([name])=>!['browser_visual_click','browser_scroll'].includes(name)));
@@ -1787,7 +1683,7 @@ async function commandImpl(message,sender) {
       await flushProjectContexts();
       if(!s.connected||s.cancelRequested||(!s.task&&!s.request))throw Error('No resumable connected task.');
       if(terminal.has(s.task?.state))throw Error('Task is terminal.');
-      await ensureModelProfiles();
+      if(s.server===BrowserAgentLocal.LOCAL)localRuntime.requireModels();
       if(s.downloadHold&&!s.downloadOutbox){const completed=currentDownloadReceipts().filter(r=>r.state==='complete'&&['exact_url','tab_request','task_event'].includes(r.attribution));if(completed.length){s.downloadOutbox={tool:'browser_task_downloads',arguments:{task_id:s.task.task_id,submission_id:uid(),downloads:clone(completed)}};s.downloadReconciliation={status:'pending',label:'正在重新核对已完成的浏览器下载'};}}
       s.downloadRecoveryAttempted=false;
       s.paused=false;s.approvedAction=null;s.error=null;s.errorCode=null;s.errorPhase=null;s.autoCount=0;s.recoveryCount=0;s.observeRetries=0;s.autoSkillResumes=0;s.state='running';
@@ -1819,16 +1715,15 @@ async function floatingCommand(){throw Error('Floating task controls are disable
 chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
  if(['floatingReturn','floatingPosition'].includes(message?.type)){floatingCommand(message,sender).then(()=>sendResponse({ok:true}),()=>sendResponse({ok:false,error:'任务或原页面已不可用。'}));return true;}
   // Pause of the currently executing/viewed task must not wait behind model calls.
-  if(['pause','cancel'].includes(message?.type)&&s&&sender?.id===chrome.runtime.id&&sender?.url===chrome.runtime.getURL('sidepanel.html')&&viewTabId===s.tabId&&(message.expectedTabId==null||message.expectedTabId===s.tabId)){
-    const cancel=message.type==='cancel';generation++;interruptLocal(cancel);s.paused=true;s.approvedAction=null;s.state=cancel?'cancelled':'paused';if(cancel){s.cancelRequested=true;s.pendingAction=null;executor.invalidate();void finishCancellation();}log('control','Stopped immediately; already dispatched effects are not replayed.');
-    commit().then(()=>sendResponse({ok:true,state:publicState()}),()=>sendResponse({ok:false,error:'暂停状态保存失败。'}));return true;
+  if(sender?.id===chrome.runtime.id && sender?.url===chrome.runtime.getURL('sidepanel.html') && canStopViewedTask(message?.type,message.expectedTabId)){
+    stopViewedTask(message.type).then(state=>sendResponse({ok:true,state}),()=>sendResponse({ok:false,error:'暂停状态保存失败。'}));return true;
   }
   // Queue short context-changing commands; never replay interrupted input.
   const work=commandQueue.then(()=>command(message,sender));
   commandQueue=work.catch(()=>{});
   work.then(state=>sendResponse({ok:true,state}),err=>{
-    const messages={PROJECT_LOG_UNAVAILABLE:'项目日志组件不可用，任务尚未启动。请检查组件后点击同步项目日志。',PROJECT_LOG_TIMEOUT:'项目日志写入超时，请检查项目目录。',PROJECT_LOG_WRITE_FAILED:'项目日志写入失败，请检查目录及本机组件。',MODEL_SETTINGS_FAILED:'模型设置未保存或服务未确认，请检查地址与模型名称；密钥不会在界面回显。',DOWNLOAD_NOT_AVAILABLE:'文件已删除、下载记录已清理或尚未安全完成，无法打开所在位置。',POPUP_PERMISSION_REQUIRED:'请先在侧栏设置中授权站点弹窗管理权限。',POPUP_POLICY_BLOCKED:'Chrome未确认允许弹窗；可能受企业策略控制。未重新点击，请检查浏览器站点设置。',POPUP_ORIGIN_NOT_AUTHORIZED:'当前站点不在本任务授权范围，未修改弹窗设置。',CAPTURE_SETUP_REQUIRED:'Chrome尚未授予可用的截图许可。任务未创建；请打开右上角设置，点击“一次授权网站与截图”并允许，然后重新发送。',TASK_BUSY:'任务正在处理观察或执行动作；请先暂停并等待当前步骤结束再切换观察模式。',TASK_CONTEXT_LIMIT:'已有5个保留中的标签页任务，请先切回并完成或取消任务，再切换新会话。',TAB_CONTEXT_CHANGED:'当前标签页会话正在切换或已改变，请在目标页面重新确认操作。',TASK_ACTIVE:'当前仍有运行中任务或未确认请求，请先取消或恢复核对，再授权页面。',TAB_MISSING:'当前标签页不存在，请回到目标网页后重试。',TAB_URL_UNAVAILABLE:'浏览器未提供当前页地址。请在扩展管理页重新加载0.1.1版并确认新增权限，再回到普通网页授权。',TAB_UNSUPPORTED:'当前页不是可授权的HTTP(S)网页，请切换到普通网站，不要选择扩展管理页或浏览器设置页。'};
-    sendResponse({ok:false,state:publicState(),error_code:err?.uiCode||'COMMAND_REJECTED',error:err?.uiCode==='MODEL_TEST_FAILED'?err.message:messages[err?.uiCode]||'操作被拒绝。请检查连接权限、当前任务状态及操作编号。'});
+    const messages={PROJECT_LOG_UNAVAILABLE:'项目日志组件不可用，任务尚未启动。请检查组件后点击同步项目日志。',PROJECT_LOG_TIMEOUT:'项目日志写入超时，请检查项目目录。',PROJECT_LOG_WRITE_FAILED:'项目日志写入失败，请检查目录及本机组件。',MODEL_BRIDGE_UNAVAILABLE:'MCP 模型服务未就绪。请启动配置好三个模型的 MCP，再重试。',DOWNLOAD_NOT_AVAILABLE:'文件已删除、下载记录已清理或尚未安全完成，无法打开所在位置。',POPUP_PERMISSION_REQUIRED:'请先在侧栏设置中授权站点弹窗管理权限。',POPUP_POLICY_BLOCKED:'Chrome未确认允许弹窗；可能受企业策略控制。未重新点击，请检查浏览器站点设置。',POPUP_ORIGIN_NOT_AUTHORIZED:'当前站点不在本任务授权范围，未修改弹窗设置。',CAPTURE_SETUP_REQUIRED:'Chrome尚未授予可用的截图许可。任务未创建；请打开右上角设置，点击“一次授权网站与截图”并允许，然后重新发送。',TASK_BUSY:'任务正在处理观察或执行动作；请先暂停并等待当前步骤结束再切换观察模式。',TASK_CONTEXT_LIMIT:'已有5个保留中的标签页任务，请先切回并完成或取消任务，再切换新会话。',TAB_CONTEXT_CHANGED:'当前标签页会话正在切换或已改变，请在目标页面重新确认操作。',TASK_ACTIVE:'当前仍有运行中任务或未确认请求，请先取消或恢复核对，再授权页面。',TAB_MISSING:'当前标签页不存在，请回到目标网页后重试。',TAB_URL_UNAVAILABLE:'浏览器未提供当前页地址。请在扩展管理页重新加载0.1.1版并确认新增权限，再回到普通网页授权。',TAB_UNSUPPORTED:'当前页不是可授权的HTTP(S)网页，请切换到普通网站，不要选择扩展管理页或浏览器设置页。'};
+    sendResponse({ok:false,state:publicState(),error_code:err?.uiCode||'COMMAND_REJECTED',error:messages[err?.uiCode]||'操作被拒绝。请检查连接权限、当前任务状态及操作编号。'});
   });
   return true;
 });
