@@ -19,7 +19,9 @@
  *   BAGENT_WS_PORT         默认 17902
  *   AUTO_LAUNCH_CHROME     插件未连接时自动打开浏览器（默认开启；0/false/no 关闭）
  *   CHROME_PATH            浏览器可执行文件路径（缺省自动探测 Chrome/Edge）
- *   BAGENT_DECISION_URL / BAGENT_DECISION_HW_APPKEY / BAGENT_DECISION_HW_ID
+ *   BAGENT_DECISION_URL / BAGENT_DECISION_MODEL / BAGENT_DECISION_HW_APPKEY / BAGENT_DECISION_HW_ID
+ *   BAGENT_DECISION_APIKEY 决策角色改用 API Key（HW_APPKEY/HW_ID 都为空时生效；
+ *                          回包是 Anthropic Messages 形状时自动归一化，请求仍按 OpenAI 形状发）
  *   BAGENT_GROUNDING_URL / BAGENT_VERIFICATION_URL
  *   BAGENT_CLOUD_AUTHORIZATION / BAGENT_CLOUD_HW_APPKEY / BAGENT_CLOUD_HW_ID
  *                          三个模型角色的端点与网关鉴权（详见 model-proxy.mjs；
@@ -34,6 +36,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createModelProxy, MAX_MODEL_MESSAGE_BYTES } from './model-proxy.mjs';
+import { createProjectLogStore } from './log-store.mjs';
 
 // ---------------------------------------------------------------------------
 // 配置与日志
@@ -83,6 +86,10 @@ const EXTENSION_ID = 'cmipmgkpmmdgipefgnhjcjgihblipfhg';
 // 模型代理：插件把 model.request 发到本进程，由这里按 BAGENT_* 环境变量配置的
 // 端点/凭证转发——凭证只存在于 MCP 进程环境（MCP 客户端私有配置），扩展拿不到。
 const modelProxy = createModelProxy();
+
+// 项目日志落盘：扩展经同一条 WebSocket 发 projectlog 消息，本进程直接写盘，
+// 不再需要单独的 Python native-host 进程。目录由 BAGENT_LOG_DIR 或 log-config.json 决定。
+const projectLog = createProjectLogStore();
 
 function latestCrx() {
   // 各候选目录里所有 browser-agent-<版本>.crx 中挑版本号最大的一个
@@ -330,6 +337,7 @@ function attachPlugin(socket, ctx = {}) {
   if (!activeSid || !getSession(activeSid)) activeSid = sid;
   ensured.clear(); // 新连接：旧锚点标签可能已失效，下次调用重新引导
   log('插件已接入 sid=' + sid + ' 来自 ' + remote + '（在线会话 ' + countSessions() + '）');
+  void projectLog.lifecycle('connect', 'sid=' + sid);
 
   conn.onFrame = (text) => {
     let msg;
@@ -343,6 +351,27 @@ function attachPlugin(socket, ctx = {}) {
       log('插件握手 sid=' + sid + ' ' + String(msg.agent || '') + ' v' + s.version + '（' + s.label + '）');
       // 插件声明支持 model-rpc-v1 时通告模型服务状态（roles 或错误码）
       if (Array.isArray(msg.capabilities) && msg.capabilities.includes('model-rpc-v1')) inference.hello();
+      return;
+    }
+    // 项目日志落盘：扩展发来 {type:'projectlog', id, command, ...args}，由本进程直接写盘。
+    // （替代原来的 Python native-host；磁盘布局与协议保持不变。）
+    if (msg.type === 'projectlog') {
+      const logId = String(msg.id || '');
+      if (!logId) return;
+      const startedAt = Date.now();
+      projectLog.handle(msg).then(
+        result => {
+          log('projectlog ' + String(msg.command) + ' ok ' + (Date.now() - startedAt) + 'ms');
+          conn.sendText(JSON.stringify({ type: 'projectlog.result', id: logId, ok: true, result: result === undefined ? null : result }));
+        },
+        error => {
+          log('projectlog ' + String(msg.command) + ' 失败：' + String(error?.message || error).slice(0, 200));
+          conn.sendText(JSON.stringify({
+            type: 'projectlog.result', id: logId, ok: false,
+            error: { code: 'PROJECT_LOG_WRITE_FAILED', message: String(error?.message || error).slice(0, 500) },
+          }));
+        },
+      );
       return;
     }
     // 模型请求/取消优先路由给代理会话；不是模型消息则落回命令通道
@@ -368,6 +397,7 @@ function attachPlugin(socket, ctx = {}) {
   socket.on('close', () => {
     conn.closed = true;
     inference.close();
+    void projectLog.lifecycle('disconnect', 'sid=' + sid);
     if (sessions.get(sid) === s) sessions.delete(sid);
     if (activeSid === sid) {
       const rest = liveSessions();
@@ -1033,6 +1063,10 @@ async function dispatch(method, params) {
 }
 
 let stdinBuf = '';
+// MCP 客户端为了列工具会拉起一个"探测实例"，读完就关 stdin（进程随之退出）。
+// 这种短命实例绝不能去夺端口，否则会把正在服务的那份踢掉、自己也退出（= 服务起不来）。
+const PROBE_GRACE_MS = Number(process.env.BAGENT_PROBE_GRACE_MS || 2000);
+let stdinClosed = false;
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
   stdinBuf += chunk;
@@ -1044,7 +1078,7 @@ process.stdin.on('data', (chunk) => {
     handleLine(line);
   }
 });
-process.stdin.on('end', () => { log('stdin 关闭，退出'); process.exit(0); });
+process.stdin.on('end', () => { stdinClosed = true; log('stdin 关闭，退出'); process.exit(0); });
 process.stdin.on('error', () => {});
 
 function handleLine(line) {
@@ -1289,6 +1323,15 @@ function bindPort(port, primary) {
     srv.once('error', async (err) => {
       srv.removeAllListeners('listening');
       if (err && err.code === 'EADDRINUSE') {
+        // 探测实例（MCP 客户端只为列工具临时拉起、随后关 stdin）不能夺端口，
+        // 否则会把正在服务的实例踢掉，自己也随即退出 → 表现为"MCP 服务起不来"。
+        const age = Date.now() - STARTED_AT;
+        if (!stdinClosed && age < PROBE_GRACE_MS) {
+          log('端口 ' + port + ' 被占用：本实例仅启动 ' + age + 'ms，先不接管（探测实例保护）');
+          setTimeout(tryListen, 400);
+          return;
+        }
+        if (stdinClosed) return;
         attempts++;
         if (attempts <= 3) {
           log('端口 ' + port + ' 被占用，尝试接管（第 ' + attempts + ' 次）…');

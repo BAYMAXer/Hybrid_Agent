@@ -32,11 +32,18 @@ function loadRoles(env) {
     const url = endpoint(env[prefix + '_URL']);
     const model = (env[prefix + '_MODEL'] || fallback).trim();
     const authPrefix = role === 'decision' ? 'BAGENT_DECISION' : 'BAGENT_CLOUD';
-    const headers = {
-      'Content-Type': 'application/json',
-      'X-HW-APPKEY': env[authPrefix + '_HW_APPKEY'],
-      'X-HW-ID': env[authPrefix + '_HW_ID'],
-    };
+    // 决策角色两种鉴权：默认走老网关（X-HW-APPKEY / X-HW-ID）；
+    // 这两个字段为空时退回 API Key（Authorization: Bearer），模型名取 BAGENT_DECISION_MODEL。
+    const apiKey = role === 'decision' ? (env.BAGENT_DECISION_APIKEY || '').trim() : '';
+    const gatewayAppkey = (env[authPrefix + '_HW_APPKEY'] || '').trim();
+    const gatewayId = (env[authPrefix + '_HW_ID'] || '').trim();
+    const apiKeyMode = role === 'decision' && apiKey.length > 0 && !gatewayAppkey && !gatewayId;
+    const headers = { 'Content-Type': 'application/json' };
+    if (apiKeyMode) headers.Authorization = 'Bearer ' + apiKey;
+    else {
+      headers['X-HW-APPKEY'] = env[authPrefix + '_HW_APPKEY'];
+      headers['X-HW-ID'] = env[authPrefix + '_HW_ID'];
+    }
     if (role !== 'decision') headers.Authorization = env.BAGENT_CLOUD_AUTHORIZATION;
     const validHeaders = Object.values(headers).every(v => boundedText(v, 8192) && v.trim() && !/[\x00-\x1f\x7f]/.test(v));
     if (url && boundedText(model, 256) && validHeaders) configured.set(role, { url, model, headers });
@@ -46,14 +53,16 @@ function loadRoles(env) {
 
 function protectedValues(env) {
   const keys = ['BAGENT_DECISION_URL', 'BAGENT_GROUNDING_URL', 'BAGENT_VERIFICATION_URL',
-    'BAGENT_DECISION_HW_APPKEY', 'BAGENT_DECISION_HW_ID', 'BAGENT_CLOUD_AUTHORIZATION', 'BAGENT_CLOUD_HW_APPKEY', 'BAGENT_CLOUD_HW_ID'];
+    'BAGENT_DECISION_HW_APPKEY', 'BAGENT_DECISION_HW_ID', 'BAGENT_DECISION_APIKEY', 'BAGENT_CLOUD_AUTHORIZATION', 'BAGENT_CLOUD_HW_APPKEY', 'BAGENT_CLOUD_HW_ID'];
   const values = new Set(keys.map(key => env[key]?.trim()).filter(Boolean));
   for (const key of keys.filter(key => key.endsWith('_URL'))) {
     const url = endpoint(env[key]);
     if (url) values.add(url);
   }
-  const token = env.BAGENT_CLOUD_AUTHORIZATION?.trim().replace(/^bearer\s+/i, '');
-  if (token) values.add(token);
+  for (const key of ['BAGENT_CLOUD_AUTHORIZATION', 'BAGENT_DECISION_APIKEY']) {
+    const token = env[key]?.trim().replace(/^bearer\s+/i, '');
+    if (token) values.add(token);
+  }
   return [...values];
 }
 
@@ -63,8 +72,24 @@ function checkOutputText(text, protectedList) {
   return text;
 }
 
+function anthropicToOpenAI(data) {
+  const blocks = Array.isArray(data.content) ? data.content : [];
+  const text = blocks.filter(block => block && block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('');
+  const reason = data.stop_reason;
+  const finish_reason = reason === 'max_tokens' ? 'length' : (reason === 'refusal' || reason === 'content_filter') ? 'content_filter' : 'stop';
+  return {
+    choices: [{ finish_reason, message: { content: text } }],
+    usage: { prompt_tokens: data.usage?.input_tokens, completion_tokens: data.usage?.output_tokens },
+  };
+}
+
 function publicResponse(data, role, payload, protectedList) {
   if (data.error || data.error_type) throw failure('provider_error');
+  // 兼容 Anthropic Messages 形状的回包（如 MaaS /v1/messages）：请求仍按 OpenAI 形状发，
+  // 该网关接受 messages[].content 里的 image_url 图片块；只在回包侧做一次归一化。
+  if (role !== 'verification' && !Array.isArray(data.choices) && (data.type === 'message' || Array.isArray(data.content))) {
+    data = anthropicToOpenAI(data);
+  }
   const usage = {};
   for (const key of ['prompt_tokens', 'input_tokens', 'completion_tokens', 'output_tokens', 'total_tokens']) {
     const count = data.usage?.[key];

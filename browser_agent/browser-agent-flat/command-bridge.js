@@ -70,6 +70,28 @@ function finishModel(socket,msg){
   else item.finish(null,modelError(modelErrorCodes.has(msg.error?.code)?msg.error.code:'invalid_response',msg.error?.status));
 }
 
+// ---- 项目日志落盘：走同一条 WS 由 MCP 进程写盘（不再需要 Python native-host）----
+const logPending=new Map();
+function projectLogError(code){return Object.assign(Error(code),{safeCode:code,uiCode:code});}
+function projectLogRequest(command,args={},{timeoutMs=20000}={}){
+  const socket=ws;
+  if(!config.enabled||!socket||socket.readyState!==1)return Promise.reject(projectLogError('PROJECT_LOG_UNAVAILABLE'));
+  const id=crypto.randomUUID();
+  return new Promise((resolve,reject)=>{
+    let timer=null;
+    const finish=(data,error)=>{if(timer)clearTimeout(timer);logPending.delete(id);if(error)reject(error);else resolve(data);};
+    timer=setTimeout(()=>finish(null,projectLogError('PROJECT_LOG_TIMEOUT')),Math.max(1000,Math.min(120000,timeoutMs)));
+    logPending.set(id,{socket,finish});
+    if(!send({type:'projectlog',id,command,...args},socket))finish(null,projectLogError('PROJECT_LOG_UNAVAILABLE'));
+  });
+}
+function finishProjectLog(socket,msg){
+  const item=logPending.get(msg.id);
+  if(!item||item.socket!==socket)return;
+  if(msg.ok===true)item.finish(msg.result??null);
+  else item.finish(null,projectLogError(msg.error?.code||'PROJECT_LOG_WRITE_FAILED'));
+}
+
 async function handle(action,payload){
   // 白名单：ensureReady 供控制台连接时一次性完成「连接 + 锚定标签」引导。
   const allowed=['start','pause','resume','cancel','getState','status','ensureReady','setObservationMode','allowAllSitePopups','reloadExtension'];
@@ -171,6 +193,7 @@ function connect(){
       return;
     }
     if(msg?.type==='model.result'){finishModel(socket,msg);return;}
+    if(msg?.type==='projectlog.result'){finishProjectLog(socket,msg);return;}
     if(msg?.type!=='cmd'||typeof msg.id!=='string')return;
     handle(String(msg.action||''),msg.payload||{})
       .then(data=>reply(socket,msg.id,true,{state:data}))
@@ -179,6 +202,7 @@ function connect(){
   socket.onclose=()=>{
     clearTimeout(handshakeTimer);
     for(const item of pending.values())if(item.socket===socket)item.finish(null,modelError('model_bridge_unavailable'));
+    for(const item of logPending.values())if(item.socket===socket)item.finish(null,projectLogError('PROJECT_LOG_UNAVAILABLE'));
     if(ws!==socket)return;
     ws=null;
     updateModelStatus([],untrustedPorts.size?'untrusted_bridge':'disconnected');
@@ -211,15 +235,13 @@ function pushEvent(event,data){
   emit(event,data);
 }
 
-// 桥开关与端口（默认关，设置里可开）
+// 桥开关与端口：设置页已不再暴露该开关，桥始终开启（后台默认打开）。
 async function loadConfig(){
-  try{const stored=await chrome.storage.local.get(['bridgeEnabled','bridgePort']);
-      // 未显式设置过时默认开启（连接失败会静默退避，不产生副作用）；用户在设置里关过则尊重关闭
-      const explicitlyOff=stored.bridgeEnabled===false;
-      config={enabled:!explicitlyOff,port:Number(stored.bridgePort)||17901};
-      if(stored.bridgeEnabled===undefined)void chrome.storage.local.set({bridgeEnabled:true,bridgePort:config.port});
+  try{const stored=await chrome.storage.local.get(['bridgePort']);
+      config={enabled:true,port:Number(stored.bridgePort)||17901};
+      void chrome.storage.local.set({bridgeEnabled:true,bridgePort:config.port});
   }catch{config={enabled:true,port:17901};}
-  if(config.enabled)connect();else updateModelStatus([],'disabled');
+  connect();
 }
 async function setConfig(patch){
   config={...config,...patch};
@@ -233,6 +255,7 @@ async function setConfig(patch){
     const socket=ws;
     ws=null;updateModelStatus([],'disabled');
     for(const item of pending.values())if(item.socket===socket)item.finish(null,modelError('model_bridge_unavailable'));
+    for(const item of logPending.values())if(item.socket===socket)item.finish(null,projectLogError('PROJECT_LOG_UNAVAILABLE'));
     try{socket?.close();}catch{}
   }
   await chrome.storage.local.set({bridgeEnabled:config.enabled,bridgePort:config.port});
@@ -252,6 +275,7 @@ globalThis.BrowserAgentBridge={
   modelRoles(){return ws?.readyState===1&&config.enabled?[...modelRoles]:[];},
   modelStatus:getModelStatus,
   requestModel,
+  projectLogRequest,
 };
 
 // SW 冷启动即加载配置并尝试连接（桥在，就一直挂着；MV3 有 WS 活动可保活）

@@ -167,3 +167,6 @@ button.ui-select-item.active{background:#ececef;color:#232429;font-weight:550}
 .project-log-box{margin:0 16px 8px;padding:10px 12px;border:1px solid #dde5de;border-radius:10px;background:#f5f8f5;font-size:11px;line-height:1.5;flex-shrink:0}.project-log-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.project-log-box p{margin:4px 0;color:#667366}.project-log-path{overflow-wrap:anywhere;font-family:ui-monospace,Consolas,monospace}.project-log-box [data-state="unavailable"]{color:#a34c35}.project-log-box [data-state="ready"]{color:#377147}.project-log-set{display:flex;align-items:center;gap:6px;margin-top:6px}.project-log-set input{flex:1;min-width:0;border:1px solid #d8dfd8;border-radius:7px;padding:6px 8px;font-size:11px;font-family:ui-monospace,Consolas,monospace;background:#fff;color:#3a463c}.project-log-set input:focus{outline:none;border-color:#6f9a78}
 
 #project-log-status[data-state="unavailable"]{color:#a34c35}#project-log-status[data-state="ready"]{color:#377147}
+
+.project-log-set[hidden]{display:none}
+#project-log-status[data-state="disabled"]{color:#6b7a6d}

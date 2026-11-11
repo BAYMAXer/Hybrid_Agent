@@ -25,7 +25,6 @@ D:\MCP_SERVER_SF\
 browser-agent-delivery-<版本>/
 ├── browser-agent-<版本>.crx   扩展（固定 ID cmipmgkpmmdgipefgnhjcjgihblipfhg）
 ├── browser-agent-mcp\         MCP 桥（17902 上同时托管 CRX 分发路由）
-├── native-host\               原生消息组件（扩展项目日志的硬依赖）
 ├── browser-web-tasks\         DSH 技能（部署时自动装进 ~/.dsh/skills/，热加载）
 ├── deploy-new-pc.py           一键部署（自动识别交付包布局）
 └── README.md                  客户使用说明
@@ -40,7 +39,7 @@ browser-agent-delivery-<版本>/
 | 依赖 | 说明 |
 |---|---|
 | Node ≥ 18 | MCP 桥运行时；装了 GTS 的话其自带 Node 也行（脚本会自动找） |
-| Python ≥ 3.10 | 项目日志组件（native-host）需要；任务派发的硬依赖 |
+| Python ≥ 3.10 | 运行 `deploy-new-pc.py` 需要（项目日志由 MCP 进程落盘，不再需要 Python 组件） |
 | Chrome | 任意近两年版本（扩展要求 ≥ 116） |
 | w3.huawei.com 登录态 | 默认办公机都已登录；Cookie 在浏览器 Profile 里，未登录的机器需手动登录一次 |
 | 模型服务可达 | 默认端点硬编码在 `model-client.js`（Qwen/UI-Venus/systemone 内网地址），新机器须在同一内网 |
@@ -67,8 +66,8 @@ python deploy-new-pc.py
 ### 第 2 步：Chrome 收尾（Chrome 安全模型限制，脚本代劳不了）
 
 1. `chrome://extensions` → 右上角开 **开发者模式**
-2. **加载已解压的扩展程序** → 选 `browser-agent-flat` 目录；或直接把 `dist\browser-agent-<版本>.crx`（`python package-crx.py` 生成）拖进页面安装——**两种方式扩展 ID 相同**（`cmipmgkpmmdgipefgnhjcjgihblipfhg`，manifest `"key"` 钉死），native-host 通用
-3. **完全重启 Chrome**（native-host 注册表只在启动时读）
+2. **加载已解压的扩展程序** → 选 `browser-agent-flat` 目录；或直接把 `dist\browser-agent-<版本>.crx`（`python package-crx.py` 生成）拖进页面安装——**两种方式扩展 ID 相同**（`cmipmgkpmmdgipefgnhjcjgihblipfhg`，manifest `"key"` 钉死）
+3. **完全重启 Chrome**（CRX/策略安装只在启动时生效）
 
 > 扩展加载后，其侧栏「设置」里三个模型角色默认已指向内网端点（decision=Qwen3.6-27B、grounding=UI-Venus-2-9B、verification=systemone），同内网免配置、免 API key。建议点一次「测试连接」确认可达。
 
@@ -92,8 +91,8 @@ node browser-agent-mcp\send-task.mjs "打开百度首页，告诉我页面上有
 
 | 症状 | 原因与处理 |
 |---|---|
-| `插件未连接（已尝试自动打开浏览器仍无连接）` | ① 扩展没加载/没启用；② 17902 被旧 daemon 占了（重跑 `deploy-new-pc.py` 第 2 步会清理）；③ Chrome 没重启（native-host 未生效） |
-| 任务报 `PROJECT_LOG_UNAVAILABLE` | native-host 没注册成功：重跑 `native-host\setup.py`，然后**完全重启 Chrome** |
+| `插件未连接（已尝试自动打开浏览器仍无连接）` | ① 扩展没加载/没启用；② 17902 被旧 daemon 占了（重跑 `deploy-new-pc.py` 第 2 步会清理）；③ Chrome 没重启（CRX/策略未生效） |
+| 日志显示「MCP 未连接，日志暂不落盘」 | 任务不受影响；在 GTS 里重连 MCP 即恢复落盘（日志由 MCP 进程写入） |
 | 模型调用报 `transport_error` | 新机器不在内网 / 模型服务不可达；在扩展侧栏「设置」里点「测试连接」排查 |
 | `wait` 被 MCP 客户端超时打断 | 客户端 `timeout`/`toolCallTimeoutMs` 必须 > 240000（wait 最长窗口 240s） |
 | 双实例抢端口 | 不用手动处理：新实例会自动请求旧实例退出（takeover 机制），只对同类生效，不会误杀别的进程 |
@@ -109,7 +108,7 @@ node browser-agent-mcp\send-task.mjs "打开百度首页，告诉我页面上有
 | `browser-agent-flat` | Chrome 扩展：规划、执行、核验 | manifest 加 `"key"` 钉死扩展 ID；支持 `package-crx.py` 打包 CRX |
 | `browser-agent-mcp` | stdio MCP 桥：Agent ↔ 扩展 | 17902 新增 CRX 分发路由（`/extension/update.xml`），支持企业策略装机；CRX 搜索兼容仓库/交付包两种布局 |
 | `deploy-new-pc.py` | 一键部署 | 注册表策略装机（UAC 提权 + HKCU 兜底 + 幂等）；DSH 技能自动安装；双布局识别；修复 `cmd /c start` 管道继承导致的部署卡死 |
-| `make-delivery.py` | 交付包组装 | 新增：CRX + 桥 + native-host + 技能 + 部署脚本 + 客户 README → `delivery/`（可选 zip） |
+| `make-delivery.py` | 交付包组装 | 新增：CRX + 桥（含日志落盘）+ 技能 + 部署脚本 + 客户 README → `delivery/`（可选 zip） |
 
 ## 重要提醒
 

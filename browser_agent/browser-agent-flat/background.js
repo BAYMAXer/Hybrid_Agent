@@ -18,7 +18,8 @@ const projectContextSignature=context=>JSON.stringify(Object.fromEntries(['task'
 async function persistProjectContext(context){
  if(!context?.task?.task_id||context.task.archived)return;
  persistedTerminals.delete(context.task.task_id);
- await taskRecords.save(context);
+ // 落盘是可选能力：写不进去也不能影响任务本身。
+ try{await taskRecords.save(context);}catch(_){}
  if(['completed','failed','cancelled'].includes(context.task.state))persistedTerminals.set(context.task.task_id,projectContextSignature(context));
 }
 async function flushProjectContexts(){
@@ -1125,7 +1126,7 @@ async function freshObservationCycle(){
         }
       }
       check();await captureObservation(observation);check();
-      if(s.task?.task_id)await taskRecords.frame(s.task.task_id,observation,s.task.step);
+      if(s.task?.task_id){try{await taskRecords.frame(s.task.task_id,observation,s.task.step);}catch(_){}}
       s.tabUrl=observation.url;return observation;
     }catch(error){
       check();
@@ -1425,7 +1426,6 @@ async function perform(action,run) {
          else {executionPhase='model_grounding';await verifyModelGrounding(action);executionPhase='prepare_dispatch';
          causalWindow=await beginCausalTabWindow(action,run);executor.allowNewContext=!!causalWindow;
           downloadScope=beginDownloadWindow(action);if(downloadScope?.explicit&&action.tool==='browser_visual_click'&&/\.pdf(?:[?#]|$)|\/pdf\//i.test(s.tabUrl))downloadScope.expectedUrl=s.tabUrl;await save();
-          if(taskRecords.status.status!=='ready')throw Object.assign(Error('PROJECT_LOG_WRITE_FAILED'),{code:'PROJECT_LOG_WRITE_FAILED',dispatched:false});
           if(s.paused||s.cancelRequested||run!==generation)throw Object.assign(Error('EXECUTION_DISARMED'),{code:'EXECUTION_DISARMED',dispatched:false});
           if(action.tool==='browser_close_tab')s.expectedTabClosure=action.arguments.tab_id??s.tabId;
           // PDF 查看器页面的保存按钮走浏览器原生「另存为」流程：UI 点击会弹出原生对话框，
@@ -1514,6 +1514,7 @@ async function commandImpl(message,sender) {
   // Content scripts and websites cannot acquire authority, credentials or state.
   if(sender?.id===chrome.runtime.id&&sender?.url?.split('#')[0]===chrome.runtime.getURL('sidepanel.html')){
     if(message.type==='flushProjectLogs'){try{await taskRecords.flush();await flushProjectContexts();await save();return {projectLogs:taskRecords.status};}catch{return {projectLogs:taskRecords.status};}}
+     if(message.type==='setProjectLogsEnabled'){try{const info=await taskRecords.setEnabled(message.enabled===true);await save();return {projectLogs:info};}catch(error){return {projectLogs:taskRecords.status,error:String(error?.message||'项目日志开关设置失败')};}}
      if(message.type==='setProjectLogDirectory'){try{await taskRecords.setDirectory(message.directory);return {projectLogs:taskRecords.status};}catch(error){return {projectLogs:taskRecords.status,error:String(error?.message||'项目日志目录设置失败')};}}
    }
   if (sender?.id!==chrome.runtime.id || sender?.url!==chrome.runtime.getURL('sidepanel.html')) throw Error('Only the extension side panel document may issue commands.');
@@ -1637,7 +1638,7 @@ async function commandImpl(message,sender) {
       s.paused=true;s.state='authorized';s.error=null;s.errorCode=null;s.errorPhase=null;log('authority','Explicitly bound to tab '+tab.id+'. Active-tab changes do not retarget this executor.');await commit();break;
     }
     case 'start': {
-      await taskRecords.initialize();if(taskRecords.status.status!=='ready')throw Object.assign(Error(),{uiCode:'PROJECT_LOG_UNAVAILABLE'});
+      await taskRecords.initialize();
       await flushProjectContexts();
       const newBackground=message.start_mode==='new_tab';if(!['current','new_tab',undefined].includes(message.start_mode)||newBackground&&s.server!==BrowserAgentLocal.LOCAL)throw Error('Invalid start mode');
       let requestedStart='about:blank';if(newBackground&&message.start_url){if(typeof message.start_url!=='string')throw Error('Invalid start URL');const u=new URL(message.start_url);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Invalid start URL');requestedStart=u.href;}
@@ -1679,7 +1680,7 @@ async function commandImpl(message,sender) {
     case 'pause': generation++;interruptLocal();s.paused=true;s.approvedAction=null;s.state='paused';log('control','Paused locally; a dispatched input cannot be rolled back.');await commit();break;
     case 'resume': {
      s.pauseReason='';
-      await taskRecords.initialize();if(taskRecords.status.status!=='ready')throw Object.assign(Error(),{uiCode:'PROJECT_LOG_UNAVAILABLE'});
+      await taskRecords.initialize();
       await flushProjectContexts();
       if(!s.connected||s.cancelRequested||(!s.task&&!s.request))throw Error('No resumable connected task.');
       if(terminal.has(s.task?.state))throw Error('Task is terminal.');

@@ -80,9 +80,11 @@ NATIVE_DIR = (os.path.join(EXT_DIR, NATIVE_DIR_NAME) if EXT_DIR
 # 唯一填写处 = browser-agent-mcp/mcp.json 的 env（随包走，客户只改这一个文件）；
 # deploy 把它写进 GTS 的 mcp_config.json，并转发给 17902 持有实例。
 MODEL_ENV_KEYS = [
-    "BAGENT_DECISION_URL", "BAGENT_DECISION_HW_APPKEY", "BAGENT_DECISION_HW_ID",
+    "BAGENT_DECISION_URL", "BAGENT_DECISION_MODEL", "BAGENT_DECISION_APIKEY",
+    "BAGENT_DECISION_HW_APPKEY", "BAGENT_DECISION_HW_ID",
     "BAGENT_GROUNDING_URL", "BAGENT_VERIFICATION_URL",
     "BAGENT_CLOUD_AUTHORIZATION", "BAGENT_CLOUD_HW_APPKEY", "BAGENT_CLOUD_HW_ID",
+    "NODE_OPTIONS",
 ]
 
 
@@ -223,8 +225,6 @@ def step_env(node_needed=True) -> str | None:
         warn(f"扩展候选端口 {ports} 不含 {WS_PORT}，插件将连不上本脚本拉起的桥")
     else:
         ok(f"扩展桥端口 {ports}（与本脚本的 {WS_PORT} 一致）")
-    if not os.path.isfile(os.path.join(NATIVE_DIR, "project_logs_host.bat")):
-        warn(f"缺少 native-host 启动器 {os.path.join(NATIVE_DIR, 'project_logs_host.bat')}")
     return node
 
 
@@ -285,47 +285,15 @@ def find_extension_id() -> str | None:
 
 
 def step_native_host():
-    step("3/9 注册项目日志组件（任务派发的硬依赖）")
-    native_manifest = os.path.join(NATIVE_DIR, "com.yaero.project_logs.json")
-    # 1) 自动识别扩展 ID（识别不到就用固定值——manifest "key" 已把 ID 钉死，
-    #    无论解压加载还是 CRX 安装都是同一个）
-    ext_id = find_extension_id()
-    if ext_id:
-        ok(f"已识别扩展 ID：{ext_id}")
-    else:
-        ext_id = FIXED_EXT_ID
-        ok(f"未识别到已加载扩展，使用固定扩展 ID：{ext_id}")
-    # 2) 写 native-host 清单（path 用本机绝对路径；allowed_origins 绑定本机扩展 ID）
-    try:
-        with open(native_manifest, "r", encoding="utf-8") as f:
-            manifest = json.load(f)
-        manifest["path"] = os.path.join(NATIVE_DIR, "project_logs_host.bat")
-        if ext_id:
-            manifest["allowed_origins"] = [f"chrome-extension://{ext_id}/"]
-        with open(native_manifest, "w", encoding="utf-8") as f:
-            json.dump(manifest, f, ensure_ascii=False, indent=2)
-        ok(f"已更新 {os.path.basename(native_manifest)}（path + allowed_origins）")
-    except Exception as e:
-        warn(f"写 native-host 清单失败：{e}")
-        return
-    # 3) 日志目录配置（新机器用户 Documents）
-    try:
-        logroot = os.path.join(os.path.expanduser("~"), "Documents", "browser-agent-logs")
-        with open(os.path.join(NATIVE_DIR, "config.json"), "w", encoding="utf-8") as f:
-            json.dump({"logRoot": logroot}, f, ensure_ascii=False, indent=2)
-        ok(f"日志目录 → {logroot}")
-    except Exception as e:
-        warn(f"写 config.json 失败：{e}")
-    # 4) 注册表（Chrome + Edge）
-    reg_cmds = [
-        r"HKCU\Software\Google\Chrome\NativeMessagingHosts\com.yaero.project_logs",
-        r"HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.yaero.project_logs",
-    ]
-    codes = [run(f'reg add "{k}" /ve /t REG_SZ /d "{native_manifest}" /f').returncode for k in reg_cmds]
-    if all(c == 0 for c in codes):
-        ok("已写入注册表（Chrome / Edge）——首次需完全重启浏览器生效")
-    else:
-        warn("注册表写入失败——请手动跑 native-host\\register.bat")
+    step("3/9 项目日志落盘（由 MCP 进程写入，不再注册 Python 组件）")
+    logroot = os.path.join(os.path.expanduser("~"), "Documents", "browser-agent-logs")
+    ok(f"日志目录 → {logroot}")
+    ok("无需 native-host：扩展把记录经 WebSocket 交给 MCP，由 MCP 进程直接写盘")
+    # 旧版遗留清理：删掉此前注册的 Python 组件，避免它继续被 Chrome 拉起
+    for key in (r"HKCU\Software\Google\Chrome\NativeMessagingHosts\com.yaero.project_logs",
+                r"HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.yaero.project_logs"):
+        if run(f'reg delete "{key}" /f').returncode == 0:
+            ok(f"已移除旧注册表项：{key.split(chr(92))[-1]}")
 
 
 def step_holder(node: str):

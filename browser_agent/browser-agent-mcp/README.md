@@ -159,8 +159,26 @@ curl http://127.0.0.1:17902/__agent_mcp_whoami
 | `AUTO_LAUNCH_CHROME` | `1`(开) | 插件未连接时自动打开浏览器（设 `0`/`false`/`no` 关闭） |
 | `CHROME_PATH` | 自动探测 | 浏览器可执行文件路径（缺省自动找 Chrome，找不到再找 Edge） |
 | `BAGENT_EXTENSION_ID` | 自动识别 | 仅授权本机 Browser Agent 扩展调用模型。CRX 装机的固定 ID 已内置，无需填写；解压加载识别失败时从扩展管理页复制 32 位 ID 填入 |
+| `BAGENT_LOG_DIR` | `文档\browser-agent-logs` | 项目日志落盘目录（任务记录/截图）。扩展经 `projectlog` 消息交给本进程写盘，**不需要 Python native-host** |
+| `BAGENT_LOG_CONFIG` | 脚本同目录 `log-config.json` | 日志目录配置文件（侧栏「保存目录」即写这里）；同时设置时 `BAGENT_LOG_DIR` 优先 |
 
 日志全部写 stderr；stdout 只输出 MCP 协议 JSON，避免污染。
+
+### 项目日志落盘（projectlog 消息）
+
+扩展和本进程之间原有的 native messaging 通道已去掉，落盘改走同一条 WebSocket：
+
+```
+扩展 → {"type":"projectlog","id":"<uuid>","command":"save","record":{...}}
+MCP  → {"type":"projectlog.result","id":"<uuid>","ok":true,"result":{"status":"ok"}}
+```
+
+支持的命令与旧 native-host 完全一致：`health` / `setDirectory` / `save` / `import` /
+`frame` / `list` / `getRecord` / `update` / `remove` / `getFrame`；磁盘布局也一致
+（`records/<task_id>.json`、`frames/<task_id>/<frame_id>.{json,png}`、
+`records/_host_lifecycle.log`），历史记录可以直接复用。
+写失败只回错误码，**不影响任务本身**（插件侧会自动降级为「暂不落盘」）。
+
 
 ### 模型请求代理（凭证不出 MCP 进程）
 
@@ -171,10 +189,23 @@ WebSocket 提交（`model.request`），本进程按下面的环境变量选择�
 
 | 角色 | URL 环境变量 | 模型与协议 | 鉴权取值 |
 |---|---|---|---|
-| 决策、技能答题 | `BAGENT_DECISION_URL` | `Qwen3.6-27B`，Chat Completions | `BAGENT_DECISION_HW_APPKEY` / `BAGENT_DECISION_HW_ID`（对应网关 `X-HW-APPKEY` / `X-HW-ID`） |
+| 决策、技能答题 | `BAGENT_DECISION_URL` | `BAGENT_DECISION_MODEL`（默认 `Qwen3.6-27B`），Chat Completions；回包是 Anthropic Messages 形状时自动归一化 | ① 老网关：`BAGENT_DECISION_HW_APPKEY` / `BAGENT_DECISION_HW_ID`（`X-HW-APPKEY` / `X-HW-ID`）② 两个字段为空时：`BAGENT_DECISION_APIKEY`（`Authorization: Bearer`） |
 | 截图定位 | `BAGENT_GROUNDING_URL` | `UI-Venus-2-9B`，Chat Completions | 共用云网关请求头 |
 | JEV 核验 | `BAGENT_VERIFICATION_URL` | `d3-flash`，System One | 共用云网关请求头 |
 
+- **决策角色双鉴权**：默认走老网关（`X-HW-APPKEY` / `X-HW-ID`）；当这两个字段**都为空**且填了
+  `BAGENT_DECISION_APIKEY` 时，自动切换为 API Key 模式（`Authorization: Bearer <key>`）。
+  两种模式只按这两个字段是否为空切换，不猜端点；同时填了老网关字段时以老网关为准。
+- **Anthropic 风格端点**（`…/v1/messages`，如 `api.maas.gts.huawei.com/gtsllm_agent/v1/messages`）：
+  请求仍按 OpenAI 形状原样发送（该网关接受 `messages` 里 `role:"system"` 和 `image_url` 图片块，
+  实测图片会计入 `input_tokens`），**只有回包**是 Anthropic 形状
+  （`content:[{type:"text"}]` + `stop_reason`）时归一化成内部统一的 `choices`，插件侧无感。
+  ⚠️ 该网关会**静默丢弃** Anthropic 原生的 `{type:"image",source:{...}}` 块（`input_tokens` 不增加），
+  所以不能把图片改写成 Anthropic 格式，必须保持 `image_url`。模型名填部署名（如 `common`）。
+- **内网 CA 证书**：`api.maas.gts.huawei.com` 用的是内网 CA（`HWBPIT Enterprise CA 1`），
+  Node 默认只信自带根证书，会报 `fetch failed`。在该端点的 MCP 环境里加一条
+  `"NODE_OPTIONS": "--use-system-ca"`（Node ≥ 22.15，GTS 自带 22.18 满足），
+  让 Node 用 Windows 证书库校验；老版本 Node 可改用 `NODE_EXTRA_CA_CERTS=<导出的 CA PEM>`。
 - 云网关请求头：`BAGENT_CLOUD_AUTHORIZATION`（完整 `Authorization` 值，含 `bearer ` 前缀）、
   `BAGENT_CLOUD_HW_APPKEY` / `BAGENT_CLOUD_HW_ID`（`X-HW-APPKEY` / `X-HW-ID`）。
 - 模型部署名可用 `BAGENT_DECISION_MODEL` / `BAGENT_GROUNDING_MODEL` / `BAGENT_VERIFICATION_MODEL` 覆盖。
@@ -218,8 +249,10 @@ WebSocket 提交（`model.request`），本进程按下面的环境变量选择�
       "env": {
         "BAGENT_WS_PORT": "17902",
         "BAGENT_DECISION_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/Qwen27Bnew",
+        "BAGENT_DECISION_MODEL": "Qwen3.6-27B",
         "BAGENT_DECISION_HW_APPKEY": "",
         "BAGENT_DECISION_HW_ID": "",
+        "BAGENT_DECISION_APIKEY": "",
         "BAGENT_GROUNDING_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/groundingcloud",
         "BAGENT_VERIFICATION_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/Jevcloud",
         "BAGENT_CLOUD_AUTHORIZATION": "",
@@ -241,6 +274,26 @@ WebSocket 提交（`model.request`），本进程按下面的环境变量选择�
   桥会自动跳过 `--load-extension`，靠注册表策略装好的扩展自行连入）。
 - `timeout` 是**单次工具调用超时（毫秒）**，`300000`(5 分钟) 要大于 `wait_browser_flow` 的 240s 等待窗口，否则会被外层超时打断。
 - `enabled` 用于开关该 server（GTS 的字段，部分客户端可省略）。
+
+#### 决策模型改用 MaaS（API Key + Anthropic Messages）
+
+把 `env` 里决策相关的四项换成下面这样即可（其余不动）：
+
+```json
+"BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
+"BAGENT_DECISION_MODEL": "common",
+"BAGENT_DECISION_APIKEY": "<该部署的 API Key>",
+"BAGENT_DECISION_HW_APPKEY": "",
+"BAGENT_DECISION_HW_ID": ""
+```
+
+需要额外加一条 `"NODE_OPTIONS": "--use-system-ca"`（内网 CA，见第四节）。探活（curl 走系统证书库，无需该参数）：
+
+```bash
+curl -sS -X POST https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages \
+  -H "Content-Type: application/json" -H "Authorization: Bearer <key>" \
+  -d '{"model":"common","max_tokens":32,"messages":[{"role":"user","content":"ping"}]}'
+```
 
 > **GTS-Network-Agent 专用**：GTS 实际读的是
 > `C:\Users\r30040076\AppData\Roaming\gts-network-agent-electron\sdk_config\.agent-sdk\mcp_config.json`，
@@ -402,7 +455,7 @@ New-NetFirewallRule -DisplayName "browser-agent 17902" -Direction Inbound -Proto
 
 ### 2. 插件端（每台接任务的电脑）
 
-`chrome://extensions` → Browser Agent → **侧栏 → 设置 → 外部命令桥**：
+`chrome://extensions` → Browser Agent（**命令桥默认开启，设置里已不再提供开关**；若模型未就绪按下面排查）：
 
 | 字段 | 填什么 |
 | --- | --- |

@@ -24,6 +24,7 @@
         <h3>一键授权</h3>
         <button id="grant-all-permissions" type="button" class="primary host-grant-button">一键授权全部权限（网站访问 + 弹窗）</button>
         <p id="grant-all-permissions-status" class="hint" role="status">点击授予网站访问与弹窗设置权限；任务打开的所有 http/https 网站弹窗都会被允许，无需再逐站确认。</p>
+        <div hidden>
         <div class="settings-divider"></div>
         <h3>任务观察与监控</h3>
         <label for="observation-mode">观察模式</label>
@@ -34,19 +35,23 @@
         <p id="monitor-status" class="hint" role="status"></p>
         <p class="hint">Alt + Shift + X 可暂停当前标签任务。</p>
         <p class="hint">自动绑定当前网站 · 权限可切换 · 不支持浏览器内部页。</p>
+        </div>
         <div class="settings-divider"></div>
+        <div hidden>
         <h3>外部命令桥</h3>
         <label class="check"><input id="bridge-enabled" type="checkbox"><span>连接 MCP 命令桥</span></label>
         <p id="bridge-status" class="hint" role="status">正在读取命令桥状态…</p>
         <p id="model-service-status" class="hint" role="status">MCP 模型未就绪</p>
+        </div>
 
-        <h3>项目保存目录</h3>
-        <p id="project-log-status" class="hint" role="status">正在连接项目日志…</p>
-        <p id="project-log-directory" class="project-log-path">尚未取得日志目录</p>
-        <p id="project-log-detail" class="hint">过程、结果与截图写入该目录。</p>
+        <h3>任务记录落盘（可选）</h3>
+        <label class="check"><input id="project-log-enabled" type="checkbox"><span>把过程、结果与截图写入本地项目目录</span></label>
+        <p id="project-log-status" class="hint" role="status">正在读取落盘设置…</p>
+        <p id="project-log-directory" class="project-log-path">不写本地文件</p>
+        <p id="project-log-detail" class="hint">关闭时任务照常运行，只是不把过程与截图写到本地。</p>
         <p class="hint">扩展 ID：<code id="extension-id-value">-</code> <button id="copy-extension-id" type="button" class="text-button">复制</button></p>
-        <p id="project-log-host" class="hint">原生组件 setup.bat 位置：在你加载的 browser-agent 文件夹旁边的 native-host 文件夹里。</p>
-        <div class="project-log-set"><input id="project-log-input" type="text" placeholder="例如 D:\项目\logs" autocomplete="off" spellcheck="false"><button id="save-project-log-directory" type="button" class="secondary">保存目录</button><button id="retry-project-logs" type="button" class="text-button">重试连接</button></div>
+        <p id="project-log-host" class="hint">日志由 MCP 进程（browser-agent-mcp）直接写入本机目录，不需要单独的 Python 组件。</p>
+        <div id="project-log-set" class="project-log-set" hidden><input id="project-log-input" type="text" placeholder="例如 D:\项目\logs" autocomplete="off" spellcheck="false"><button id="save-project-log-directory" type="button" class="secondary">保存目录</button><button id="retry-project-logs" type="button" class="text-button">重试连接</button></div>
 
     </div>
   </section>
@@ -81,7 +86,7 @@
 
 
   <footer class="composer-area">
-    <div class="start-options"><label for="start-mode">操作范围</label><div class="select-shell" id="start-mode-shell"><select id="start-mode" title="当前界面操作：所有动作都展示在这个页面，期间可以手动切到其他页面，回来继续看；后台运行：单独新开一个页面执行任务，非必要不打扰当前浏览"><option value="current">当前界面操作（动作直接展示在这个页面）</option><option value="new_tab">后台运行（新开页面，非必要不打扰）</option></select></div><input id="start-url" type="url" placeholder="后台任务起始网址（选填，留空从空白页开始）" aria-label="后台任务起始网址" hidden></div>
+    <div class="start-options" hidden><label for="start-mode">操作范围</label><div class="select-shell" id="start-mode-shell"><select id="start-mode" title="当前界面操作：所有动作都展示在这个页面，期间可以手动切到其他页面，回来继续看；后台运行：单独新开一个页面执行任务，非必要不打扰当前浏览"><option value="current">当前界面操作（动作直接展示在这个页面）</option><option value="new_tab">后台运行（新开页面，非必要不打扰）</option></select></div><input id="start-url" type="url" placeholder="后台任务起始网址（选填，留空从空白页开始）" aria-label="后台任务起始网址" hidden></div>
     <div id="pause-summary" class="pause-summary" role="status" hidden></div>
     <div class="page-context"><span class="page-icon" aria-hidden="true">▧</span><div><strong id="selected-origin">请打开一个网页</strong><span id="selected-url">自动绑定当前网站</span></div><span id="scope-lock" title="固定绑定任务标签页；本机模式支持跨网站">⌑</span></div>
     <div class="composer"><label class="sr-only" for="instruction">任务说明</label><textarea id="instruction" rows="3" placeholder="你希望在当前网页完成什么？" aria-describedby="composer-hint"></textarea><div class="composer-toolbar"><button id="permission-shortcut" class="text-button composer-mode" type="button" title="切换执行权限">自动执行 ▾</button><div class="task-controls"><button id="pause" class="icon-button" type="button" title="暂停任务" aria-label="暂停任务" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 5v14M15 5v14" stroke-linecap="round"/></svg></button><button id="resume" class="secondary" type="button" hidden>继续</button><button id="cancel" class="icon-button danger-text" type="button" title="取消任务" aria-label="取消任务" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button><button id="start" class="send-button" type="button" title="开始任务（Enter 发送，Shift+Enter 换行）" aria-label="开始任务" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 18V6m-5 5 5-5 5 5" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div></div></div>

@@ -1,1 +1,0 @@
-{"model":"d3-flash","state":"{\"input\":{\"ping\":true}}","questions":{"ping":{"type":"choice","instructions":"Check only whether the service can respond.","criteria":{"ready":"responds","not_ready":"cannot respond"}}},"images":[]}

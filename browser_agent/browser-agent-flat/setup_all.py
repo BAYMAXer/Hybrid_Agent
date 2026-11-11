@@ -65,7 +65,10 @@ def step_python():
 
 
 def step_native_host():
-    step("2/5 配置项目日志组件（native-host）")
+    step("2/5 项目日志落盘（由 MCP 进程写入，无需 Python 组件）")
+    print("  跳过 native-host：扩展把记录经 WebSocket 交给 MCP，由 MCP 直接写盘。")
+    ok("日志目录 → " + os.path.join(os.path.expanduser("~"), "Documents", "browser-agent-logs"))
+    return
     if not os.path.isdir(NATIVE_DIR):
         warn(f"未找到 {NATIVE_DIR}——若日志功能不需要可跳过")
         return
