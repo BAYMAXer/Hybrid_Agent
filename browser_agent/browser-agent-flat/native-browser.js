@@ -41,7 +41,7 @@
       this.owner.check();const frame=result?.find(item=>item.frameId===0);
       const envelope=frame?.result;
       if(!envelope||envelope.bridge!=='yaero.v1'||typeof envelope.ok!=='boolean'||envelope.ok&&(envelope.value===null||envelope.value===undefined||typeof envelope.value!=='object'))throw Object.assign(Error('INVALID_SCRIPT_RESULT'),{code:'INVALID_SCRIPT_RESULT',dispatched:false,phase:'page_bridge',bridge_operation:operation});
-      if(!envelope.ok){const code=/^[A-Z][A-Z_]{2,}$/.test(envelope.error?.code||'')?envelope.error.code:'PAGE_BRIDGE_FAILED';throw Object.assign(Error(code),{code,dispatched:false,phase:'page_bridge',bridge_operation:operation});}
+      if(!envelope.ok){const code=/^[A-Z][A-Z_]{2,}$/.test(envelope.error?.code||'')?envelope.error.code:'PAGE_BRIDGE_FAILED';const pageDetail=String(envelope.error?.detail||'').slice(0,200);throw Object.assign(Error(code+(pageDetail?': '+pageDetail:'')),{code,dispatched:false,phase:'page_bridge',bridge_operation:operation});}
       return envelope.value;
     }
     async send(method,params={}){
@@ -184,7 +184,7 @@
       return {method:'dom_hit_test',snapshot_id:this.owner.snapshotId,target_ref:action.arguments.target,tool:action.tool,
         point:{x:p.x,y:p.y},selected_rect:p.rect,hit_rect:p.rect,viewport:this.owner.viewport,
         ...(guarded.downloadIntent?{download_intent:guarded.downloadIntent}:{})};
-      }catch(error){throw Object.assign(Error(codeOf(error)),{code:codeOf(error),dispatched:false,phase:'grounding',...(error.bridge_operation?{bridge_operation:error.bridge_operation}:{})});}
+      }catch(error){const code=codeOf(error);const raw=String(error?.message||'');const tail=raw.startsWith(code+':')?raw.slice(code.length):'';throw Object.assign(Error(code+tail),{code,dispatched:false,phase:'grounding',...(error.bridge_operation?{bridge_operation:error.bridge_operation}:{})});}
     }
     async execute(action){
       let dispatched=false,phase='prepare',dispatchPhase='none';const args=action.arguments;

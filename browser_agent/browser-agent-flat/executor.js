@@ -40,7 +40,9 @@
   function origin(value) {
     let url;
     try { url = new URL(value); } catch (_) { throw failure('INVALID_ORIGIN'); }
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw failure('INVALID_ORIGIN');
+    // blob: 附件/下载链接：协议是 blob，但 origin 由内层 https 地址决定，按真实站点判定。
+    const blob = url.protocol === 'blob:' && !!url.origin && url.origin !== 'null';
+    if ((!['http:', 'https:'].includes(url.protocol) && !blob) || url.username || url.password) throw failure('INVALID_ORIGIN');
     return url.origin;
   }
 
@@ -73,7 +75,9 @@
     const fail = code => { throw {browserAgentCode: code}; };
     try {
       if (window.top !== window || !document.documentElement) fail('INVALID_DOCUMENT');
-      if (!['http:', 'https:'].includes(location.protocol) || !(payload.allowed.includes('*') || payload.allowed.includes(location.origin))) fail('ORIGIN_NOT_ALLOWED');
+      // blob: 文档（比如以 blob 打开的 PDF）同样属于真实站点，按 origin 判定而不是只看协议。
+      const docProtocolOk = ['http:', 'https:'].includes(location.protocol) || (location.protocol === 'blob:' && location.origin !== 'null');
+      if (!docProtocolOk || !(payload.allowed.includes('*') || payload.allowed.includes(location.origin))) fail('ORIGIN_NOT_ALLOWED');
       let state = globalThis[stateKey];
       if (!state || state.document !== document) {
         state = {document, documentId: crypto.randomUUID(), snapshotId: null, url: null,

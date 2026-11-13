@@ -562,6 +562,15 @@ function mapState(ps) {
   // 附上插件记录的最近下载，便于核实「说下载成功但文件在哪」
   const downloads = Array.isArray(ps && ps.downloads) ? ps.downloads.slice(-5) : [];
   const base = { contract_version: 'browser-agent/v1', state, task_id: taskId, downloads };
+  // 落盘路径回执：插件只负责下载到 Chrome 默认下载目录，不负责移动到用户指定目录。
+  // 这里把真实 file_path 单列出来，调用方（GTS 智能体）据此自行移动文件。
+  const downloadPaths = downloads
+    .filter((d) => d && typeof d === 'object' && d.file_path)
+    .map((d) => ({ filename: String(d.filename || ''), path: String(d.file_path), bytes: Number(d.bytes_received) || 0, state: String(d.state || '') }));
+  if (downloadPaths.length) {
+    base.download_paths = downloadPaths;
+    base.download_note = '上述 path 是浏览器实际落盘位置；插件不会把文件移动到用户指定目录，需要时请调用方（GTS 智能体）自行移动。';
+  }
   // 基线评测诊断字段：模型调用总次数（按 role/purpose 聚合）与最近调用明细
   const allCalls = Array.isArray(task.model_calls || task.calls) ? (task.model_calls || task.calls) : [];
   base.step = task.step || 0;

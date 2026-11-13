@@ -13,7 +13,7 @@ function pageBridge(operation, args = {}) {
     try { return {bridge: 'yaero.v1', ok: true, value: pageBridge(operation, input)}; }
     catch (error) {
       const code = String(error?.code || error?.message || '').match(/\b([A-Z][A-Z_]{2,})(?::|$)/)?.[1] || 'PAGE_BRIDGE_FAILED';
-      return {bridge: 'yaero.v1', ok: false, error: {code}};
+      return {bridge: 'yaero.v1', ok: false, error: {code, detail:String(error?.browserAgentDetail || '').slice(0, 200)}};
     }
   }
   const key = '__yaero_agent_isolated_state_v1__';
@@ -291,9 +291,16 @@ function pageBridge(operation, args = {}) {
       const focused=active();
       if (!focused || !(focused===element || composedContains(element,focused))) throw new Error('ATTENTION_TARGET_CHANGED');
     }
-    const allowed=value=>{let parsed;try{parsed=new URL(value,document.baseURI);}catch{throw new Error('ORIGIN_NOT_ALLOWED');}
-      if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password||!Array.isArray(args.allowed)||
-        !(args.allowed.includes('*')||args.allowed.includes(parsed.origin)))throw new Error('ORIGIN_NOT_ALLOWED');return parsed.href;};
+    const rejectOrigin=(value,why)=>{const error=new Error('ORIGIN_NOT_ALLOWED');error.browserAgentDetail='href='+String(value).slice(0,160)+' '+why;return error;};
+    const allowed=value=>{let parsed;try{parsed=new URL(value,document.baseURI);}catch{throw rejectOrigin(value,'unparsable');}
+      // javascript: 伪链接不产生页面跳转（附件下载按钮常用这种写法），交给页面脚本执行，不算越权。
+      if(parsed.protocol==='javascript:')return parsed.href;
+      // blob: 是页面内生成的下载链接（附件常用），协议虽是 blob，但 origin 仍指向真实站点：
+      // 只按 origin 判定，避免把同站 blob 附件误判成"越权地址"而在点击前就拒掉。
+      const protocolOk=['http:','https:'].includes(parsed.protocol)||(parsed.protocol==='blob:'&&!!parsed.origin&&parsed.origin!=='null');
+      if(!protocolOk||parsed.username||parsed.password||!Array.isArray(args.allowed)||
+        !(args.allowed.includes('*')||args.allowed.includes(parsed.origin)))throw rejectOrigin(value,'protocol='+parsed.protocol+' origin='+parsed.origin+' allowed='+JSON.stringify(args.allowed||null).slice(0,80));
+      return parsed.href;};
     let link=null;for(let item=element;item;item=composedParent(item))if(item.matches?.('a[href],area[href]')){link=item;break;}
     let downloadIntent;
     if(link){const url=allowed(link.href),target=(link.getAttribute('target')||document.querySelector('base[target]')?.getAttribute('target')||'').toLowerCase();

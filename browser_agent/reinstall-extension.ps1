@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-# Reset the force-install policy so Chrome drops the stale record and re-installs 0.16.10.
+# Reset the force-install policy so Chrome drops the stale record and re-installs the version advertised by update.xml.
 $p = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host '[i] Requesting administrator privileges (click Yes on UAC)...'
@@ -54,7 +54,7 @@ Start-Process $chrome 'about:blank'
 Start-Sleep -Seconds 18
 Stop-Browsers
 
-Write-Host '== 4/5 restore policy (points to 0.16.10 update source) =='
+Write-Host '== 4/5 restore policy (points to the update source) =='
 Add-Forcelist
 
 Write-Host '== 5/5 check MCP, then start Chrome and wait for install =='
