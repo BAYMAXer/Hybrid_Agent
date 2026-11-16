@@ -307,7 +307,10 @@ function pageBridge(operation, args = {}) {
       if(target&&target!=='_self'&&!(target==='_blank'&&args.allowNewContext===true))throw new Error('NEW_CONTEXT_UNSUPPORTED');
       if(link.hasAttribute('download'))downloadIntent={url,filename:(link.getAttribute('download')||'').slice(0,1000)};}
     const form=element.form||element.closest?.('form');
-    if(form){allowed(element.getAttribute('formaction')||form.action||location.href);
+    // 只有“这次动作会提交表单”才需要校验 form 的 action/target：
+    // 单纯往输入框填值不会提交，也不该因为表单 target=_blank 被判成“要开新窗口”。
+    const formSubmits=args.submitIntent!==false;
+    if(form&&formSubmits){allowed(element.getAttribute('formaction')||form.action||location.href);
       const target=(element.getAttribute('formtarget')||form.target||'').toLowerCase();
       if(target&&target!=='_self'&&!(target==='_blank'&&args.allowNewContext===true))throw new Error('NEW_CONTEXT_UNSUPPORTED');}
     return {ok:true,...(downloadIntent?{downloadIntent}:{})};

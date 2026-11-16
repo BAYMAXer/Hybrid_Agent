@@ -27,7 +27,7 @@
   function evaluate(requirement,items,taskId) {
     const scoped=new Map();
     for(const item of items||[]) {
-      if(!Number.isInteger(item.download_id)||item.source!=='chrome.downloads'||!item.source_action_id||!['exact_url','tab_request','task_event'].includes(item.attribution)||!taskId||item.source_task_id!==taskId)continue;
+      if(!Number.isInteger(item.download_id)||item.source!=='chrome.downloads'||!item.source_action_id||!['exact_url','tab_request','task_event','temporal'].includes(item.attribution)||!taskId||item.source_task_id!==taskId)continue;
       if(requirement.url&&item.url!==requirement.url&&item.final_url!==requirement.url)continue;
       scoped.set(item.download_id,item);
     }

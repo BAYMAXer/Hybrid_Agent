@@ -180,7 +180,8 @@
       try{
       await this.verify();const p=await this.point(action);if(!p)return null;
       const guarded=await this.bridge('native_action_guard',{...this.args(),ref:action.arguments.target,
-        allowed:this.owner.allowed,allowNewContext:true});
+        allowed:this.owner.allowed,allowNewContext:true,
+        submitIntent:action.tool==='browser_type'?(action.arguments?.submit===true):true});
       return {method:'dom_hit_test',snapshot_id:this.owner.snapshotId,target_ref:action.arguments.target,tool:action.tool,
         point:{x:p.x,y:p.y},selected_rect:p.rect,hit_rect:p.rect,viewport:this.owner.viewport,
         ...(guarded.downloadIntent?{download_intent:guarded.downloadIntent}:{})};
@@ -199,7 +200,8 @@
           const p=await this.point(action);if(!p)throw Error('TARGET_MISSING');
           const typing=['browser_type','browser_visual_type'].includes(action.tool),hovering=['browser_hover','browser_visual_hover'].includes(action.tool);
           if(typing&&p.sensitive)throw Error('PROTECTED_INPUT');
-          const guardArgs={...this.args(),...(action.tool.startsWith('browser_visual_')?{x:p.x,y:p.y}:{ref:args.target}),allowed:this.owner.allowed,allowNewContext:this.owner.allowNewContext===true};
+          const guardArgs={...this.args(),...(action.tool.startsWith('browser_visual_')?{x:p.x,y:p.y}:{ref:args.target}),allowed:this.owner.allowed,allowNewContext:this.owner.allowNewContext===true,
+            submitIntent:typing?(args.submit===true):true};
           phase='pre_input_guard';const guarded=await this.bridge('native_action_guard',guardArgs);
           if(guarded.downloadIntent)detail.downloadIntent=guarded.downloadIntent;
           if(action.tool==='browser_select'){
@@ -218,7 +220,19 @@
                 await input('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:i});
                 await input('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',clickCount:i});}}
               if(typing){
-                const guard=await this.bridge('input_guard',{...this.args(),ref:args.target,clear:args.clear!==false});
+                let guard=null;
+                try{ guard=await this.bridge('input_guard',{...this.args(),ref:args.target,clear:args.clear!==false}); }
+                catch(error){
+                  if(codeOf(error)!=='INPUT_NOT_FOCUSED')throw error;
+                  // 自定义搜索框常见：ref 指向包装层/按钮，直接 insertText 没有焦点。
+                  // 自动补救：先真点一下目标让它聚焦，再用「当前焦点元素」重试一次校验，
+                  // 省掉模型“点一下→再输一次”的两轮往返（16:37 搜索框卡了约 2 分钟就是这个）。
+                  await input('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:1});
+                  await input('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',clickCount:1});
+                  await new Promise(r=>setTimeout(r,120));
+                  guard=await this.bridge('input_guard',{...this.args(),clear:args.clear!==false});
+                  detail.focus_fallback='click_then_active';
+                }
                 await input('Input.insertText',{text:args.text});
                 // 日期/时间选择器只认回车（或失焦）来解析 userInput；不补这一次回车，
                 // 输入框会显示新日期而组件内部仍是旧值，提交时报「不能预约过去时间」。

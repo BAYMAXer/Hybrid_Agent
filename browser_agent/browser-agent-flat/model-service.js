@@ -58,17 +58,43 @@ const FRAMEWORK = Object.freeze({modelTimeoutMs:180000,reviewTimeoutMs:120000,je
     // 修复 "key": 后直接跟 , } ] 的缺失值 → 补 null（模型偶发漏写字段值，如 browser_wait_for 的 time）
     return raw.replace(/("(?:[^"\\]|\\.)*")\s*:\s*(?=[,}\]])/g, '$1: null');
   }
+  // 字符串字面量里的裸换行/制表符会让 JSON.parse 直接失败（长中文正文最常见）：
+  // 在不该出现的字符串内部把它们转义，其余内容保持原样。
+  function escapeRawControlChars(raw){
+    let out='',inString=false,escaped=false;
+    for(let i=0;i<raw.length;i++){
+      const c=raw[i];
+      if(inString){
+        if(escaped){out+=c;escaped=false;continue;}
+        if(c==='\\'){out+=c;escaped=true;continue;}
+        if(c==='"'){out+=c;inString=false;continue;}
+        if(c==='\n'){out+='\\n';continue;}
+        if(c==='\r'){out+='\\r';continue;}
+        if(c==='\t'){out+='\\t';continue;}
+        out+=c;continue;
+      }
+      if(c==='"')inString=true;
+      out+=c;
+    }
+    return out;
+  }
   function parse(content){
     const raw=String(content||'').trim();
     const attempt=s=>{try{return JSON.parse(s);}catch{return undefined;}};
     // 统一先剥代码围栏（```json ... ```）：第三层修复用 raw.slice(start) 会把结尾的 ```
     // 一起带进去，平衡的 JSON 原样返回后照样解析失败（"time": 缺值场景实测复现）。
     const stripped=raw.replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,'');
-    let v=attempt(stripped);
-    if(v!==undefined)return v;
-    const start=stripped.search(/[\{\[]/);
-    if(start>=0){const end=stripped.lastIndexOf('}');if(end>start){v=attempt(stripped.slice(start,end+1));if(v!==undefined)return v;}}
-    if(start>=0){let fixed=repairTruncatedJson(stripped.slice(start));if(fixed===null)fixed=stripped.slice(start);fixed=repairMissingValues(fixed);v=attempt(fixed);if(v!==undefined)return v;}
+    // 原文与控制字符转义后的版本都作为候选：模型把长正文写进字符串时经常夹裸换行。
+    const candidates=[stripped,escapeRawControlChars(stripped)];
+    for(const candidate of candidates){const v=attempt(candidate);if(v!==undefined)return v;}
+    for(const candidate of candidates){
+      const start=candidate.search(/[\{\[]/);
+      if(start>=0){const end=candidate.lastIndexOf('}');if(end>start){const v=attempt(candidate.slice(start,end+1));if(v!==undefined)return v;}}
+    }
+    for(const candidate of candidates){
+      const start=candidate.search(/[\{\[]/);
+      if(start>=0){let fixed=repairTruncatedJson(candidate.slice(start));if(fixed===null)fixed=candidate.slice(start);fixed=repairMissingValues(fixed);const v=attempt(fixed);if(v!==undefined)return v;}
+    }
     const err=error('INVALID_JSON');err.detail=raw.slice(0,2000);throw err;
   }
   function usage(raw){
@@ -180,7 +206,7 @@ const FRAMEWORK = Object.freeze({modelTimeoutMs:180000,reviewTimeoutMs:120000,je
         if(role==='judge')timeoutMs=Math.min(timeoutMs,FRAMEWORK.jevTimeoutMs);
         if(Number.isFinite(deadlineAt)){const remaining=deadlineAt-Date.now();if(remaining<=0)fail('TIMEOUT');timeoutMs=Math.min(timeoutMs,remaining);}
         const requestDeadline=Date.now()+timeoutMs;
-        const maxTokens=options.maxOutputTokens??(role==='grounding'?256:role==='judge'?4096:2048);
+        const maxTokens=options.maxOutputTokens??(role==='grounding'?256:(role==='judge'||role==='decision')?4096:2048);
         if(!Number.isInteger(maxTokens)||maxTokens<1||maxTokens>16384)fail('INVALID_ARGUMENT');
         const profile=await within(()=>this.#backend.getProfile(role),timeoutMs,signals);
         if(!profile)fail('NOT_CONFIGURED');

@@ -319,7 +319,7 @@ function receiptKey(receipt){return JSON.stringify([receipt.download_id,receipt.
 function queueDownloadOutbox(context){
   if(!context?.task?.task_id||context.downloadOutbox)return;
   context.downloadAcks||=[];
-  const downloads=currentDownloadReceipts(context).filter(r=>r.state==='complete'&&['exact_url','tab_request','task_event'].includes(r.attribution)&&!context.downloadAcks.includes(receiptKey(r)));
+  const downloads=currentDownloadReceipts(context).filter(r=>r.state==='complete'&&['exact_url','tab_request','task_event','temporal'].includes(r.attribution)&&!context.downloadAcks.includes(receiptKey(r)));
   if(!downloads.length)return;
   context.downloadOutbox={tool:'browser_task_downloads',arguments:{task_id:context.task.task_id,submission_id:uid(),downloads:clone(downloads)}};
   context.downloadReconciliation={status:'pending',label:'浏览器已下载完成，正在独立核对'};
@@ -435,7 +435,7 @@ function beginDownloadWindow(action) {
   // 窗口宽度看任务意图，不看按钮文案：「确定」「导出」这类按钮不带下载关键字，但服务端
   // 异步导出（会议 AI 听）的文件可能几秒到几十秒后才由页面自己生成 blob 落盘。
   const wantsDownload=taskWantsDownload(s.task);
-  const scope={taskId:s.task.task_id,actionId:action.action_id,tabId:s.tabId,pageUrl:s.tabUrl,allowed:[...s.allowedOrigins],startedAt:now,expiresAt:now+(intent.explicit||wantsDownload?120000:12000),expectedUrl:null,networkUrls:[],requestIds:[],candidates:[],explicit:intent.explicit,filenames:intent.filenames};downloadWindows.push(scope);return scope;
+  const scope={taskId:s.task.task_id,actionId:action.action_id,tabId:s.tabId,pageUrl:s.tabUrl,allowed:[...s.allowedOrigins],startedAt:now,expiresAt:now+(intent.explicit||wantsDownload?300000:60000),expectedUrl:null,networkUrls:[],requestIds:[],candidates:[],explicit:intent.explicit,filenames:intent.filenames};downloadWindows.push(scope);return scope;
 }
 function resolveDownloadIntent(scope,result) {
   if(!scope)return;const intent=result?.downloadIntent;if(intent&&typeof intent.url==='string'){
@@ -484,7 +484,18 @@ function correlateByTaskScope(item){
     try{if(!allows(context.allowedOrigins||task.allowed_origins||[],source))continue;}catch(_){continue;}
     matched.push({context,startedAt:clicks[0],actionId:Object.entries(context.ledger||{}).find(([,entry])=>Number.isFinite(Date.parse(entry.time))&&Date.parse(entry.time)===clicks[0])?.[0]||null});
   }
-  if(matched.length!==1)return false;
+  if(!matched.length)return false;
+  // 打分选最优，而不是要求「全局唯一」：历史任务（尤其停在 waiting_user、回执为空的）
+  // 同样"想要下载"，把唯一性判死会让后续任务永远归因失败（全部下载 ZIP 连续失败即如此）。
+  const score=entry=>{
+    const minutes=Math.max(0,(stamp-entry.startedAt)/60000);
+    const recency=1/(1+minutes);
+    const state=entry.context?.task?.state;
+    const active=['running','executing','observing','starting','action_required'].includes(state)?1:0.25;
+    return recency*active;
+  };
+  matched.sort((a,b)=>score(b)-score(a));
+  if(matched.length>1&&score(matched[1])>=score(matched[0])*0.75)return false; // 分数接近才算歧义
   const {context,startedAt,actionId}=matched[0];
   // pageUrl 取条目自己的 referrer：来源站点已在上面按 allowed_origins 校验过，
   // 这里只是让 recordDownload 的 referrer 一致性检查不会因为页面早已跳走而误杀。
@@ -503,6 +514,7 @@ function expectsDownload(scope){
   }catch(_){return false;}
 }
 function correlateDownloadItem(item){
+  if(!item||typeof item!=='object')return;
   holdDownloadCandidate(item);
   const blob=String(item.url||item.finalUrl||'').startsWith('blob:');
   const timedAll=downloadWindows.filter(w=>Date.parse(item.startTime)>=w.startedAt-(w.recovered?5000:250)&&Date.parse(item.startTime)<=w.expiresAt);
@@ -984,8 +996,10 @@ const ready = readyInit.catch(async(error)=>{
 });
 // Only one newly created foreground child of this exact click may inherit the task.
 async function beginCausalTabWindow(action,run){
-  if(!['browser_click','browser_visual_click','browser_double_click','browser_visual_double_click','browser_press_key'].includes(action.tool)||!chrome.tabs.onCreated)return null;
+  if(!['browser_click','browser_visual_click','browser_double_click','browser_visual_double_click','browser_press_key','browser_type','browser_visual_type'].includes(action.tool)||!chrome.tabs.onCreated)return null;
   if(action.tool==='browser_press_key'&&!/Enter/i.test(action.arguments.key||''))return null;
+  // 只有带 submit 的输入才会提交表单；纯填值不会开新上下文
+  if((action.tool==='browser_type'||action.tool==='browser_visual_type')&&action.arguments?.submit!==true)return null;
   const tab=await chrome.tabs.get(s.tabId);
   const observed=s.lastSubmission?.arguments?.observation;
   const expectedUrl=observed?.nodes?.find(n=>n.ref===action.arguments?.target)?.href||null;
@@ -1009,6 +1023,7 @@ async function settleCausalTabWindow(w,status){
     while(!w.blocked&&Date.now()<deadline){
       if(s.paused||s.cancelRequested||generation!==w.run||s.task?.task_id!==w.taskId||s.tabId!==w.sourceTabId)break;
       try{source=await chrome.tabs.get(w.sourceTabId);}catch{w.blocked=true;break;}
+      if(!source){w.blocked=true;break;}
       if(source.url!==w.sourceUrl){w.blocked=true;break;}
       if(w.candidates.size===1){try{child=await chrome.tabs.get([...w.candidates.keys()][0]);}catch{w.blocked=true;break;}
         const evidence=BrowserAgentTaskTabs.assess(w,source,child);if(evidence.status==='accepted'||evidence.status==='rejected')break;
@@ -1030,14 +1045,22 @@ async function settleCausalTabWindow(w,status){
         log('tab_follow','无 opener 证据，按唯一新建标签兜底接管：'+String(fresh[0].url).slice(0,80));}
     }
     if(!w.candidates.size)return;
+    // 兜底接管路径不会走到上面的 child 赋值，这里补一次；否则下面 child.url 会抛 undefined。
+    if(!child&&w.candidates.size===1)child=[...w.candidates.values()][0];
     const assessment=w.candidates.size===1?BrowserAgentTaskTabs.assess(w,source,child):{status:'none',reason:'no_candidate'};
     const eligible=status==='executed'&&!w.blocked&&!s.paused&&!s.cancelRequested&&generation===w.run&&
       w.candidates.size===1&&assessment.status==='accepted'&&
-      allows(s.allowedOrigins,child.url)&&
-      !['task','request','submission','result','resumeRequest'].some(key=>tabContexts[String(child.id)]?.[key]);
-    if(!eligible){s.paused=true;s.approvedAction=null;s.state='paused';
+      allows(s.allowedOrigins,child?.url||'')&&
+      !['task','request','submission','result','resumeRequest'].some(key=>tabContexts[String(child?.id)]?.[key]);
+    if(!eligible){
+      // 「下载/导出」类动作常常既触发下载、又弹出新标签：新标签被拒不该把任务停成 paused，
+      // 否则每次都要求人工点继续（16:58 的「全部下载」就是这样）。有下载意图/回执时只记录不接管。
+      const downloadIntent=w.explicit===true||s.downloadHold===true||(s.downloads||[]).some(receipt=>receipt && receipt.source_action_id===w.actionId);
+      log('tab_follow','Child rejected; no focus stolen and no action replay. assess='+assessment.status+'/'+assessment.reason+' allowed='+allows(s.allowedOrigins,child?.url||'')+' url='+String(child?.url||'').slice(0,80)+(downloadIntent?' (download intent, task keeps running)':''));
+      if(downloadIntent){await commit();return;}
+      s.paused=true;s.approvedAction=null;s.state='paused';
       s.error='新页面未满足唯一任务来源和站点授权条件；原动作结果已保留，不会重放。';
-      log('tab_follow','Child rejected; no focus stolen and no action replay. assess='+assessment.status+'/'+assessment.reason+' allowed='+allows(s.allowedOrigins,child.url)+' url='+String(child?.url||'').slice(0,80));await commit();return;}
+      await commit();return;}
     const base=initial(),parent=Object.fromEntries(contextKeys.map(key=>[key,clone(base[key]===undefined?null:base[key])]));
     parent.tabId=w.sourceTabId;parent.tabUrl=w.sourceUrl;parent.state=s.connected?'authorized':'disconnected';parent.continuedTaskId=s.task.task_id;parent.continuationTabId=child.id;
     parent.log=[{time:new Date().toISOString(),kind:'tab_follow',message:'同一任务已在新页面继续，原页面保留。'}];
@@ -1294,8 +1317,9 @@ async function pump() {
     const errors={PROJECT_LOG_UNAVAILABLE:'项目日志组件不可用，请检查本机组件后重试。',PROJECT_LOG_TIMEOUT:'写入项目日志超时。',PROJECT_LOG_WRITE_FAILED:'写入项目日志失败。',capture_failed:'截图采集失败：请保持目标网页活动，并从该页工具栏打开插件授予activeTab截图权限；不会降级为仅DOM。',unobserved_navigation:'模型尝试导航到未经观察的深层网址，已拦截。',invalid_decision:'模型返回的决策格式不符合协议。',required_navigation_missing:'模型尚未访问用户指定的网址，完成请求已被拦截。',invalid_review:'独立核查模型返回格式错误。',invalid_json:'模型未返回合法JSON。',timeout:'模型请求超时。',http_status:'模型服务返回失败状态。',model_bridge_unavailable:'MCP 模型服务未连接。请启动 MCP 后继续。',transport_error:'服务器与模型连接失败。',response_truncated:'模型输出超出长度限制。'};
     const pageErrors={BROWSER_ERROR_PAGE:'网站未能加载，Chrome显示网络错误页；不是插件权限问题。请检查网络或代理后继续。',TARGET_NOT_ACTIVE:'任务目标标签页已不在前台，请切回目标页。',ORIGIN_NOT_ALLOWED:'当前页面已离开任务授权的网站范围。',TAB_UNAVAILABLE:'任务标签页已关闭或不可访问。',NO_AUTHORIZED_TAB:'任务尚未绑定可操作标签页。',DOCUMENT_CHANGED:'页面在读取过程中发生刷新或跳转，请等待页面稳定后继续。',STALE_SNAPSHOT:'页面引用已过期，需要重新观察。',SCRIPT_INJECTION_DENIED:'Chrome拒绝读取页面；请确认网站访问权限仍有效并等待页面加载完成。',INVALID_SCRIPT_RESULT:'页面脚本未返回有效观察，可能仍在加载或已切换文档。',INVALID_DOCUMENT:'页面文档尚未就绪。',NATIVE_INPUT_FAILED:'无法读取页面，请确认网站已加载完成、可访问且未被浏览器缩放。',PINCH_ZOOM_UNSUPPORTED:'页面处于缩放状态，请将浏览器缩放恢复为 100% 后重试。'};
     const code=error?.safeCode|| (Object.hasOwn(pageErrors,error?.code)?error.code:error instanceof ReferenceError?'CLIENT_INTERNAL_STATE_ERROR':'CLIENT_OBSERVATION_FAILED');
+    const stackFrames=String(error?.stack||'').split('\n').slice(1,4).map(line=>line.trim().replace(/^at\s+/,'').replace(/https?:\/\/\S+/g,'[url]').slice(0,120)).filter(Boolean);
     s.errorCode=code;s.errorPhase=phase;
-    s.error=((code==='capture_failed'?s.captureStatus?.error:errors[code]||pageErrors[code]||'客户端观察或请求未完成，请依据错误阶段定位。')+(error?.modelError?.message?(' 原文: '+String(error.modelError.message).slice(0,1500)):'')+(error?.message&&!error?.modelError?(' 详情: '+String(error.message).slice(0,300)):''))+' ['+code+' / '+phase+'] 已暂停；保留原请求和动作结果，不重复派发网页动作。';
+    s.error=((code==='capture_failed'?s.captureStatus?.error:errors[code]||pageErrors[code]||'客户端观察或请求未完成，请依据错误阶段定位。')+(error?.modelError?.message?(' 原文: '+String(error.modelError.message).slice(0,1500)):'')+(error?.message&&!error?.modelError?(' 详情: '+String(error.message).slice(0,300)):''))+(code==='CLIENT_OBSERVATION_FAILED'&&stackFrames.length?(' 栈: '+stackFrames.join(' < ')):'')+' ['+code+' / '+phase+'] 已暂停；保留原请求和动作结果，不重复派发网页动作。';
     log('error',s.error);await commit();
   } finally {
     armTurnWatchdog=null;clearTimeout(watchdog);

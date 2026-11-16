@@ -458,7 +458,8 @@ class AgentLoop {
      ?{error:'finish_with_pending_step',instruction:`计划里还有未完成的步骤 ${error.detail?.step}（${error.detail?.goal}），这次 finish 没有执行。请先完成这一步并拿到页面证据（doneWhen：${error.detail?.done_when}）——例如结束日期/结束时间还没改成目标值，或者还没点「创建/提交」按钮真正提交。确认该步骤已完成、并能给出对应页面证据后，再请求 finish。`}
      :error.safeCode==='finish_without_download'
      ?{error:'finish_without_download',instruction:'禁止结束：本任务要求下载文件，但浏览器还没有任何属于本任务的下载完成回执。「PDF 已在页面中打开」不等于「已下载」。请继续执行能真正触发下载的动作：在 PDF 查看器页面点击下载按钮（框架会自动改走直连下载、不弹另存为）；若当前页没有下载入口，回到搜索结果找 [PDF] 入口或可下载链接；如果确认是服务端异步导出（文件稍后到「会议空间/我的导出」才能取），请改为在页面证据里确认导出已提交并说明文件获取位置，再请求 finish。'}
-     :error.safeCode==='unobserved_navigation'
+     :error.safeCode==='invalid_json'
+     ?{error:'invalid_json',instruction:'上次输出不是合法 JSON，未执行。请只输出一个 JSON 对象：不要用代码块（如反引号包裹）；字符串值里不要写裸换行或制表符（长正文请用一句话概括或拆成数组元素）；引号要转义；字段名与字段值必须符合当前动作 schema。'}:error.safeCode==='unobserved_navigation'
      ?{error:'unobserved_navigation',instruction:`这次导航没有执行：目标「${String(error.detail?.url||'').slice(0,200)}」既不在当前页面已出现的链接里，也不在任务给定的网址中，框架禁止凭猜测直接跳到深层网址（当前页：${String(o.url||'').slice(0,160)}）。请改为点击页面上的入口进入目标页${navCandidates.length?`，本页可跳转的链接：${navCandidates.join('、')}`:'；如果本页没有入口，先返回上一级列表页或点开菜单再观察'}。不要重复导航到同一个未观察的网址。`}
      :{error:error.safeCode,instruction:'上一响应未通过格式或模式校验，没有执行。请按当前模式及schema修正，禁止旧引用、猜测路径或重复副作用。'};}
   }

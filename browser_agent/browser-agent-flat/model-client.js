@@ -32,7 +32,7 @@ class Client {
     try{return await bridge.requestModel(role,payload,{timeoutMs,signal});}
     finally{clearInterval(beat);}
   }
-  async completion(role,messages,{maxTokens=2048,timeoutMs=180000,signal,temperature=0}={}){
+  async completion(role,messages,{maxTokens=4096,timeoutMs=180000,signal,temperature=0}={}){
     const body=await this.request(role,{
       messages,temperature,max_tokens:maxTokens,stream:false
     },{timeoutMs,signal});
