@@ -59,24 +59,62 @@ function Find-Chrome {
     return $null
 }
 
+function Test-Mcp {
+    $xml = & curl.exe -s --max-time 4 $url
+    if (-not $xml) { return $false }
+    return ((($xml -join ' ') -replace '\s+', ' ') -match 'browser-agent-0\.\d+\.\d+\.crx')
+}
+
+function Start-Holder {
+    $cfgPath = Join-Path $env:APPDATA 'gts-network-agent-electron\sdk_config\.agent-sdk\mcp_config.json'
+    if (-not (Test-Path $cfgPath)) { Log '    [!] mcp_config.json not found'; return $false }
+    $cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+    $entry = $cfg.mcpServers.'browser-agent'
+    $mjs = @($entry.args)[0]
+    if (-not (Test-Path $mjs)) { Log ('    [!] mcp.mjs not found: ' + $mjs); return $false }
+    $nodeExe = 'D:\Program\GTS-Network-Agent\resources\node_runtime\node.exe'
+    if (-not (Test-Path $nodeExe)) { $nodeExe = 'node.exe' }
+    $batLines = @('@echo off')
+    foreach ($prop in $entry.env.PSObject.Properties) {
+        if ($prop.Name -eq 'NODE_OPTIONS') { continue }
+        if ($null -eq $prop.Value -or $prop.Value -eq '') { continue }
+        $batLines += ('set "' + $prop.Name + '=' + $prop.Value + '"')
+    }
+    $batLines += 'set "BAGENT_WS_PORT=17902"'
+    $batLines += ('"' + $nodeExe + '" "' + ($mjs -replace '/', '\') + '"')
+    $holderBat = Join-Path $env:TEMP 'mcp-holder.bat'
+    Set-Content -LiteralPath $holderBat -Value $batLines -Encoding ASCII
+    Log ('    holder bat: ' + $holderBat)
+    Start-Process -FilePath 'cmd.exe' -ArgumentList ('/c start "" /min "' + $holderBat + '"') -WindowStyle Hidden
+    for ($i = 0; $i -lt 12; $i++) {
+        Start-Sleep -Seconds 2
+        if (Test-Mcp) { Log '    holder started, update.xml ok'; return $true }
+    }
+    Log '    [!] holder did not become ready'
+    return $false
+}
+
+function Ensure-Mcp {
+    if (Test-Mcp) { Log '    MCP online'; return $true }
+    Log '    [!] MCP is not serving update.xml, starting a holder...'
+    return (Start-Holder)
+}
+
 try {
     Log '== step 1: remove force-install policy =='
     Remove-Forcelist
-
-    Log '== step 2: stop Chrome, delete stale extension folder =='
+    Log '== step 2: stop Chrome and delete the stale extension folder =='
     Stop-Chrome
     if (Test-Path $extDir) {
         Remove-Item -LiteralPath $extDir -Recurse -Force -ErrorAction SilentlyContinue
         Log ('    removed ' + $extDir)
     }
-
     Log '== step 3: start Chrome once WITHOUT policy so the stale record is dropped =='
     $chrome = Find-Chrome
     if (-not $chrome) { throw 'chrome.exe not found' }
     Start-Process $chrome 'about:blank'
     Start-Sleep -Seconds 15
     Stop-Chrome
-
     Log '== step 4: restore force-install policy =='
     Add-Forcelist
 }
@@ -84,29 +122,25 @@ catch {
     Log ('[X] failed before policy restore: ' + $_.Exception.Message)
 }
 finally {
-    # 无论前面成功失败，都保证策略存在，绝不再留下“策略被删、扩展被卸载”的状态
     try { Add-Forcelist } catch { Log ('[X] cannot restore policy: ' + $_.Exception.Message) }
 }
 
 try {
-    Log '== step 5: check MCP update source (non-fatal) =='
-    $xml = & curl.exe -s --max-time 5 $url 2>$null
-    if ($xml -and ($xml -join '') -match 'browser-agent-0\.\d+\.\d+\.crx') { Log ('    update.xml ok: ' + (($xml -join ' ') -replace '\s+', ' ').Trim()) }
-    else { Log '    [!] update.xml not reachable right now; Chrome will retry on its own.' }
-
-    Log '== step 6: start Chrome and wait for install (up to 180s) =='
-    Start-Process $chrome 'about:blank'
+    Log '== step 5: make sure MCP serves update.xml =='
+    if (-not (Ensure-Mcp)) { throw 'MCP is not serving update.xml' }
+    Log '== step 6: start Chrome with fast update check and wait for install =='
+    Start-Process $chrome '--extensions-update-frequency=60 about:blank'
     $installed = $false
-    for ($i = 0; $i -lt 36; $i++) {
+    for ($i = 0; $i -lt 48; $i++) {
         Start-Sleep -Seconds 5
         if (Test-Path $extDir) { $installed = $true; break }
+        if ($i % 6 -eq 5) { Log ('    waiting... ' + (($i + 1) * 5) + 's') }
     }
     Log '== result =='
     if ($installed) {
         Get-ChildItem -LiteralPath $extDir -Directory | ForEach-Object { Log ('    installed: ' + $_.Name) }
     } else {
-        Log '    still not installed. Try: chrome://extensions -> enable Developer mode -> click Update,'
-        Log '    or drag dist\browser-agent-0.16.19.crx into chrome://extensions.'
+        Log '    still not installed. Open chrome://extensions (Developer mode -> Update) or check the log above.'
     }
 }
 catch {

@@ -304,7 +304,7 @@ function pageBridge(operation, args = {}) {
     let link=null;for(let item=element;item;item=composedParent(item))if(item.matches?.('a[href],area[href]')){link=item;break;}
     let downloadIntent;
     if(link){const url=allowed(link.href),target=(link.getAttribute('target')||document.querySelector('base[target]')?.getAttribute('target')||'').toLowerCase();
-      if(target&&target!=='_self'&&!(target==='_blank'&&args.allowNewContext===true))throw new Error('NEW_CONTEXT_UNSUPPORTED');
+      if(target&&target!=='_self'&&target!=='_blank'&&args.allowNewContext!==true)throw new Error('NEW_CONTEXT_UNSUPPORTED');
       if(link.hasAttribute('download'))downloadIntent={url,filename:(link.getAttribute('download')||'').slice(0,1000)};}
     const form=element.form||element.closest?.('form');
     // 只有“这次动作会提交表单”才需要校验 form 的 action/target：
@@ -312,7 +312,7 @@ function pageBridge(operation, args = {}) {
     const formSubmits=args.submitIntent!==false;
     if(form&&formSubmits){allowed(element.getAttribute('formaction')||form.action||location.href);
       const target=(element.getAttribute('formtarget')||form.target||'').toLowerCase();
-      if(target&&target!=='_self'&&!(target==='_blank'&&args.allowNewContext===true))throw new Error('NEW_CONTEXT_UNSUPPORTED');}
+      if(target&&target!=='_self'&&target!=='_blank'&&args.allowNewContext!==true)throw new Error('NEW_CONTEXT_UNSUPPORTED');}
     return {ok:true,...(downloadIntent?{downloadIntent}:{})};
   }
   if (operation === 'coordinate_guard') {

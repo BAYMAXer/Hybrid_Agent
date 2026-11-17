@@ -999,7 +999,7 @@ async function beginCausalTabWindow(action,run){
   if(!['browser_click','browser_visual_click','browser_double_click','browser_visual_double_click','browser_press_key','browser_type','browser_visual_type'].includes(action.tool)||!chrome.tabs.onCreated)return null;
   if(action.tool==='browser_press_key'&&!/Enter/i.test(action.arguments.key||''))return null;
   // 只有带 submit 的输入才会提交表单；纯填值不会开新上下文
-  if((action.tool==='browser_type'||action.tool==='browser_visual_type')&&action.arguments?.submit!==true)return null;
+  if((action.tool==='browser_type'||action.tool==='browser_visual_type')&&action.arguments?.submitIntent===false)return null;
   const tab=await chrome.tabs.get(s.tabId);
   const observed=s.lastSubmission?.arguments?.observation;
   const expectedUrl=observed?.nodes?.find(n=>n.ref===action.arguments?.target)?.href||null;

@@ -374,7 +374,8 @@
           const isDownload = link.hasAttribute('download');
           const base = document.querySelector('base[target]');
           const target = (link.getAttribute('target') || base?.getAttribute('target') || '').toLowerCase();
-          if (target && target !== '_self' && !(target === '_blank' && payload.allowNewContext === true)) fail('NEW_CONTEXT_UNSUPPORTED');
+          // _blank 默认允许（后面还有 allowed-origin 校验）；只有具名窗口才要求显式 allowNewContext
+          if (target && target !== '_self' && target !== '_blank' && payload.allowNewContext !== true) fail('NEW_CONTEXT_UNSUPPORTED');
           let destination;
           try { destination = new URL(link.getAttribute('href'), document.baseURI); } catch (_) { fail('CROSS_ORIGIN_LINK'); }
           if (!['http:', 'https:'].includes(destination.protocol) || !(payload.allowed.includes('*') || payload.allowed.includes(destination.origin)) || destination.username || destination.password) fail('CROSS_ORIGIN_LINK');
@@ -385,7 +386,7 @@
           const destination = new URL(element.getAttribute('formaction') || form.action || location.href, document.baseURI);
           if (!(payload.allowed.includes('*') || payload.allowed.includes(destination.origin)) || !['http:', 'https:'].includes(destination.protocol)) fail('CROSS_ORIGIN_LINK');
           const target = (element.getAttribute('formtarget') || form.target || '').toLowerCase();
-          if (target && target !== '_self') fail('NEW_CONTEXT_UNSUPPORTED');
+          if (target && target !== '_self' && target !== '_blank' && payload.allowNewContext !== true) fail('NEW_CONTEXT_UNSUPPORTED');
         }
       };
       if (tool === 'browser_press_key') {

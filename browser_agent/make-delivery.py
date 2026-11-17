@@ -46,21 +46,16 @@ def read_version() -> str:
 
 
 def build_crx() -> str:
-    """确保 dist/ 里有最新 CRX（现场重打包，防止交付旧版本），返回版本号最大的那个。"""
+    """现场重打包，并只取与 manifest 版本一致的 CRX（dist/ 里可能同时存在多个历史版本）。"""
+    version = read_version()
     r = subprocess.run([sys.executable, os.path.join(HERE, "package-crx.py")], timeout=300)
     if r.returncode != 0:
         die("package-crx.py 打包失败——交付中止（看上面输出）")
-    best, best_key = None, None
-    for n in os.listdir(DIST_DIR):
-        m = re.match(r"^browser-agent-([\d.]+)\.crx$", n)
-        if not m:
-            continue
-        key = [int(x) for x in m.group(1).split(".")]
-        if best_key is None or key > best_key:
-            best, best_key = n, key
-    if not best:
-        die("打包成功但 dist/ 里没有 .crx——不应发生")
-    return os.path.join(DIST_DIR, best)
+    name = f"browser-agent-{version}.crx"
+    path = os.path.join(DIST_DIR, name)
+    if not os.path.exists(path):
+        die(f"打包成功但 dist/ 里没有 {name}——请检查 manifest 版本与 package-crx.py 输出")
+    return path
 
 
 def copy_clean(src, dst, ignore=()):
