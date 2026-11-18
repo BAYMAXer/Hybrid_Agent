@@ -3,6 +3,14 @@
 'use strict';
 const P=BrowserAgentPolicy,C=BrowserAgentContracts;
 const fail=(code,detail)=>Object.assign(Error(detail?code+' '+String(detail).slice(0,240):code),{safeCode:code});
+// URL + DOM 快照指纹：判断"这次点击之后页面是否真的变了"。菜单/树节点展开不改 URL，
+// 只看 URL 会把正常的展开点击误判成"重复点击无效果"。
+function observationSignature(o) {
+  const text = String((o && o.snapshot) || '');
+  let h = 5381;
+  for (let i = 0; i < text.length; i += 3) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+  return String((o && o.url) || '') + '|' + text.length + '|' + h;
+}
 class AgentLoop {
  constructor({modelsForTask,planner,memory,context,finishService,emit=()=>{},save=async()=>{},publicTask}){
   Object.assign(this,{models:modelsForTask,planner,memory,context,finishService,emit,save,public:publicTask});
@@ -437,7 +445,7 @@ class AgentLoop {
      this.validateAction(t,o,d);
      // 同一目标已经点了 2 次且页面毫无变化：直接拒绝这次决策，逼模型换动作，而不是再点一次。
      const prior=t.clickBudget?.[String(d.arguments?.target||'')];
-     if(CLICK_TOOLS.includes(d.tool)&&prior&&prior.count>=2&&prior.page===o.url)throw fail('repeated_target');
+     if(CLICK_TOOLS.includes(d.tool)&&prior&&prior.count>=2&&prior.page===observationSignature(o))throw fail('repeated_target');
     }
     break;
    }catch(error){P.assertCurrent(t,revision);
@@ -473,7 +481,7 @@ class AgentLoop {
   if(t.repeatCount>3){if(await this.replan(t,o,{status:'failed',reason:'连续动作没有新的可核实进展，必须改变策略。'},false))return this.public(t);t.state='waiting_user';t.pending_action=null;t.waiting_reason='重复无进展动作已停止。';return this.public(t);}
   // 同一 ref 的点击预算：点一下→切标签→再点 这类交替会绕过 repeatCount，必须独立计数
   if(['browser_click','browser_visual_click','browser_double_click','browser_visual_double_click'].includes(d.tool)){
-   const ref=String(d.arguments?.target||''),page=String(o.url||'');
+   const ref=String(d.arguments?.target||''),page=observationSignature(o);
    t.clickBudget=t.clickBudget||{};
    if(review?.completed_step_id)t.clickBudget={};   // 只有子目标被独立确认才清零；「局部进展」不清零，防止点一下→切标签→再点绕过
    const entry=t.clickBudget[ref];
