@@ -142,11 +142,19 @@ def main() -> int:
     if args.runner == "exe" and not EXE.is_file():
         parser.error(f"找不到 {EXE}，请先打包")
 
-    summaries = [run_case(case, max_steps=args.max_steps, wait_s=args.wait,
-                          settings=args.settings, runner=args.runner) for case in selected]
+    summaries = []
     OUT_ROOT.mkdir(exist_ok=True)
-    (OUT_ROOT / "summary.json").write_text(
-        json.dumps(summaries, ensure_ascii=False, indent=2), encoding="utf-8")
+    for case in selected:
+        try:
+            summary = run_case(case, max_steps=args.max_steps, wait_s=args.wait,
+                               settings=args.settings, runner=args.runner)
+        except Exception as exc:  # noqa: BLE001  单条异常不能中断整批
+            summary = {"case": case.get("用例编号"), "name": case.get("用例名称"),
+                       "error": f"{type(exc).__name__}: {exc}"}
+            print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
+        summaries.append(summary)
+        (OUT_ROOT / "summary.json").write_text(
+            json.dumps(summaries, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0 if all(s.get("success") for s in summaries) else 1
 
 
