@@ -216,7 +216,7 @@ exe 默认把每个任务的事件和截图增量上传到 **http://10.170.31.14
 查看页同地址：
 
 - 上传接口只有两个：`POST /api/v1/ingest`（事件批量 + 机器/任务元数据）、
-  `POST /api/v1/images/{machine_id}/{task_id}/{image_id}`（截图）；
+  `POST /api/v1/images`（截图，参数走请求头 `X-Machine-Id`/`X-Task-Id`/`X-Image-Id`）；
 - 每个任务有唯一 `task_id`，每台机器有稳定 `machine_id`（`%LOCALAPPDATA%\GuiAgent\machine.json`），
   查看页能按“机器 → 任务 → 步骤”筛选；
 - 事件保留完整原始 JSON，并抽出 `step/action/status/actor_role/截图`；

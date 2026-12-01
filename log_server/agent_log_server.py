@@ -650,11 +650,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.store.ingest(payload))
             if path == "/api/v1/images":
                 query = parse_qs(parsed.query)
-                machine_id = query.get("machine_id", [""])[0]
-                task_id = query.get("task_id", [""])[0]
-                image_id = query.get("image_id", [""])[0]
+                machine_id = (query.get("machine_id", [""])[0]
+                              or self.headers.get("X-Machine-Id", ""))
+                task_id = (query.get("task_id", [""])[0]
+                           or self.headers.get("X-Task-Id", ""))
+                image_id = (query.get("image_id", [""])[0]
+                            or self.headers.get("X-Image-Id", ""))
                 if not machine_id or not task_id or not image_id:
-                    raise ValueError("machine_id/task_id/image_id 必填")
+                    raise ValueError("machine_id/task_id/image_id 必填（query 或 X-* 头）")
                 body = self._read_body(MAX_IMAGE_BODY)
                 return self._json(200, self.store.put_image(machine_id, task_id, image_id, body))
             match = re.fullmatch(r"/api/v1/images/([^/]+)/([^/]+)/([^/]+)", path)

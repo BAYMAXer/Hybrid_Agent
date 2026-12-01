@@ -20,7 +20,6 @@ import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote
 
 import httpx
 
@@ -235,12 +234,13 @@ class RemoteLogUploader:
             if not path.is_file():
                 failed.append(name)
                 continue
-            endpoint = "%s/api/v1/images?machine_id=%s&task_id=%s&image_id=%s" % (
-                self.url, quote(self.machine.machine_id), quote(self.task["task_id"]),
-                quote(name))
+            endpoint = self.url + "/api/v1/images"
             try:
                 data = path.read_bytes()
-                headers = {"Content-Type": "application/octet-stream"}
+                headers = {"Content-Type": "application/octet-stream",
+                           "X-Machine-Id": self.machine.machine_id,
+                           "X-Task-Id": self.task["task_id"],
+                           "X-Image-Id": name}
                 if self.token:
                     headers["X-Log-Token"] = self.token
                 response = self._client.post(endpoint, content=data, headers=headers)

@@ -21,7 +21,7 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | POST | `/api/v1/ingest` | 机器 + 任务元数据 + 一批原始事件（按 `event_id` 幂等） |
-| POST | `/api/v1/images?machine_id=&task_id=&image_id=` | 原始截图字节（按 ID 幂等） |
+| POST | `/api/v1/images` | 原始截图字节，参数走请求头 `X-Machine-Id` / `X-Task-Id` / `X-Image-Id`（按 ID 幂等） |
 
 查看/查询接口：
 
@@ -94,7 +94,20 @@ WantedBy=multi-user.target
 
 ## 客户端配置
 
-exe 默认上传到 `http://10.170.31.148:8003`，无需配置即可用。可覆盖：
+exe 默认上传到 `http://10.170.31.148:8003`，无需配置即可用。截图上传是普通 POST：
+
+```http
+POST /api/v1/images
+Content-Type: application/octet-stream
+X-Machine-Id: <machine_id>
+X-Task-Id: <task_id>
+X-Image-Id: <sha.png>
+
+<图片原始字节>
+```
+
+也兼容 query（`?machine_id=&task_id=&image_id=`）和旧路径
+`POST /api/v1/images/{machine}/{task}/{image}`，网关只需转发前一种。
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |

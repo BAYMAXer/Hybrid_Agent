@@ -26,6 +26,16 @@ def _post(url, payload, raw=False):
         return json.loads(response.read())
 
 
+def _post_image(url, body, machine_id, task_id, image_id):
+    request = urllib.request.Request(
+        url, data=body, method="POST",
+        headers={"Content-Type": "application/octet-stream",
+                 "X-Machine-Id": machine_id, "X-Task-Id": task_id,
+                 "X-Image-Id": image_id})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return json.loads(response.read())
+
+
 def _get(url):
     with urllib.request.urlopen(url, timeout=5) as response:
         return json.loads(response.read())
@@ -51,8 +61,7 @@ def test_ingest_and_view(tmp_path):
         ]
         assert _post(base + "/api/v1/ingest", {"machine": machine, "task": task,
                                                "events": events})["accepted"] == 3
-        assert _post(base + "/api/v1/images?machine_id=m1&task_id=t1&image_id=abc.png",
-                     b"\x89PNGdata", raw=True)["ok"]
+        assert _post_image(base + "/api/v1/images", b"\x89PNGdata", "m1", "t1", "abc.png")["ok"]
         detail = _get(base + "/api/v1/tasks/t1")
         assert detail["machine_name"] == "PC-1"
         assert detail["agent_version"] == "1.0.0"

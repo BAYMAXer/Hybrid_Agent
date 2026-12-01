@@ -2,7 +2,6 @@ import json
 import threading
 import time
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from hybrid_agent.remote_logs import MachineIdentity, RemoteLogUploader
@@ -20,8 +19,7 @@ class _Sink(BaseHTTPRequestHandler):
             if self.path == "/api/v1/ingest":
                 _Sink.events.append(json.loads(body))
             elif self.path.startswith("/api/v1/images"):
-                query = parse_qs(urlsplit(self.path).query)
-                _Sink.images[query.get("image_id", [""])[0]] = body
+                _Sink.images[self.headers.get("X-Image-Id", "")] = body
         payload = b'{"ok":true}'
         self.send_response(200)
         self.send_header("content-type", "application/json")
