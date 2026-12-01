@@ -1,2 +1,0 @@
-# MCP_SERVER_SF
-
