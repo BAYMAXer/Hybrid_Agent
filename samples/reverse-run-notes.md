@@ -33,7 +33,17 @@ python samples\run_cases.py browser-028 ... browser-001 --runner python --max-st
 3. **测试模式仍受页面/截图可用性影响**：027 的失败是截图/AX 采集失败，不是业务动作错误。
 4. **日志看板已能区分本地测试与 exe 1.0.0 任务**：任务卡显示 `本地测试`/`用户任务` + `exe 1.0.0`。
 
-## 夜间修复验证（23:35–23:45）
+## 夜间修复验证（00:00–00:10）
+
+- `browser-006/007 DTS` 已通过（11/14 步），DTS 两条闭环。
+- `browser-016` 补跑仍失败 16 步：附件弹窗能勾选，但确认后无下载事实。
+- `browser-026 ESDP` 补跑仍卡在左侧菜单：模型仍选择视觉点“展开箭头”，
+  `grounding_failed` 后没有改走 hover JS；提示不够，下一步需要真正的 hover 动作或
+  确定性 JS mouseover 回退。
+- `browser-012` 为样例版本过期（期望 26.5.0，页面 27.2.0）。
+- 生产 MCP 已更新，`ok=true, queue=0`。
+
+
 
 - `browser-006 DTS`：✅ 11 步，产出 `DTS问题单列表_GTSLLM_26.5.RC1.xlsx`（10,066 字节）。
 - `browser-007 DTS 高级导出`：✅ 14 步，产出 `DTS问题单列表_GTSLLM_26.5.RC1_高级导出.xlsx`（34,636 字节）。
