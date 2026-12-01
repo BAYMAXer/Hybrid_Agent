@@ -1,3 +1,5 @@
 -r requirements-viz.txt
 openai>=1
 pyautogui>=0.9.54,<1
+mcp>=2.2,<3
+truststore>=0.10

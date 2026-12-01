@@ -13,6 +13,7 @@ import json
 import math
 import os
 import time
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -34,6 +35,10 @@ class DecisionJudgeConfig:
     review_mode: str = 'assist'
     recheck_unknown: bool = True
     transition_diagnostics: bool = True  # Preserve per-action Jev assessment by default.
+    # base：按 url 自动补 /v1/systemone；full：直接 POST 到配置的完整端点（云网关）。
+    endpoint_mode: str = 'base'
+    headers: dict = field(default_factory=dict, repr=False)  # 云网关鉴权头
+    verify: Any = True
 
     def __post_init__(self):
         if self.url:
@@ -42,6 +47,11 @@ class DecisionJudgeConfig:
                 raise ValueError('Decision 评估器需要 http(s) 服务地址，不接受内嵌认证或查询参数')
         if not isinstance(self.model, str) or not self.model.strip():
             raise ValueError('Decision 评估器需要模型名')
+        if self.endpoint_mode not in {'base', 'full'}:
+            raise ValueError('decision_judge.endpoint_mode 只能是 base 或 full')
+        if not isinstance(self.headers, dict) or any(
+                not isinstance(k, str) or not isinstance(v, str) for k, v in self.headers.items()):
+            raise ValueError('decision_judge.headers 必须是字符串键值')
         if type(self.transition_diagnostics) is not bool:
             raise ValueError('transition_diagnostics must be a boolean')
         if type(self.recheck_unknown) is not bool:
@@ -56,7 +66,7 @@ class DecisionJudgeConfig:
                 raise ValueError(f'decision_judge.{key} must be between {low} and {high}')
 
     def public(self):
-        return {k: v for k, v in asdict(self).items() if k != 'api_key'}
+        return {k: v for k, v in asdict(self).items() if k not in {'api_key', 'headers'}}
 
 
 TASK_CHOICES = {'cli': '任务主要读写文件或运行后台终端，不需要操作浏览器或桌面界面', 'browser': '任务主要操作网页内容，可尝试浏览器结构化接口',
@@ -110,7 +120,8 @@ class DecisionJudge:
         self.last_call = {}
         # A task asks Jev many short questions. Reusing the connection avoids a
         # fresh TCP/TLS handshake for every verification poll.
-        self._client = httpx.Client(trust_env=False, timeout=self.config.timeout, transport=transport)
+        self._client = httpx.Client(trust_env=False, timeout=self.config.timeout, transport=transport,
+                                    verify=getattr(self.config, 'verify', True))
 
     def close(self):
         self._client.close()
@@ -198,10 +209,12 @@ class DecisionJudge:
             if timeout <= 0 or not self.config.url:
                 raise ValueError('judge unavailable or task deadline exceeded')
             endpoint = self.config.url.rstrip('/')
-            if not endpoint.endswith('/systemone'):
+            if self.config.endpoint_mode != 'full' and not endpoint.endswith('/systemone'):
                 endpoint += '/systemone' if endpoint.endswith('/v1') else '/v1/systemone'
             key = self.config.api_key or os.getenv('DECISION_JUDGE_API_KEY', '')
-            headers = {'Authorization': 'Bearer ' + key} if key else {}
+            headers = dict(self.config.headers or {})
+            if key and 'Authorization' not in headers:
+                headers['Authorization'] = 'Bearer ' + key
             # No automatic retry: a failed optional evaluator must not consume
             # the remaining episode time or accidentally call a chat endpoint.
             request_started = time.monotonic()

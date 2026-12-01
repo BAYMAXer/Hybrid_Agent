@@ -1,0 +1,17 @@
+# 构建产物
+build/
+dist/
+build.log
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# 本地运行数据
+*.log
+logs/
+runs/
+settings.json

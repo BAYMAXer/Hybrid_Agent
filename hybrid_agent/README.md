@@ -5,6 +5,12 @@
 当前开发代码已更新至 2026-10-19；Windows 安装与更新请看 [Windows 快速开始](docs/windows-quickstart.md)。
 此仓库保留上游版本历史，下方 v0.2.0 是上游基线版本，不代表当前开发快照。
 
+## Windows 常驻 exe / MCP
+
+框架可以打包成 Windows 常驻进程 `gui-agent.exe`，通过 MCP（默认 Streamable HTTP，
+`--stdio` 兼容标准客户端）对外提供任务接口，并沿用 `BAGENT_*` 云模型契约。
+构建、安装、配置与排障见 [packaging/README.md](../packaging/README.md)。
+
 上游基线：**0.2.0**（[v0.2.0 Release](https://github.com/BAYMAXer/Agent_frame/releases/tag/v0.2.0)）。
 
 源码直接位于仓库根目录，不同版本通过 Git 标签保存。

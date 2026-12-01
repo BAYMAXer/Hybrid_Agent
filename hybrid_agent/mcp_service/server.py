@@ -1,0 +1,215 @@
+"""MCP 服务端：任务工具 + 状态工具，stdio / Streamable HTTP 双传输。
+
+工具返回的字典直接作为结构化结果；stdout 只留给 MCP 协议（stdio 模式），
+日志统一走 stderr / 文件，避免污染 JSON-RPC。
+"""
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from mcp.server.mcpserver import MCPServer
+
+from ..runtime_settings import RuntimeSettings
+from .runner import GuiAgentRunner
+from .tasks import TaskManager, TaskRecord
+
+MAX_WAIT_SECONDS = 240
+MAX_STEPS_LIMIT = 200
+
+
+def _version() -> str:
+    try:
+        return (Path(__file__).resolve().parent.parent / "VERSION").read_text(
+            encoding="utf-8").strip() or "0.2.0"
+    except OSError:
+        return "0.2.0"
+
+
+SERVICE_VERSION = _version()
+_STARTED_AT = time.time()
+
+
+def _contract(record: TaskRecord) -> Dict[str, Any]:
+    """浏览器扩展桥的 browser-agent/v1 结果形状，方便现有技能直接复用。"""
+    if record.status in {"queued", "running"}:
+        return {"kind": "pending", "task_id": record.task_id, "status": record.status,
+                "progress": dict(record.progress)}
+    if record.status == "succeeded":
+        result = record.result or {}
+        return {"kind": "complete_text", "task_id": record.task_id,
+                "answer": result.get("answer", ""), "success": True,
+                "steps": result.get("steps", 0), "duration_s": result.get("duration_s"),
+                "verification": result.get("verification")}
+    if record.status == "cancelled":
+        return {"kind": "failed", "task_id": record.task_id,
+                "error": {"code": "cancelled", "message": "任务已取消"}}
+    result = record.result or {}
+    return {"kind": "failed", "task_id": record.task_id,
+            "error": {"code": str(result.get("termination_reason") or "task_failed"),
+                      "message": record.error or "任务未通过验收"}}
+
+
+@dataclass
+class ServiceBundle:
+    server: MCPServer
+    manager: TaskManager
+    runner: GuiAgentRunner
+    settings: RuntimeSettings
+
+    def health(self) -> Dict[str, Any]:
+        return {
+            "service": "gui-agent",
+            "version": SERVICE_VERSION,
+            "ok": self.settings.ready,
+            "uptime_s": round(time.time() - _STARTED_AT, 1),
+            "config": self.settings.describe(),
+            "browser": self.runner.browser_state(),
+            "queue": self.manager.status(),
+        }
+
+    def shutdown(self) -> None:
+        self.manager.shutdown()
+        self.runner.shutdown()
+
+
+def build_service(settings: RuntimeSettings,
+                  runner: Optional[GuiAgentRunner] = None) -> ServiceBundle:
+    runner = runner or GuiAgentRunner(settings)
+    manager = TaskManager(runner.run)
+
+    def resolve_steps(max_steps: int) -> int:
+        if type(max_steps) is not int or max_steps < 0:
+            raise ValueError("max_steps 必须是非负整数")
+        if max_steps == 0:
+            return settings.max_steps
+        return max(1, min(max_steps, MAX_STEPS_LIMIT))
+
+    def bounded_wait(wait_seconds: int) -> float:
+        if type(wait_seconds) not in (int, float) or wait_seconds < 0:
+            raise ValueError("wait_seconds 必须是非负数")
+        return min(float(wait_seconds), MAX_WAIT_SECONDS)
+
+    def submit(instruction: str, max_steps: int = 0) -> TaskRecord:
+        if not settings.ready:
+            raise RuntimeError("模型配置未就绪：" + "；".join(settings.errors))
+        return manager.submit(instruction, resolve_steps(max_steps))
+
+    server = MCPServer(
+        "gui-agent", version=SERVICE_VERSION,
+        instructions=(
+            "GUI/desktop agent on this Windows machine. Call run_task with a natural-language "
+            "instruction; the agent drives the local Chrome/desktop itself. Use wait_task to "
+            "block until the task finishes (max 240s per call) and get_task for polling. "
+            "Tasks run one at a time. Do not ask the agent to expose credentials."
+        ))
+
+    @server.tool(name="run_task")
+    def run_task(instruction: str, max_steps: int = 0, wait_seconds: int = 0) -> Dict[str, Any]:
+        """Start a GUI/browser task on the local machine.
+
+        Args:
+            instruction: Natural-language task for the agent.
+            max_steps: Optional step budget; 0 uses the configured default.
+            wait_seconds: 0 returns immediately with a task_id; >0 waits up to 240s.
+        """
+        record = submit(instruction, max_steps)
+        if wait_seconds:
+            return manager.wait(record.task_id, bounded_wait(wait_seconds))
+        return record.to_dict()
+
+    @server.tool(name="wait_task")
+    def wait_task(task_id: str, timeout_seconds: int = 240) -> Dict[str, Any]:
+        """Wait for a task to reach a terminal state and return its result."""
+        return manager.wait(task_id, bounded_wait(timeout_seconds))
+
+    @server.tool(name="get_task")
+    def get_task(task_id: str) -> Dict[str, Any]:
+        """Return the current state of one task without waiting."""
+        record = manager.get(task_id)
+        if record is None:
+            raise ValueError(f"未知任务：{task_id}")
+        return record.to_dict()
+
+    @server.tool(name="list_tasks")
+    def list_tasks(limit: int = 10) -> Dict[str, Any]:
+        """List recent tasks, newest first."""
+        return {"tasks": manager.list(limit), "queue": manager.status()}
+
+    @server.tool(name="cancel_task")
+    def cancel_task(task_id: str = "") -> Dict[str, Any]:
+        """Request cancellation. Empty task_id cancels the currently running task."""
+        target = task_id
+        if not target:
+            running = manager.status().get("running_task") or {}
+            target = running.get("task_id", "")
+        if not target:
+            return {"cancelled": False, "reason": "no_running_task"}
+        return {"cancelled": True, **manager.cancel(target)}
+
+    @server.tool(name="agent_status")
+    def agent_status() -> Dict[str, Any]:
+        """Report service readiness, model endpoints (no secrets), browser and queue state."""
+        return _health()
+
+    # ---- 兼容 browser-agent/v1 的别名（现有技能不改也能用） ----------------
+    @server.tool(name="start_browser_flow")
+    def start_browser_flow(raw_user_message: str, wait_seconds: int = 0) -> Dict[str, Any]:
+        """Start a browser/GUI flow; returns browser-agent/v1 contract shape."""
+        record = submit(raw_user_message, 0)
+        if wait_seconds:
+            return _contract(manager.wait(record.task_id, bounded_wait(wait_seconds)))
+        return _contract(record)
+
+    @server.tool(name="wait_browser_flow")
+    def wait_browser_flow(task_id: str, wait_seconds: int = 240) -> Dict[str, Any]:
+        """Wait for a flow and return browser-agent/v1 contract shape."""
+        return _contract(manager.wait(task_id, bounded_wait(wait_seconds)))
+
+    @server.tool(name="continue_browser_flow")
+    def continue_browser_flow(raw_user_message: str = "", task_id: str = "",
+                              wait_seconds: int = 0) -> Dict[str, Any]:
+        """Resume with a follow-up instruction; starts a new task if none is running."""
+        if task_id:
+            record = manager.get(task_id)
+            if record is not None and not record.terminal:
+                if wait_seconds:
+                    return _contract(manager.wait(task_id, bounded_wait(wait_seconds)))
+                return _contract(record)
+        if not raw_user_message.strip():
+            raise ValueError("没有可恢复的任务，且未提供新的指令")
+        return start_browser_flow(raw_user_message, wait_seconds)
+
+    @server.tool(name="browser_status")
+    def browser_status(task_id: str = "") -> Dict[str, Any]:
+        """Return one flow's contract state, or the queue state when task_id is empty."""
+        if task_id:
+            record = manager.get(task_id)
+            if record is None:
+                raise ValueError(f"未知任务：{task_id}")
+            return _contract(record)
+        return {"kind": "idle", **manager.status()}
+
+    @server.tool(name="browser_cancel")
+    def browser_cancel(task_id: str = "") -> Dict[str, Any]:
+        """Cancel a flow; empty task_id cancels the running task."""
+        result = cancel_task(task_id)
+        return {"kind": "cancelled" if result.get("cancelled") else "idle", **result}
+
+    @server.tool(name="browser_bridge_status")
+    def browser_bridge_status() -> Dict[str, Any]:
+        """Diagnostics: service version, readiness, browser connection and queue."""
+        return _health()
+
+    def _health() -> Dict[str, Any]:
+        return {
+            "service": "gui-agent", "version": SERVICE_VERSION,
+            "ok": settings.ready, "uptime_s": round(time.time() - _STARTED_AT, 1),
+            "config": settings.describe(), "browser": runner.browser_state(),
+            "queue": manager.status(),
+        }
+
+    return ServiceBundle(server=server, manager=manager, runner=runner, settings=settings)

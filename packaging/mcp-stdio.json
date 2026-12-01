@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "gui-agent": {
+      "type": "stdio",
+      "command": "C:/Users/<user>/AppData/Local/GuiAgent/app/gui-agent.exe",
+      "args": ["--stdio"],
+      "env": {
+        "BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
+        "BAGENT_DECISION_MODEL": "common",
+        "BAGENT_DECISION_APIKEY": "<decision api key>",
+        "BAGENT_DECISION_HW_APPKEY": "",
+        "BAGENT_DECISION_HW_ID": "",
+        "BAGENT_GROUNDING_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/groundingcloud",
+        "BAGENT_VERIFICATION_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/Jevcloud",
+        "BAGENT_CLOUD_AUTHORIZATION": "bearer <cloud authorization>",
+        "BAGENT_CLOUD_HW_APPKEY": "<hw appkey>",
+        "BAGENT_CLOUD_HW_ID": "<hw id>"
+      },
+      "enabled": true,
+      "timeout": 300000
+    }
+  }
+}

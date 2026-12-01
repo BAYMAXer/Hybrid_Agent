@@ -53,25 +53,41 @@ class UIVenus2Grounding(Grounding):
 
     def __init__(self, url: str, api_key: str, model: str,
                  width: int = 1920, height: int = 1080,
-                 timeout: float = 180.0):
+                 timeout: float = 180.0, endpoint_mode: str = "openai",
+                 headers=None, verify=True):
         self.url = url
         self.api_key = api_key
         self.model = model
         self.width = width
         self.height = height
         self.timeout = timeout
+        self.endpoint_mode = endpoint_mode
+        if endpoint_mode not in {"openai", "full"}:
+            raise ValueError("grounding_model.endpoint_mode 只能是 openai 或 full")
+        self.headers = dict(headers or {})
+        self.verify = verify
         self._client = None
 
     def _get_client(self):
         if self._client is None:
+            if self.endpoint_mode == "full":
+                from ..model.full_endpoint import FullEndpointChat
+                self._client = FullEndpointChat(self.url, headers=self.headers,
+                                                timeout=self.timeout, verify=self.verify)
+                return self._client
             import httpx
             from openai import OpenAI
             # trust_env=False：直连内网 endpoint，不走系统代理
             self._client = OpenAI(
                 base_url=self.url, api_key=self.api_key,
-                http_client=httpx.Client(trust_env=False, timeout=self.timeout),
+                http_client=httpx.Client(trust_env=False, timeout=self.timeout, verify=self.verify),
             )
         return self._client
+
+    def close(self):
+        if self._client is not None and hasattr(self._client, "close"):
+            self._client.close()
+        self._client = None
 
     def locate(self, screenshot, target: str):
         self.last_calls = []

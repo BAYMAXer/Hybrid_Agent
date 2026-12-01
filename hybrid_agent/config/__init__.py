@@ -80,6 +80,11 @@ class ModelConfig:
     timeout: float = 180.0
     vision: bool = True              # 是否把截图喂给决策模型（纯文本模型设 false）
     disable_thinking: bool = True    # 关闭 Qwen 思考模式（避免模型生成大段 chain-of-thought 陷入循环）
+    # openai：base_url + /chat/completions（vLLM/OpenAI 兼容）；
+    # full：直接 POST 到 url（云网关 /v1/messages 等完整端点），回包兼容 Anthropic 形状。
+    endpoint_mode: str = "openai"
+    headers: Dict[str, str] = field(default_factory=dict, repr=False)  # 云网关鉴权头，不写日志
+    verify: Any = True               # True / CA 证书路径；exe 启动时另有系统证书库注入
     capture_rollout: bool = False    # Request real server token IDs/logprobs; never reconstruct them.
     policy_revision: str = ""        # Expected immutable behavior revision, checked against server metadata.
     tokenizer_revision: str = ""
@@ -96,6 +101,9 @@ class GroundingConfig:
     width: int = 1920
     height: int = 1080
     timeout: float = 180.0
+    endpoint_mode: str = "openai"    # openai：base_url + /chat/completions；full：直接 POST 到 url
+    headers: Dict[str, str] = field(default_factory=dict, repr=False)
+    verify: Any = True
 
 
 @dataclass

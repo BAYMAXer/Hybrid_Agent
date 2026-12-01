@@ -32,6 +32,19 @@ def _field(obj, key, default=None):
     return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
 
 
+def _full_headers(cfg: ModelConfig) -> Dict[str, str]:
+    """完整端点的鉴权头；api_key 只作为没有 Authorization 时的兜底。"""
+    headers = dict(getattr(cfg, "headers", {}) or {})
+    if "Authorization" not in headers:
+        try:
+            key = resolve_secret(getattr(cfg, "api_key", "") or "")
+        except RuntimeError:
+            key = ""
+        if key and key != "EMPTY":
+            headers["Authorization"] = "Bearer " + key
+    return headers
+
+
 def _guess_mime(path: str) -> str:
     import mimetypes
     return mimetypes.guess_type(path)[0] or "image/png"
@@ -76,16 +89,26 @@ class ChatModel:
         self.cfg = cfg
         self.vision = bool(getattr(cfg, "vision", True))
         self.disable_thinking = bool(getattr(cfg, "disable_thinking", True))
+        self.endpoint_mode = getattr(cfg, "endpoint_mode", "openai") or "openai"
+        if self.endpoint_mode not in {"openai", "full"}:
+            raise ValueError("model.endpoint_mode 只能是 openai 或 full")
+        self.verify = getattr(cfg, "verify", True)
         self.last_call: Dict[str, Any] = {}   # 最近一次调用的完整元数据（供轨迹记录 decision_calls）
         self._client = None
 
     def _get_client(self):
         if self._client is None:
+            if self.endpoint_mode == "full":
+                from .full_endpoint import FullEndpointChat
+                self._client = FullEndpointChat(self.cfg.url, headers=_full_headers(self.cfg),
+                                                timeout=self.cfg.timeout, verify=self.verify)
+                return self._client
             from openai import OpenAI
             import httpx
             self._client = OpenAI(
                 base_url=self.cfg.url, api_key=resolve_secret(self.cfg.api_key), max_retries=0,
-                http_client=httpx.Client(trust_env=False, timeout=self.cfg.timeout))
+                http_client=httpx.Client(trust_env=False, timeout=self.cfg.timeout,
+                                         verify=self.verify))
         return self._client
 
     def prepare_client(self):
@@ -107,9 +130,11 @@ class ChatModel:
         JSON 对象（减少非 JSON、格式漂移）；这是「约束前移」，仍保留调用方的执行前校验。
         """
         call_started = time.perf_counter()
+        normalized = [self._to_message_dict(m) for m in messages]
+        if self.endpoint_mode == "full":
+            return self._chat_full(normalized, retries, json_mode)
         client = self._get_client()
         setup_ms = (time.perf_counter() - call_started) * 1000
-        normalized = [self._to_message_dict(m) for m in messages]
         self.last_call = {"messages": copy.deepcopy(normalized),
                           "model": resolve_model_name(self.cfg.name), "attempts": [],
                           "tokenizer_revision": self.cfg.tokenizer_revision,
@@ -187,9 +212,82 @@ class ChatModel:
         self.last_call["wall_time_ms"] = round((time.perf_counter() - call_started) * 1000, 2)
         raise RuntimeError(f"模型调用失败({self.cfg.name}): {last_err}")
 
+    def _chat_full(self, normalized, retries: int, json_mode: bool) -> str:
+        """完整端点（云网关）：请求按 OpenAI 形状，回包兼容 Anthropic 形状。"""
+        from .full_endpoint import FullEndpointError, ResponseTruncated, post_chat
+
+        started_at = time.perf_counter()
+        model_name = resolve_model_name(self.cfg.name)
+        payload: Dict[str, Any] = {
+            "model": model_name, "messages": normalized,
+            "temperature": self.cfg.temperature, "max_tokens": self.cfg.max_tokens,
+        }
+        self.last_call = {
+            "messages": copy.deepcopy(normalized), "model": model_name, "attempts": [],
+            "endpoint_mode": "full", "endpoint": self.cfg.url,
+            "tokenizer_revision": self.cfg.tokenizer_revision,
+            "processor_revision": self.cfg.processor_revision,
+            "chat_template_revision": self.cfg.chat_template_revision,
+        }
+        last_err: Optional[Exception] = None
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        for attempt in range(retries + 1):
+            started = time.perf_counter()
+            try:
+                completion = post_chat(url=self.cfg.url, headers=_full_headers(self.cfg),
+                                       payload=payload, timeout=self.cfg.timeout,
+                                       verify=self.verify)
+                text = completion.text
+                if not text.strip():
+                    raise FullEndpointError("invalid_response")
+                latency_ms = round((time.perf_counter() - started) * 1000, 2)
+                self.last_call.update({
+                    "response_id": completion.id, "response_model": completion.model,
+                    "response": text,
+                    "generation": {k: v for k, v in payload.items()
+                                   if k not in {"messages", "model"}},
+                    "finish_reason": completion.choices[0].finish_reason,
+                    "usage": completion.usage.model_dump(),
+                    "latency_ms": latency_ms, "client_setup_ms": 0,
+                    "wall_time_ms": round((time.perf_counter() - started_at) * 1000, 2),
+                })
+                self.last_call["attempts"].append({
+                    "status": "ok", "latency_ms": latency_ms, "response": text})
+                return text
+            except ResponseTruncated as exc:
+                last_err = exc
+                self.last_call["attempts"].append({
+                    "status": "error", "error_type": "response_truncated",
+                    "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                    "retry_policy": "permanent_truncated"})
+                break
+            except FullEndpointError as exc:
+                last_err = exc
+                self.last_call["attempts"].append({
+                    "status": "error", "error_type": type(exc).__name__,
+                    "status_code": exc.status,
+                    "latency_ms": round((time.perf_counter() - started) * 1000, 2)})
+                if (isinstance(exc.status, int) and exc.status in (400, 422) and json_mode
+                        and "response_format" in (getattr(exc, "detail", "") or "").lower()):
+                    payload.pop("response_format", None)
+                    json_mode = False
+                    self.last_call['attempts'][-1]['retry_policy'] = 'request_option_adjusted'
+                    continue
+                if isinstance(exc.status, int) and 400 <= exc.status < 500 and exc.status not in (408, 409, 429):
+                    self.last_call['attempts'][-1]['retry_policy'] = 'permanent_http_error'
+                    break
+                if attempt < retries:
+                    time.sleep(1.5 * (attempt + 1))
+        self.last_call["client_setup_ms"] = 0
+        self.last_call["wall_time_ms"] = round((time.perf_counter() - started_at) * 1000, 2)
+        raise RuntimeError(f"模型调用失败({self.cfg.name}): {last_err}")
+
     def chat_stream(self, messages, on_delta, timeout=None):
         """Stream a user deliverable once; partial output is never retried/duplicated."""
         normalized = [self._to_message_dict(m) for m in messages]
+        if self.endpoint_mode == "full":
+            return self._chat_stream_full(normalized, on_delta, timeout)
         started = time.perf_counter()
         kwargs = dict(model=resolve_model_name(self.cfg.name), messages=normalized,
                       temperature=self.cfg.temperature, max_tokens=self.cfg.max_tokens,
@@ -227,6 +325,38 @@ class ChatModel:
         finally:
             self.last_call.update(response=''.join(parts), response_id=response_id, usage=usage,
                                   finish_reason=finish_reason, first_token_ms=first,
+                                  latency_ms=round((time.perf_counter()-started)*1000, 2),
+                                  wall_time_ms=round((time.perf_counter()-started)*1000, 2))
+
+    def _chat_stream_full(self, normalized, on_delta, timeout=None):
+        """完整端点的流式版本；只发一次，不重试，避免重复交付。"""
+        from .full_endpoint import stream_chat
+
+        started = time.perf_counter()
+        model_name = resolve_model_name(self.cfg.name)
+        payload = {"model": model_name, "messages": normalized,
+                   "temperature": self.cfg.temperature, "max_tokens": self.cfg.max_tokens}
+        limit = min(float(timeout), self.cfg.timeout) if timeout is not None else self.cfg.timeout
+        self.last_call = {'messages': copy.deepcopy(normalized), 'model': model_name,
+                          'generation': {k: v for k, v in payload.items() if k != 'messages'},
+                          'attempts': [], 'streaming': True, 'endpoint_mode': 'full'}
+        text, usage, finish_reason = "", None, None
+        try:
+            completion = stream_chat(url=self.cfg.url, headers=_full_headers(self.cfg),
+                                     payload=payload, timeout=limit, verify=self.verify,
+                                     on_delta=on_delta)
+            text = completion.text
+            usage = completion.usage.model_dump()
+            finish_reason = completion.choices[0].finish_reason
+            if finish_reason == 'length':
+                raise RuntimeError('report_output_truncated')
+            self.last_call['attempts'].append({'status': 'ok'})
+            return text
+        except Exception as exc:
+            self.last_call['attempts'].append({'status': 'error', 'error_type': type(exc).__name__})
+            raise
+        finally:
+            self.last_call.update(response=text, usage=usage, finish_reason=finish_reason,
                                   latency_ms=round((time.perf_counter()-started)*1000, 2),
                                   wall_time_ms=round((time.perf_counter()-started)*1000, 2))
 

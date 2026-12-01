@@ -110,7 +110,8 @@ class Pipeline:
                  early_stop_repeat: int = 3, step_callback=None,
                  completion_spec=None, context_config=None, private_completion_spec=None,
                  planner_model=None, event_path=None, run_id=None, run_manifest=None, max_replans=3,
-                 wait_config=None, verifier_model=None, progress_config=None, decision_judge=None, mode_prompts=None, knowledge_method="all", knowledge_jev_url=""):
+                 wait_config=None, verifier_model=None, progress_config=None, decision_judge=None, mode_prompts=None, knowledge_method="all", knowledge_jev_url="",
+                 cancel_event=None):
         from .prompt_settings import validate_mode_prompts
         self.mode_prompts = validate_mode_prompts(mode_prompts)
         from .knowledge_selection import validate_method
@@ -138,6 +139,7 @@ class Pipeline:
         self.events = []
         self._current_step = 0
         self.max_replans = max(0, int(max_replans))
+        self.cancel_event = cancel_event
         self._replans = 0
         self.completion = None
         self.planning_calls = []
@@ -375,6 +377,10 @@ class Pipeline:
 
     def _run_steps(self, task, state, result):
         for step_no in range(1, self.max_steps + 1):
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                result.termination_reason = "cancelled"
+                result.final_answer = "任务已取消"
+                break
             if self._task_time_remaining() <= 0:
                 result.termination_reason = "task_timeout"
                 break
