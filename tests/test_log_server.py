@@ -70,6 +70,11 @@ def test_ingest_and_view(tmp_path):
         assert detail["events"][0]["screenshot_url"] == "/api/v1/images/m1/t1/abc.png"
         assert detail["events"][0]["step"] == 1
         assert detail["events"][0]["title"]
+        assert "raw" not in detail["events"][0]
+        raw_event = _get(base + "/api/v1/tasks/t1/events/e2")
+        assert raw_event["raw"]["event_type"] == "model_call"
+        with_raw = _get(base + "/api/v1/tasks/t1?include_raw=1")
+        assert with_raw["events"][0]["raw"]["event_type"] == "observation"
         assert detail["events"][1]["io"]["input_text"].find("打开百度") >= 0
         assert "goto" in detail["events"][1]["io"]["output_text"]
         assert detail["events"][2]["title"] == "任务结束"

@@ -51,8 +51,14 @@
   #toolbar { padding:8px 16px; display:flex; gap:8px; align-items:center; border-bottom:1px solid var(--line); }
   #toolbar .count { color:var(--muted); margin-left:auto; }
   #events { flex:1; overflow:auto; }
-  table { width:100%; border-collapse:collapse; }
+  table { width:100%; border-collapse:collapse; table-layout:fixed; }
   th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th:nth-child(1), td:nth-child(1) { width:46px; }
+  th:nth-child(2), td:nth-child(2) { width:132px; }
+  th:nth-child(4), td:nth-child(4) { width:120px; }
+  th:nth-child(5), td:nth-child(5) { width:190px; }
+  th:nth-child(6), td:nth-child(6) { width:148px; }
+  tr.ev { content-visibility:auto; contain-intrinsic-size:64px; }
   th { position:sticky; top:0; background:var(--panel2); color:var(--muted); font-weight:500; font-size:11px; z-index:1; }
   tr.ev:hover { background:#1a2334; cursor:pointer; }
   tr.ev.open { background:#17243a; }
@@ -64,8 +70,9 @@
   .st.pending, .st.running, .st.uncertain, .st.unknown { color:var(--warn); }
   .shot { width:132px; height:82px; object-fit:cover; border:1px solid var(--line); border-radius:4px; display:block; background:#0b101a; }
   .shot.missing { display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:11px; }
-  .desc-title { font-weight:600; color:#d7e2f2; }
-  .desc-sub { color:var(--muted); font-size:11px; margin-top:2px; }
+  .desc-title { font-weight:600; color:#d7e2f2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .desc-sub { color:var(--muted); font-size:11px; margin-top:2px; display:-webkit-box;
+              -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
   .btn { cursor:pointer; white-space:nowrap; }
   .btn:hover { border-color:var(--accent); color:var(--accent); }
   .io-btn { font-size:11px; padding:2px 7px; border-radius:9px; border:1px solid #2f5f9e;
@@ -145,7 +152,7 @@
 <script>
 const $ = id => document.getElementById(id);
 let machines = [], tasks = [], current = null, events = [], openRow = null;
-let machineId = "", status = "", query = "", taskTotal = 0;
+let machineId = "", status = "", query = "", taskTotal = 0, lastListSig = "";
 
 async function loadHealth() { /* 服务版本不展示；任务卡片展示产生该任务的 exe 版本 */ }
 
@@ -194,6 +201,9 @@ async function loadTasks() {
   const succeeded = tasks.filter(t => t.status === "succeeded").length;
   $("stats").innerHTML = `任务 <b>${taskTotal}</b> · 运行 <b>${running}</b> · ` +
                          `成功 <b>${succeeded}</b> · 机器 <b>${machines.length}</b>`;
+  const sig = tasks.map(t => `${t.task_id}:${t.status}:${t.event_count}`).join("|");
+  if (sig === lastListSig) return;
+  lastListSig = sig;
   const list = $("taskList");
   if (!tasks.length) { list.innerHTML = `<div class="empty">暂无任务</div>`; return; }
   list.innerHTML = tasks.map(t => `
@@ -286,7 +296,7 @@ function renderEvents() {
   });
   box.scrollTop = scrollTop;
 }
-function toggleRow(tr) {
+async function toggleRow(tr) {
   const event = events.find(e => e.event_id === tr.dataset.id);
   if (!event) return;
   if (tr.classList.contains("open")) {
@@ -294,6 +304,14 @@ function toggleRow(tr) {
     if (next && next.classList.contains("detail")) next.remove();
     tr.classList.remove("open");
     return;
+  }
+  if (!event.raw) {
+    try {
+      const detail = await api(`/api/v1/tasks/${encodeURIComponent(current)}/events/${encodeURIComponent(event.event_id)}`);
+      event.raw = detail.raw || {};
+    } catch (err) {
+      event.raw = {error: "加载原始事件失败"};
+    }
   }
   tr.classList.add("open");
   const detail = document.createElement("tr");
@@ -354,6 +372,7 @@ async function refreshDetail(force = true) {
   }
   const type = $("typeSel").value, step = $("stepSel").value;
   const t = await api("/api/v1/tasks/" + encodeURIComponent(current));
+  if (!force && t.events.length === events.length) { renderHead(t); return; }
   events = t.events || [];
   renderHead(t);
   renderFilters(t);
@@ -369,7 +388,7 @@ async function refresh() {
 }
 $("autoDetail").onchange = () => {};
 setInterval(refresh, 5000);
-setInterval(() => { if (current && $("autoDetail").checked) refreshDetail(false); }, 5000);
+setInterval(() => { if (!document.hidden && current && $("autoDetail").checked) refreshDetail(false); }, 5000);
 loadHealth();
 refresh();
 </script>

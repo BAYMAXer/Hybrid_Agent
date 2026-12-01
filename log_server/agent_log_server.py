@@ -514,7 +514,7 @@ class Store:
                 "tasks": [dict(row) for row in rows]}
 
     def get_task(self, task_id: str, limit: int = 2000, offset: int = 0,
-                 step: Optional[int] = None) -> Dict[str, Any]:
+                 step: Optional[int] = None, include_raw: bool = False) -> Dict[str, Any]:
         with self.lock:
             row = self.db.execute(
                 "SELECT t.*, m.name AS machine_name, m.user AS machine_user, m.os AS machine_os, "
@@ -533,18 +533,34 @@ class Store:
                 "FROM events WHERE " + clause +
                 " ORDER BY seq LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
         task = dict(row)
-        task["events"] = [self._event_row(item) for item in events]
+        task["events"] = [self._event_row(item, include_raw=include_raw) for item in events]
         return task
 
-    def _event_row(self, row: sqlite3.Row) -> Dict[str, Any]:
+    def get_event(self, task_id: str, event_id: str) -> Dict[str, Any]:
+        with self.lock:
+            row = self.db.execute(
+                "SELECT event_id,task_id,machine_id,seq,ts,type,step,actor_role,source,"
+                "parent_decision_id,observation_id,status,action,error,screenshot,title,summary,io,raw "
+                "FROM events WHERE task_id=? AND event_id=?", (task_id, event_id)).fetchone()
+        if row is None:
+            raise KeyError(event_id)
+        return self._event_row(row, include_raw=True)
+
+    def _event_row(self, row: sqlite3.Row, *, include_raw: bool = False) -> Dict[str, Any]:
         item = dict(row)
-        for key in ("raw", "io"):
-            value = item.get(key)
-            if isinstance(value, str) and value:
-                try:
-                    item[key] = json.loads(value)
-                except ValueError:
-                    item[key] = None
+        raw_value = item.get("raw")
+        item.pop("raw", None)
+        if include_raw:
+            try:
+                item["raw"] = json.loads(raw_value or "{}")
+            except ValueError:
+                item["raw"] = {}
+        io_value = item.get("io")
+        if isinstance(io_value, str) and io_value:
+            try:
+                item["io"] = json.loads(io_value)
+            except ValueError:
+                item["io"] = None
         if item.get("screenshot"):
             item["screenshot_url"] = (
                 "/api/v1/images/%s/%s/%s" % (item.get("machine_id", ""),
@@ -605,13 +621,18 @@ class Handler(BaseHTTPRequestHandler):
                     query=query.get("q", [""])[0],
                     limit=max(1, min(_int(query.get("limit", ["50"])[0]) or 50, 500)),
                     offset=max(0, _int(query.get("offset", ["0"])[0]) or 0)))
+            match = re.fullmatch(r"/api/v1/tasks/([A-Za-z0-9_.@:-]{1,160})/events/([A-Za-z0-9_.@:-]{1,200})", path)
+            if match:
+                return self._json(200, self.store.get_event(match.group(1), match.group(2)))
             match = re.fullmatch(r"/api/v1/tasks/([A-Za-z0-9_.@:-]{1,160})", path)
             if match:
                 step = _int(query.get("step", [None])[0])
+                include_raw = query.get("include_raw", ["0"])[0] in {"1", "true", "yes"}
                 return self._json(200, self.store.get_task(
                     match.group(1),
                     limit=max(1, min(_int(query.get("limit", ["2000"])[0]) or 2000, 10000)),
-                    offset=max(0, _int(query.get("offset", ["0"])[0]) or 0), step=step))
+                    offset=max(0, _int(query.get("offset", ["0"])[0]) or 0), step=step,
+                    include_raw=include_raw))
             match = re.fullmatch(r"/api/v1/images/([^/]+)/([^/]+)/([^/]+)", path)
             if match:
                 image = self.store.image_path(*match.groups())
@@ -630,6 +651,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store, max-age=0")
                 self.end_headers()
                 self.wfile.write(body)
                 return

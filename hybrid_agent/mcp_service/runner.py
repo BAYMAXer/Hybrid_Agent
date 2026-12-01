@@ -83,6 +83,19 @@ def apply_expected_files(payload: Dict[str, Any], expected: list[str]) -> Dict[s
     return payload
 
 
+def wait_expected_files(expected, timeout: float = 20.0) -> list[str]:
+    """任务结束后等仍在传输的下载落盘，再做文件验收。"""
+    paths = [os.path.expanduser(str(path)) for path in expected or []]
+    if not paths:
+        return []
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        missing = [path for path in paths if not os.path.exists(path)]
+        if not missing or time.monotonic() >= deadline:
+            return missing
+        time.sleep(0.5)
+
+
 def find_browser(explicit: str = "") -> str:
     """按显式路径 → 环境变量 → 常见安装位置 → PATH 找 Chrome/Edge。"""
     for candidate in (explicit, os.environ.get("GUI_AGENT_CHROME_PATH", ""),
@@ -172,6 +185,11 @@ class GuiAgentRunner:
             result = agent.run(instruction, max_steps=max_steps,
                                event_path=str(event_path), run_id=run_id)
             elapsed = round(time.monotonic() - started, 2)
+            if record.expected_files:
+                still_missing = wait_expected_files(record.expected_files, 20.0)
+                if still_missing:
+                    self.log.warning("任务 %s 结束仍有文件未落盘：%s", record.task_id,
+                                     "；".join(os.path.basename(p) for p in still_missing))
             verification = result.verification if isinstance(result.verification, dict) else {}
             payload = {
                 "success": bool(result.success),
