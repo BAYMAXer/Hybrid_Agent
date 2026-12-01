@@ -8,7 +8,7 @@
   ├─ events.jsonl（本地完整轨迹，保留）
   └─ RemoteLogUploader 后台线程
         ├─ POST /api/v1/ingest                             事件批量 + 机器/任务元数据
-        └─ POST /api/v1/images/{machine}/{task}/{image}    截图原始 PNG/JPG
+        └─ POST /api/v1/images                             截图原始 PNG/JPG（头参数）
                                    │
                    10.170.31.148:8003（本服务）
                    ├─ SQLite: /data/gui_agent_logs/data/logs.db
@@ -131,9 +131,9 @@ X-Image-Id: <sha.png>
 
 - 数据库：`/data/gui_agent_logs/data/logs.db`（WAL，自动建表）。
 - 截图：`/data/gui_agent_logs/data/images/<machine_id>/<task_id>/`。
-- 查看页任务列表默认按开始时间倒序；事件按 `seq` 排序，保留原始 JSON。
-- 详情页不会自动刷新；任务列表每 5 秒刷新。需要跟踪运行中任务时勾选“自动刷新详情”，
-  且用户展开 JSON 时自动刷新会暂停，不会把正在看的内容合起来。
+- 查看页任务列表默认按开始时间倒序；事件按 `seq` 排序，保留原始 JSON（详情默认不带 raw，展开时按需取）。
+- 任务列表每 5 秒刷新；详情默认自动刷新，但事件数不变时不重排，已展开的行和滚动位置会保留。
+- 说明列固定宽度、两行截断，避免长文本把整体布局撑开。
 - 清理策略建议按 `tasks.started_at` 定期删除 30 天前任务及其图片（当前未自动清理）。
 
 ## 已验证

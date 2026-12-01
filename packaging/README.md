@@ -173,13 +173,17 @@ Windows 证书库注入 Python SSL；若仍报证书错误，导出 PEM 后设�
 
 | 工具 | 说明 |
 | --- | --- |
-| `run_task(instruction, max_steps=0, wait_seconds=0)` | 提交任务；`wait_seconds>0` 直接等到终态（≤240s） |
+| `run_task(instruction, max_steps=0, wait_seconds=0, expected_files=None, output_dir="")` | 提交任务；`wait_seconds>0` 直接等到终态（≤240s） |
 | `wait_task(task_id, timeout_seconds=240)` | 等待指定任务 |
 | `get_task(task_id)` | 查询状态/进度，不等待 |
 | `list_tasks(limit=10)` | 最近任务 + 队列 |
 | `cancel_task(task_id="")` | 取消；空 id 取消当前运行任务（协作式，下一步生效） |
 | `agent_status()` | 就绪状态、模型端点（无密钥）、浏览器、队列 |
 | `start_browser_flow` / `wait_browser_flow` / `continue_browser_flow` / `browser_status` / `browser_cancel` / `browser_bridge_status` | 兼容原 browser-agent/v1 形状的别名 |
+
+文件任务建议显式传 `output_dir` 和 `expected_files`；不传时服务端会尝试从
+“保存到 / 拷贝到 / 重命名为”推断。验收只认本次任务新建或修改过的文件，
+旧文件未变化会判 `artifact_stale`。
 
 任务一次只跑一个，其余排队。结果包含 `success / score / steps / answer /
 termination_reason / run_id / event_path`。

@@ -1,0 +1,828 @@
+# GUI Agent（gui-agent）项目说明
+
+> 面向接手者的总入口。目标：读完这一份，就能知道系统怎么设计、怎么跑、怎么调 MCP、怎么部署日志、怎么快速验证、现在卡在哪里。
+>
+> 更细的引擎说明见 [`hybrid_agent/README.md`](hybrid_agent/README.md)；打包/安装细节见 [`packaging/README.md`](packaging/README.md)；日志服务接口见 [`log_server/README.md`](log_server/README.md)；样例跑批见 [`samples/README.md`](samples/README.md)。
+
+---
+
+## 1. 这是什么
+
+`gui-agent` 是一个 Windows 上的**常驻 GUI/浏览器智能体**：
+
+- 用自然语言接收任务；
+- 通过本机 Chrome/Edge（CDP + Playwright）执行点击、输入、滚动、下载、CLI、文件操作；
+- 由云端模型完成规划、决策、视觉定位、逐步核查；
+- 通过 **MCP（Streamable HTTP / stdio）** 暴露给其他 Agent 使用；
+- 每个任务的步骤、动作、截图、模型输入输出会增量上传到中央日志服务，供排查和优化。
+
+当前版本：`1.0.0`（正式发布前不递增）。
+当前分支：`dev_exe`。
+当前代码提交：以 `git log -1` 为准。
+
+### 当前运行形态（本机）
+
+```text
+MCP 客户端（其他 Agent）
+        │  HTTP 127.0.0.1:8791/mcp
+        ▼
+gui-agent.exe --serve（常驻，单任务串行）
+        ├─ hybrid_agent 引擎
+        ├─ Chrome persistent profile
+        │    %LOCALAPPDATA%\GuiAgent\chrome-profile
+        └─ 云模型：决策 / 定位 / Jev 核查
+                 │
+                 ▼
+        日志服务 10.170.31.148:8003（SQLite + 截图 + 查看页）
+```
+
+---
+
+## 2. 快速接手（TL;DR）
+
+### 2.1 看服务是否活着
+
+```powershell
+Invoke-WebRequest http://127.0.0.1:8791/health -UseBasicParsing
+```
+
+正常返回 `ok: true`，并带 `version / config / queue`。
+
+或：
+
+```powershell
+& "$env:LOCALAPPDATA\GuiAgent\app\gui-agent.exe" --status --port 8791
+```
+
+### 2.2 起服务
+
+```powershell
+# 前台调试（能看到日志）
+& "$env:LOCALAPPDATA\GuiAgent\app\gui-agent.exe" --serve --port 8791 --log-level INFO
+
+# 后台/开机自启（隐藏窗口）
+wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
+```
+
+### 2.3 停服务
+
+```powershell
+Get-Process gui-agent | Stop-Process -Force
+```
+
+### 2.4 MCP 配置（推荐 HTTP 常驻）
+
+```json
+{
+  "mcpServers": {
+    "gui-agent": {
+      "type": "http",
+      "url": "http://127.0.0.1:8791/mcp",
+      "timeout": 300000
+    }
+  }
+}
+```
+
+客户端进程必须加：
+
+```text
+NO_PROXY=127.0.0.1,localhost
+```
+
+否则公司代理会把本地 MCP 请求劫持成 504。
+
+### 2.5 跑一条任务
+
+MCP 工具调用（Python 示例，已实测）：
+
+```python
+import asyncio
+from mcp import Client
+
+async def main():
+    async with Client("http://127.0.0.1:8791/mcp", read_timeout_seconds=30) as client:
+        result = await client.call_tool("run_task", {
+            "instruction": "打开 https://example.com，读出页面标题",
+            "max_steps": 12,
+            "output_dir": r"D:\work\out",
+            "expected_files": [r"D:\work\out\result.txt"],
+        })
+        print(result.content[0].text)
+
+asyncio.run(main())
+```
+
+或者直接命令行：
+
+```powershell
+& "$env:LOCALAPPDATA\GuiAgent\app\gui-agent.exe" --task "打开 https://example.com，读出页面标题"
+```
+
+### 2.6 看日志
+
+- 中央看板：<http://10.170.31.148:8003/>
+- 本机完整轨迹：`%LOCALAPPDATA%\GuiAgent\runs\<run_id>\events.jsonl`
+- 本机运行日志：`%LOCALAPPDATA%\GuiAgent\logs\gui-agent.log`
+
+---
+
+## 3. 系统设计
+
+### 3.1 分层
+
+| 层 | 代码 | 职责 |
+|---|---|---|
+| MCP 服务 | `hybrid_agent/mcp_service/server.py` | 工具定义、参数校验、HTTP/stdio 绑定 |
+| 任务队列 | `hybrid_agent/mcp_service/tasks.py` | 单 worker 串行、状态机、取消、最近任务、产物契约推断 |
+| 任务执行器 | `hybrid_agent/mcp_service/runner.py` | 拉起浏览器、构建模型、执行 Agent、等待下载、文件验收、日志上传 |
+| 智能体引擎 | `hybrid_agent/pipeline.py`、`agent.py` | 规划 → 决策 → 执行 → 逐步核查 → 完成判定 |
+| 浏览器/环境 | `hybrid_agent/browser_session.py`、`adapters/windows_env.py` | CDP、Playwright、截图、DOM/AX、下载、CLI |
+| 模型适配 | `hybrid_agent/model/`、`adapters/uivenus2_grounding.py` | 决策（MaaS full endpoint）、定位、Jev |
+| 日志客户端 | `hybrid_agent/remote_logs.py` | 事件批量、截图上传、机器身份 |
+| 日志服务 | `log_server/agent_log_server.py`、`viewer.html` | 接收、SQLite、查看页 |
+
+### 3.2 任务生命周期
+
+```text
+queued
+  → running
+      → succeeded
+      → failed
+      → cancelled
+```
+
+- **一次只跑一个任务**；其余在队列里排队。
+- 取消是协作式的：在下一个决策步前检查，已发出的动作不回滚。
+- 任务状态与结果通过 `get_task` / `wait_task` / `list_tasks` 查询。
+
+### 3.3 执行流水线
+
+```text
+任务指令
+  → 规划（planner）：拆步骤
+  → 决策（decision）：每一步输出一个动作 JSON
+  → 定位（grounding）：需要视觉坐标时调用 UI-Venus
+  → 执行（execution）：浏览器 DOM / 视觉坐标 / CLI
+  → 逐步核查（verifier/Jev）：判断这一步是否完成
+  → 完成判定：语义核查 + 文件系统契约
+```
+
+关键设计：
+
+- 决策模型走 MaaS 完整端点 `/v1/messages`，请求是 OpenAI 形状，响应按 Anthropic 形状归一化；**不发送 `response_format`**（MaaS Anthropic 协议不接受）。
+- grounding / Jev 使用云网关头（`BAGENT_CLOUD_AUTHORIZATION` + 可选 `X-HW-APPKEY`/`X-HW-ID`）。
+- 截图来自 CDP；Chrome 加了抗遮挡/后台节流参数，避免窗口被遮挡时截出纯白图。
+- 下载统一落到任务 `output_dir`；固定目录时**不再追加日期子目录**。
+- 任务结束最多等 20 秒让仍在传输的下载落盘，再做验收。
+
+### 3.4 完成判定与产物验收
+
+这是最容易误解的部分。
+
+**成功需要证据**：
+
+1. 语义核查通过；或
+2. 文件系统契约通过。
+
+文件契约来自两个地方：
+
+- 调用方显式传 `output_dir` / `expected_files`；
+- 或服务端从指令里自动推断（`hybrid_agent/artifact_contract.py`）：
+  - “保存到 / 拷贝到 `D:\...\output` 目录”
+  - “重命名为 / 命名为 `xxx.xlsx`”
+
+验收规则：
+
+- 文件必须存在；
+- 且必须是**本次任务新建或修改过**的（任务开始前记录 `mtime + size`）；
+- 旧文件没变化 → `artifact_stale`，不会把历史产物算成本次成果；
+- 缺文件 → `artifact_missing`；
+- 通过 → `files_verified`。
+
+常见终止原因：
+
+| termination_reason | 含义 |
+|---|---|
+| `files_verified` | 文件契约通过 |
+| `artifact_missing` | 声明的文件缺失 |
+| `artifact_stale` | 文件存在但任务前后没变化 |
+| `completion_inconclusive` | 没有确定性契约，语义核查也不确定 |
+| `stalled` | 连续无进展 |
+| `cancelled` | 用户取消 |
+| `permission_required` / 登录页 | 权限或零信任阻塞（当前未单独实现状态，按 failed 记录） |
+| `task_error` | 启动/运行异常 |
+
+> 文件生成了但显示 failed，先看是不是 `completion_inconclusive`：调用方没给 `expected_files`，或指令里没有可推断的目录/文件名。
+
+### 3.5 浏览器模式
+
+- `persistent`（默认）：固定 profile `%LOCALAPPDATA%\GuiAgent\chrome-profile`，登录态跨任务复用；Chrome 在服务生命周期内常驻。
+- `isolated`：每个任务临时 profile，结束关闭；不适合需要登录态的内网站点。
+
+本机 CDP 端口默认 `9333`。多个进程同时用同一个 persistent profile 会冲突，报“固定浏览器端口/配置被占用”。
+
+### 3.6 run_mode：本地测试 vs 用户任务
+
+- MCP `--serve` 默认 `production`；
+- `--task` 默认 `local`；
+- 样例脚本显式 `--run-mode local`。
+
+日志中心任务卡片会显示：
+
+- `本地测试`（紫色）
+- `用户任务`（蓝色）
+- `exe 1.0.0`
+
+每个任务记录产生它的 exe 版本，不是“机器最新版本”。
+
+---
+
+## 4. 目录结构
+
+```text
+gui_agent/
+├─ hybrid_agent/                 # 引擎 + MCP 服务
+│  ├─ exe_main.py                # exe 入口（serve/stdio/task/status/install）
+│  ├─ mcp_service/
+│  │  ├─ server.py               # MCP 工具
+│  │  ├─ tasks.py                # 任务队列/状态/契约推断
+│  │  └─ runner.py               # 任务执行、浏览器、验收、日志
+│  ├─ pipeline.py                # 主流程
+│  ├─ decision_context.py        # 决策提示与动作范围
+│  ├─ browser_session.py         # 浏览器会话
+│  ├─ adapters/windows_env.py    # Windows 环境
+│  ├─ cli_executor.py            # CLI 动作（含 Windows cmd 兼容）
+│  ├─ remote_logs.py             # 日志上传
+│  ├─ artifact_contract.py       # 从指令推断产物契约
+│  └─ README.md                  # 引擎细节（很长）
+├─ log_server/
+│  ├─ agent_log_server.py        # 中央日志服务
+│  ├─ viewer.html                # 看板
+│  └─ README.md
+├─ packaging/
+│  ├─ gui_agent.spec             # PyInstaller
+│  ├─ build.ps1 / install.ps1    # 构建/安装
+│  ├─ settings.example.json      # 配置模板
+│  └─ README.md
+├─ samples/
+│  ├─ run_cases.py               # 样例跑批
+│  ├─ cases.json                 # 用例定义
+│  └─ README.md
+├─ tests/                        # pytest
+└─ dist/gui-agent-1.0.0-win64.zip
+```
+
+---
+
+## 5. 构建与安装
+
+### 5.1 构建 exe
+
+```powershell
+python -m pip install -r hybrid_agent\requirements-windows.txt
+python -m pip install "pyinstaller>=6.10"
+python -m PyInstaller --noconfirm --clean packaging\gui_agent.spec
+```
+
+产物：
+
+```text
+dist\gui-agent\gui-agent.exe
+```
+
+分发包：
+
+```powershell
+Compress-Archive -Path .\dist\gui-agent -DestinationPath .\dist\gui-agent-1.0.0-win64.zip
+```
+
+### 5.2 安装到本机
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\install.ps1 -Port 8791 -Start
+```
+
+安装脚本会：
+
+1. 停旧进程；
+2. 复制到 `%LOCALAPPDATA%\GuiAgent\app`；
+3. 首次安装生成 `settings.json`；
+4. 写 HKCU 开机自启（`gui-agent-launch.vbs`）；
+5. `-Start` 启动并自检。
+
+如果安装脚本在自检阶段卡住，可手动：
+
+```powershell
+xcopy dist\gui-agent "$env:LOCALAPPDATA\GuiAgent\app" /E /I /Y
+wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
+```
+
+### 5.3 卸载
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData
+```
+
+`settings.json`、`chrome-profile`、`runs`、`logs` 都在 `%LOCALAPPDATA%\GuiAgent\`，不会随程序删除。
+
+---
+
+## 6. 配置
+
+### 6.1 配置文件
+
+```text
+%LOCALAPPDATA%\GuiAgent\settings.json
+```
+
+进程环境变量优先级高于文件。HTTP 常驻模式下，**客户端的 `env` 不会传给已运行的服务**，模型参数必须写在这里（或服务启动环境）。
+
+### 6.2 模型参数（BAGENT_*）
+
+| 键 | 说明 |
+|---|---|
+| `BAGENT_DECISION_URL` | 决策模型完整端点（MaaS `/v1/messages`） |
+| `BAGENT_DECISION_MODEL` | 决策模型名，MaaS 用 `common` |
+| `BAGENT_DECISION_APIKEY` | Bearer 模式 key |
+| `BAGENT_DECISION_HW_APPKEY` / `_HW_ID` | 老网关模式；两个都填才生效 |
+| `BAGENT_GROUNDING_URL` | 定位模型端点 |
+| `BAGENT_GROUNDING_MODEL` | 默认 `UI-Venus-2-9B` |
+| `BAGENT_VERIFICATION_URL` | Jev 核查端点 |
+| `BAGENT_VERIFICATION_MODEL` | 默认 `d3-flash` |
+| `BAGENT_CLOUD_AUTHORIZATION` | 云网关 Authorization（含 `bearer `） |
+| `BAGENT_CLOUD_HW_APPKEY` / `_HW_ID` | 云网关 HW 头，成对使用 |
+| `BAGENT_CA_BUNDLE` / `GUI_AGENT_CA_BUNDLE` | 内网 CA PEM；不填用 Windows 证书库 |
+
+鉴权选择：
+
+- 决策：`BAGENT_DECISION_APIKEY` 非空且两个 HW 字段都为空 → Bearer；否则必须给 `X-HW-APPKEY` + `X-HW-ID`。
+- grounding / Jev：必须给 `BAGENT_CLOUD_AUTHORIZATION`；HW 头可选但要成对。
+
+### 6.3 运行参数（GUI_AGENT_*）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `GUI_AGENT_MCP_HOST` / `_PORT` | `127.0.0.1` / `8791` | MCP 监听 |
+| `GUI_AGENT_HOME` | `%LOCALAPPDATA%\GuiAgent` | 数据目录（可用于隔离测试） |
+| `GUI_AGENT_MAX_STEPS` | `40` | 单任务默认步数 |
+| `GUI_AGENT_TASK_TIMEOUT_S` | `1800` | 单任务墙钟 |
+| `GUI_AGENT_BROWSER_MODE` | `persistent` | `persistent` / `isolated` |
+| `GUI_AGENT_BROWSER_PORT` | `9333` | CDP 端口 |
+| `GUI_AGENT_CHROME_PATH` | 自动探测 | Chrome/Edge |
+| `GUI_AGENT_LOG_URL` | `http://10.170.31.148:8003` | 日志服务 |
+| `GUI_AGENT_LOG_DISABLED` | `0` | 1 关闭上传 |
+| `GUI_AGENT_LOG_TOKEN` | 空 | 日志服务 token |
+| `GUI_AGENT_ALLOW_REMOTE` | 未设置 | 设 `1` 才允许非回环监听（无鉴权，慎用） |
+
+### 6.4 安全
+
+- 不要把真实 key 提交到仓库；仓库只放占位符。
+- MCP 默认只监听 `127.0.0.1`。
+- 日志 8003 当前内网开放；需要时加 `--token` 和客户端 `GUI_AGENT_LOG_TOKEN`。
+- Agent 任务不应要求输入/回显密码；需要登录时依赖已保存 profile。
+
+---
+
+## 7. MCP 使用
+
+### 7.1 HTTP（推荐）
+
+```json
+{
+  "mcpServers": {
+    "gui-agent": {
+      "type": "http",
+      "url": "http://127.0.0.1:8791/mcp",
+      "timeout": 300000
+    }
+  }
+}
+```
+
+客户端变体：
+
+- `type: "streamable-http"` 也可以；
+- DSH/Cordis 用 `transport: streamable-http` + `serverUrl`；
+- 必须设置 `NO_PROXY=127.0.0.1,localhost`。
+
+### 7.2 stdio
+
+```json
+{
+  "mcpServers": {
+    "gui-agent": {
+      "type": "stdio",
+      "command": "C:/Users/<user>/AppData/Local/GuiAgent/app/gui-agent.exe",
+      "args": ["--stdio"],
+      "env": {
+        "BAGENT_DECISION_URL": "...",
+        "BAGENT_DECISION_MODEL": "common",
+        "BAGENT_DECISION_APIKEY": "...",
+        "BAGENT_GROUNDING_URL": "...",
+        "BAGENT_VERIFICATION_URL": "...",
+        "BAGENT_CLOUD_AUTHORIZATION": "...",
+        "BAGENT_CLOUD_HW_APPKEY": "...",
+        "BAGENT_CLOUD_HW_ID": "...",
+        "NO_PROXY": "127.0.0.1,localhost"
+      },
+      "timeout": 300000
+    }
+  }
+}
+```
+
+注意：
+
+- `env` 只对 stdio 子进程有效；HTTP 配置里的 `env` 会被忽略。
+- stdio 每个客户端一个进程，多个客户端并发会争 Chrome 端口/profile；生产共享建议 HTTP。
+- `NODE_OPTIONS` 对 Python exe 无效。
+
+### 7.3 工具
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `run_task` | `instruction, max_steps=0, wait_seconds=0, expected_files=None, output_dir=""` | 提交任务；`wait_seconds>0` 最多等 240s |
+| `wait_task` | `task_id, timeout_seconds=240` | 等终态 |
+| `get_task` | `task_id` | 查状态/进度 |
+| `list_tasks` | `limit=10` | 最近任务 + 队列 |
+| `cancel_task` | `task_id=""` | 空 id 取消当前任务（协作式） |
+| `agent_status` | — | 就绪、模型端点、浏览器、队列 |
+| `start_browser_flow` | `raw_user_message, wait_seconds=0` | 兼容旧 browser-agent/v1 |
+| `wait_browser_flow` | `task_id, wait_seconds=240` | 兼容 |
+| `continue_browser_flow` | `raw_user_message="", task_id="", wait_seconds=0` | 有 task_id 恢复；无 task_id 优先最近任务；不会新建空白任务 |
+| `browser_status` | `task_id=""` | 空 id 返回最近任务，不是 idle |
+| `browser_cancel` | `task_id=""` | 兼容 |
+| `browser_bridge_status` | — | 兼容 |
+
+### 7.4 推荐调用方式
+
+```text
+run_task(instruction, output_dir, expected_files)
+  → task_id
+wait_task(task_id, timeout_seconds=240)
+  → 状态
+```
+
+不要：
+
+- 用 `continue_browser_flow` 去“接”一个已经结束的任务；
+- 传 `output_dir` 却不给 `expected_files`（能推断，但不稳）；
+- 用 HTTP 配置里的 `env` 传模型参数；
+- 在任务里写“完成后关闭浏览器”（runner 会移除，但不需要）。
+
+### 7.5 结果语义
+
+```json
+{
+  "task_id": "...",
+  "status": "succeeded",
+  "success": true,
+  "termination_reason": "files_verified",
+  "steps": 10,
+  "answer": "...",
+  "output_dir": "...",
+  "expected_files": ["..."],
+  "resolved_files": ["..."],
+  "missing_files": []
+}
+```
+
+- `status=succeeded` 等价 `success=true`；
+- `status=failed` 时看 `termination_reason` / `error` / `verification`；
+- 文件任务优先看 `resolved_files`，不要只看 `answer`。
+
+---
+
+## 8. 快速验证
+
+### 8.1 直接用源码跑（最快，不打包）
+
+```powershell
+python samples\run_cases.py browser-008 --runner python --max-steps 18 --wait 420
+```
+
+- `--runner python`：`python -m hybrid_agent.exe_main`，改代码立即生效；
+- `--runner exe`：用 `dist\gui-agent\gui-agent.exe`，验证打包产物；
+- `--wait`：单条任务硬超时，到点结束并记录结果。
+
+### 8.2 倒序跑批
+
+```powershell
+$ids = 16..1 | ForEach-Object { "browser-{0:D3}" -f $_ }
+python samples\run_cases.py $ids --runner python --max-steps 18 --wait 420
+```
+
+结果：
+
+- `samples\summary.json` 增量写入；
+- 每条用例的 stdout 有完整 `task_id`；
+- 中央日志看板可按 `run_mode=local` 过滤。
+
+### 8.3 与常驻 MCP 服务隔离测试
+
+常驻服务用 `9333` 和 `%LOCALAPPDATA%\GuiAgent\chrome-profile` 时，测试进程不能再用同一个 profile。
+
+推荐做法（已实测）：
+
+```powershell
+# 1) 停服务，复制一份测试 home（settings + machine + chrome-profile）
+Get-Process gui-agent | Stop-Process -Force
+$src="$env:LOCALAPPDATA\GuiAgent"; $dst="D:\gui_agent_test_home"
+New-Item -ItemType Directory -Force $dst | Out-Null
+Copy-Item "$src\settings.json" "$dst\settings.json" -Force
+Copy-Item "$src\machine.json" "$dst\machine.json" -Force
+xcopy "$src\chrome-profile" "$dst\chrome-profile" /E /I /Y /Q
+
+# 2) 重启生产服务
+wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
+
+# 3) 测试用独立 home/端口
+$env:GUI_AGENT_HOME="D:\gui_agent_test_home"
+$env:GUI_AGENT_BROWSER_PORT="9340"
+$ids = 16..1 | ForEach-Object { "browser-{0:D3}" -f $_ }
+python samples\run_cases.py $ids --runner python --max-steps 18 --wait 420
+```
+
+这样生产 MCP 用 9333，测试用 9340，互不抢 profile。
+
+### 8.4 样例与当前已知结果
+
+| 用例 | 结果 | 说明 |
+|---|---|---|
+| browser-018 iBuy 多 PO | ✅ | 导出浮层修复后 10 步 / 232s |
+| browser-017 iBuy 单 PO | ✅ | 修复后成功 |
+| browser-023 ePLUS 单行 | ✅ | 跳过前已跑通 |
+| browser-008 稼先 4 附件 | ✅ | 4/4，直接落 output |
+| browser-028 / 027 MetaERP | ⏭ 权限 | 零信任登录/页面不可观察 |
+| browser-024 / 022 ePlus | ⏭ 权限 | ePlus 域名无权限 |
+| browser-021 / 020 / 019 eISDP | ⏭ 权限 | eISDP 无权限 |
+| browser-025 / 026 ESDP | ⏱ 超时 | 420s 内未完成导出/下载 |
+| browser-016～001 | 继续验证 | 见 `samples/summary.json` |
+
+### 8.5 加一条新用例
+
+1. 在仓库根目录 `cases.json` 增加：用例编号、名称、`prompt.txt`、`expected_files`；
+2. 运行：
+   ```powershell
+   python samples\run_cases.py browser-0xx --runner python --max-steps 18 --wait 420
+   ```
+3. 看 `samples\browser-0xx\summary.json` 和中央日志。
+
+### 8.6 测试套件
+
+```powershell
+python -m pytest tests -q
+```
+
+当前 48 项通过。覆盖：全端点请求、日志服务、上传器、CLI shell、产物验收、导出浮层、MCP 任务、契约推断等。
+
+---
+
+## 9. 日志中心
+
+### 9.1 架构
+
+```text
+gui-agent（每台机器）
+  ├─ events.jsonl（本地完整轨迹）
+  └─ RemoteLogUploader
+        ├─ POST /api/v1/ingest                 机器 + 任务 + 事件批量
+        └─ POST /api/v1/images                 截图原始字节（头参数）
+                     │
+                     ▼
+        10.170.31.148:8003（EulerOS + systemd）
+        ├─ SQLite /data/gui_agent_logs/data/logs.db
+        ├─ 图片   /data/gui_agent_logs/data/images/<machine>/<task>/
+        └─ 看板   http://10.170.31.148:8003/
+```
+
+### 9.2 上传接口（只有两个）
+
+**事件批量**
+
+```http
+POST /api/v1/ingest
+Content-Type: application/json
+X-Log-Token: <可选>
+
+{
+  "machine": {"machine_id": "...", "name": "...", "user": "...", "os": "...", "version": "1.0.0"},
+  "task": {
+    "task_id": "...", "run_id": "...", "instruction": "...",
+    "status": "running", "success": null, "answer": "",
+    "steps": 0, "model": "common", "exe_version": "1.0.0",
+    "run_mode": "production", "started_at": 0, "updated_at": 0,
+    "meta": {}
+  },
+  "events": [{"event_id": "...", "event_type": "...", "...": "..."}]
+}
+```
+
+- 按 `event_id` 幂等；
+- 单次 body 上限 32 MB；
+- 必须带 `Content-Length`，不要 chunked。
+
+**截图**
+
+```http
+POST /api/v1/images
+Content-Type: application/octet-stream
+X-Machine-Id: <machine_id>
+X-Task-Id: <task_id>
+X-Image-Id: <sha.png>
+X-Log-Token: <可选>
+
+<PNG/JPG 原始字节>
+```
+
+- 单张上限 16 MB；
+- 按 `(machine_id, task_id, image_id)` 幂等；
+- 兼容 query 和旧路径，但 exe 只用上面这种。
+
+### 9.3 查看/查询接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/health` | 健康 + 版本 |
+| GET | `/api/v1/machines` | 机器列表 |
+| GET | `/api/v1/tasks?machine_id=&status=&q=&limit=&offset=` | 任务列表 |
+| GET | `/api/v1/tasks/{task_id}?step=&limit=&include_raw=0` | 详情 + 事件；默认不带 raw |
+| GET | `/api/v1/tasks/{task_id}/events/{event_id}` | 单条原始事件（展开时按需取） |
+| GET | `/api/v1/images/...` | 截图 |
+| GET | `/` | 看板 |
+
+### 9.4 看板能力
+
+- 任务卡片：机器、状态、步数、`exe 1.0.0`、`本地测试`/`用户任务`；
+- 详情：步骤、中文说明、动作/状态、截图、模型输入/输出按钮；
+- 说明列固定宽度、两行截断；
+- 自动刷新保留展开行/滚动位置；事件数不变不重排；
+- 原始 JSON 按需加载，避免大任务卡顿；
+- `/` 返回 `Cache-Control: no-store`，升级后刷新即可看到新版。
+
+### 9.5 部署（服务器）
+
+```bash
+mkdir -p /data/gui_agent_logs/server /data/gui_agent_logs/data
+# 上传 agent_log_server.py、viewer.html 到 server/
+systemctl daemon-reload
+systemctl enable --now gui-agent-logs
+systemctl status gui-agent-logs
+```
+
+`/etc/systemd/system/gui-agent-logs.service`：
+
+```ini
+[Unit]
+Description=GUI Agent Central Log Service
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/data/gui_agent_logs/server
+ExecStart=/usr/bin/python3 /data/gui_agent_logs/server/agent_log_server.py \
+  --host 0.0.0.0 --port 8003 --data /data/gui_agent_logs/data
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+```
+
+部署脚本（本机开发用）通过 SFTP 上传 `agent_log_server.py` + `viewer.html`，重启 `gui-agent-logs`。
+
+### 9.6 清空日志
+
+```bash
+systemctl stop gui-agent-logs
+rm -f /data/gui_agent_logs/data/logs.db /data/gui_agent_logs/data/logs.db-wal /data/gui_agent_logs/data/logs.db-shm
+rm -rf /data/gui_agent_logs/data/images
+systemctl start gui-agent-logs
+```
+
+### 9.7 鉴权与安全
+
+当前 8003 内网开放。需要收紧：
+
+```bash
+# systemd ExecStart 末尾加 --token <secret>
+# 客户端 settings.json 加 "GUI_AGENT_LOG_TOKEN": "<secret>"
+```
+
+---
+
+## 10. 稳定性与已知问题
+
+### 10.1 已验证修复
+
+| 问题 | 修复 |
+|---|---|
+| 截图为纯白 | Chrome 抗遮挡/后台节流参数；新截图亮度正常 |
+| 完成后关闭浏览器导致 Alt+F4 循环 | runner 移除句尾关闭从句 |
+| 下载落在日期子目录 | 固定 `output_dir` 时 flat，不加日期 |
+| 第 4 个附件下载没完成就结束 | 结束后等 expected_files 最多 20s |
+| 导出浮层“导出查询”被当“确定” | 识别浮层，禁止点确定，引导点导出查询/我的导出 |
+| 附件图标不在 AX 被强求 DOM ref | 附件目标允许视觉定位 |
+| `if not exist ... && copy` 目录已存在跳过 copy | cmd 规范化 + shell 字符串执行 |
+| 大页面 AX 超预算中止 | 提高 MCP 上下文预算 |
+| 文件生成但 completion_inconclusive | 从指令推断 output_dir/expected_files |
+| 旧文件被当成本次成果 | 记录 baseline，未变化判 artifact_stale |
+| `browser_status()` 空 id 返回 idle | 返回最近任务 |
+| `continue_browser_flow()` 无 id 新建空白任务 | 恢复最近任务或返回 no_running_task |
+| 日志详情大任务卡顿 | 默认不返回 raw，按需取单事件 |
+
+### 10.2 当前阻塞/限制
+
+- **权限/零信任**：MetaERP 028/027、ePlus 024/022、eISDP 021/020/019；按要求跳过。
+- **ESDP 025/026**：不是权限，是导出链路超过 420s，需要更长预算或专用轮询。
+- **一次一个任务**：Agent 和浏览器会话不可重入；并发会排队。
+- **persistent profile 独占**：测试必须用独立 home/端口，否则报端口/profile 占用。
+- **取消是协作式**：已发出的动作不回滚。
+- **MCP 无内置鉴权**：只监听回环；跨机必须加 `GUI_AGENT_ALLOW_REMOTE=1` 并自行加防护。
+- **日志 8003 内网开放**：按需加 token。
+
+### 10.3 常见排障
+
+| 现象 | 处理 |
+|---|---|
+| MCP 初始化 504/代理页 | `NO_PROXY=127.0.0.1,localhost` |
+| `--status` 返回 2 | 服务没起，看 `%LOCALAPPDATA%\GuiAgent\logs\gui-agent.log` |
+| `/health ok:false` | 看 `config.errors`：缺 URL/凭证，或 URL 协议不对 |
+| 证书 `CERTIFICATE_VERIFY_FAILED` | 内网 CA 进 Windows 证书库，或设 `BAGENT_CA_BUNDLE` |
+| 端口 9333 被占 | 换 `GUI_AGENT_BROWSER_PORT`；不要指向日常 Chrome |
+| 固定浏览器端口/profile 占用 | 停常驻服务，或使用独立 `GUI_AGENT_HOME` + 端口 |
+| 任务一直 queued | 前一个任务在跑；`list_tasks` / `cancel_task` |
+| 文件任务 failed | 看 `termination_reason`；补 `expected_files` / 清理旧产物 |
+| 截图缺失 | 看事件 `screenshot_url`；确认 Chrome 未被遮挡/崩溃 |
+| 需要每一步 | `runs\<run_id>\events.jsonl` + 日志看板 |
+
+---
+
+## 11. 运维命令
+
+```powershell
+# 健康
+Invoke-WebRequest http://127.0.0.1:8791/health -UseBasicParsing
+
+# 状态
+& "$env:LOCALAPPDATA\GuiAgent\app\gui-agent.exe" --status --port 8791
+
+# 自检
+& "$env:LOCALAPPDATA\GuiAgent\app\gui-agent.exe" --self-check
+
+# 看日志
+Get-Content "$env:LOCALAPPDATA\GuiAgent\logs\gui-agent.log" -Tail 100
+
+# 重启
+Get-Process gui-agent | Stop-Process -Force
+wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
+
+# 清理测试 home
+Remove-Item D:\gui_agent_test_home -Recurse -Force
+```
+
+升级：
+
+```powershell
+python -m PyInstaller --noconfirm --clean packaging\gui_agent.spec
+xcopy dist\gui-agent "$env:LOCALAPPDATA\GuiAgent\app" /E /I /Y
+Get-Process gui-agent | Stop-Process -Force
+wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
+```
+
+---
+
+## 12. 交接检查清单
+
+接手后按顺序确认：
+
+1. `git log -1` 是否是最新提交；
+2. `/health` 是否 `ok=true`，`version=1.0.0`；
+3. `settings.json` 的 `BAGENT_*` 是否齐全（不要打印 key 到日志）；
+4. `agent_status` 的 decision/grounding/verification 是否 ready；
+5. 跑一条最小任务验证 MCP；
+6. 跑一条文件任务验证 `expected_files`；
+7. 看日志看板是否有本次任务、截图、模型 IO；
+8. 再跑倒序样例，记录权限/失败/拖沓。
+
+---
+
+## 13. 相关文档
+
+- 引擎与动作细节：[`hybrid_agent/README.md`](hybrid_agent/README.md)
+- exe 构建/安装/环境变量：[`packaging/README.md`](packaging/README.md)
+- 日志服务接口/部署：[`log_server/README.md`](log_server/README.md)
+- 样例跑批：[`samples/README.md`](samples/README.md)
+- 倒序验证问题记录：[`samples/reverse-run-notes.md`](samples/reverse-run-notes.md)
+
+---
+
+## 14. 设计取舍（为什么这样）
+
+- **MCP 只做入口，不把模型密钥放协议里**：密钥在服务端配置，客户端只连本地回环。
+- **单任务串行**：浏览器会话、CDP、persistent profile 都不是并发安全的；串行比“看起来快”更重要。
+- **文件验收优先于模型自述**：模型说完成不算，文件存在且是本次新产物才算。
+- **契约可显式传，也可从指令推断**：降低调用方负担，但推断只覆盖“目录 + 最终文件名”明确的场景。
+- **日志上传 best-effort**：服务不可达不阻塞任务，本地 events.jsonl 始终完整。
+- **测试与生产隔离 profile**：避免验证任务和用户任务抢 Chrome/profile。
