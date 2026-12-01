@@ -493,15 +493,24 @@ class Pipeline:
                 result.screenshots[step_no] = state.obs.screenshot
             try:
                 messages = self.build_input(state)
-            except (ObservationIncompleteError, ImageEncodingError):
-                state.obs = self._observe()
-                state.screenshot_history[-1] = state.obs.screenshot
-                try:
-                    messages = self.build_input(state)
-                except (ObservationIncompleteError, ImageEncodingError) as exc:
+            except (ObservationIncompleteError, ImageEncodingError) as first_exc:
+                # 截图/AX 偶发采集失败：重试几次再放弃，避免 2 步就中止整条任务。
+                messages = None
+                last_exc = first_exc
+                for attempt in range(4):
+                    time.sleep(0.8 * (attempt + 1))
+                    state.obs = self._observe()
+                    state.screenshot_history[-1] = state.obs.screenshot
+                    try:
+                        messages = self.build_input(state)
+                        break
+                    except (ObservationIncompleteError, ImageEncodingError) as exc:
+                        last_exc = exc
+                if messages is None:
                     result.termination_reason = "observation_unavailable"
-                    result.final_answer = "当前观察不完整，已停止操作并保存采集记录：" + str(exc)[:180]
-                    self._publish_diagnostic('observation_unavailable', reason=str(exc)[:300])
+                    result.final_answer = ("当前观察不完整，已停止操作并保存采集记录："
+                                           + str(last_exc)[:180])
+                    self._publish_diagnostic('observation_unavailable', reason=str(last_exc)[:300])
                     self.completion.observe(None)
                     break
             except ContextBudgetError:
@@ -1065,6 +1074,11 @@ class Pipeline:
             visual_target = (profile.get('mode') == 'gui' and profile.get('source') == 'jev'
                              and action.action in {'click', 'double_click', 'right_click', 'type', 'drag_and_drop'}
                              and not action.args.get('target_ref') and not action.args.get('element_id'))
+            if visual_target and state.obs is not None:
+                # 菜单项等 AX 里有唯一精确文本时，优先 DOM，不让视觉定位失败空转。
+                matcher = getattr(self.env, '_strict_text_ref', None)
+                if callable(matcher) and matcher(state.obs, str(action.args.get('target') or '')):
+                    visual_target = False
             state.route = None if visual_target else self.env.route_action(action, state.obs)
         except Exception:  # noqa: BLE001
             state.route = None

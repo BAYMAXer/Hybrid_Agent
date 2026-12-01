@@ -319,6 +319,18 @@ class WindowsEnvironment(Environment):
         # let screenshot grounding choose the card while explicit refs still work.
         selected_mode = ((obs.info or {}).get('decision_mode') or {}).get('mode')
         target = str(action.args.get("target") or "")
+        # 菜单项常带图标字体私用区字符，名字归一化后仍是唯一精确匹配；不区分
+        # browser_gui/dom，先尝试直接路由，避免把“导出”误交给视觉 grounding。
+        if target and action.action in {"click", "double_click", "right_click", "type"}:
+            ref = self._strict_text_ref(obs, target)
+            if ref:
+                action.args["target_ref"] = ref
+                try:
+                    route = session.route(action, obs)
+                except Exception:  # noqa: BLE001
+                    route = None
+                if route is not None:
+                    return route
         if ((selected_mode == 'gui' or (selected_mode is None and observation_scene(obs).get("mode") == "browser_gui"))
                 and action.action in {"click", "double_click", "right_click"}):
             # 菜单项（role=menuitem）常带图标字体私用区字符，名字仍可精确匹配。
@@ -363,14 +375,21 @@ class WindowsEnvironment(Environment):
         wanted = normalize(target)
         if not wanted:
             return None
-        matches = set()
+        matches = {}
         for block in getattr(obs, 'context', None) or []:
             if not isinstance(block, dict) or block.get('kind') != 'browser_ax':
                 continue
             for node in block.get('nodes') or []:
                 if node.get('direct') and node.get('ref') and normalize(node.get('name')) == wanted:
-                    matches.add(str(node['ref']))
-        return matches.pop() if len(matches) == 1 else None
+                    matches[str(node['ref'])] = str(node.get('role') or '').lower()
+        if len(matches) == 1:
+            return next(iter(matches))
+        # 同名节点可能有多个（菜单项 + 内部 StaticText）；优先可交互角色。
+        for role in ('menuitem', 'button', 'link', 'tab', 'option'):
+            refs = [ref for ref, value in matches.items() if value == role]
+            if len(refs) == 1:
+                return refs[0]
+        return None
 
     @staticmethod
     def _route_identity(obs):
