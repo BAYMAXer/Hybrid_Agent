@@ -111,6 +111,9 @@ $exe = "$env:LOCALAPPDATA\GuiAgent\app\gui-agent.exe"
 | `GUI_AGENT_BROWSER_PORT` | `9333` | 本机 CDP 调试端口 |
 | `GUI_AGENT_CHROME_PATH` | 自动探测 | Chrome/Edge 可执行文件 |
 | `GUI_AGENT_ALLOW_REMOTE` | — | 设 `1` 才允许监听非回环地址（无内置鉴权，谨慎） |
+| `GUI_AGENT_LOG_URL` | `http://10.170.31.148:8003` | 中央日志服务地址；每个任务自动上报事件和截图 |
+| `GUI_AGENT_LOG_DISABLED` | `0` | 设 `1` 关闭日志上传（本地 events.jsonl 仍保留） |
+| `GUI_AGENT_LOG_TOKEN` | 空 | 日志服务启用 token 时填写 |
 
 鉴权规则（与 Node 版 MCP 桥一致）：
 
@@ -207,7 +210,23 @@ powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData  # �
 `settings.json`、`chrome-profile`、`runs`、`logs` 都在 `%LOCALAPPDATA%\GuiAgent\` 下，
 不随程序目录删除。
 
-## 8. 已知限制
+## 8. 日志上传
+
+exe 默认把每个任务的事件和截图增量上传到 **http://10.170.31.148:8003**，
+查看页同地址：
+
+- 上传接口只有两个：`POST /api/v1/ingest`（事件批量 + 机器/任务元数据）、
+  `POST /api/v1/images/{machine_id}/{task_id}/{image_id}`（截图）；
+- 每个任务有唯一 `task_id`，每台机器有稳定 `machine_id`（`%LOCALAPPDATA%\GuiAgent\machine.json`），
+  查看页能按“机器 → 任务 → 步骤”筛选；
+- 事件保留完整原始 JSON，并抽出 `step/action/status/actor_role/截图`；
+- 上传在后台线程，服务不可达只记 WARNING，不影响任务；本地 `runs\<run_id>\events.jsonl`
+  与 `assets/` 始终保留。
+
+配置：`GUI_AGENT_LOG_URL`、`GUI_AGENT_LOG_DISABLED`、`GUI_AGENT_LOG_TOKEN`。
+服务端部署与接口说明见 [log_server/README.md](../log_server/README.md)。
+
+## 9. 已知限制
 
 - 一个用户同一时刻只跑一个任务（Agent 与浏览器会话不可重入）。
 - 取消是协作式的：在下一个决策步前生效，已发出的动作不回滚。

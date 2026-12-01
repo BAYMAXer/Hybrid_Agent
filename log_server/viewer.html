@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GUI Agent 日志中心</title>
+<style>
+  :root { --bg:#0f1420; --panel:#171e2e; --panel2:#1e2739; --line:#2a3448; --text:#dbe3f0;
+          --muted:#8b98ad; --accent:#4da3ff; --ok:#36c98f; --warn:#f2b344; --bad:#ef6461; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+         background:var(--bg); color:var(--text); height:100vh; overflow:hidden; }
+  header { height:52px; display:flex; align-items:center; gap:16px; padding:0 18px;
+           background:var(--panel); border-bottom:1px solid var(--line); }
+  header h1 { font-size:15px; margin:0; font-weight:600; letter-spacing:.5px; }
+  header .sub { color:var(--muted); font-size:12px; }
+  header .right { margin-left:auto; color:var(--muted); font-size:12px; }
+  #app { display:flex; height:calc(100vh - 52px); }
+  aside { width:340px; min-width:280px; background:var(--panel); border-right:1px solid var(--line);
+          display:flex; flex-direction:column; }
+  .filters { padding:10px; display:flex; flex-direction:column; gap:6px; border-bottom:1px solid var(--line); }
+  input, select, button { background:var(--panel2); color:var(--text); border:1px solid var(--line);
+          border-radius:6px; padding:6px 8px; font:inherit; outline:none; }
+  input:focus, select:focus { border-color:var(--accent); }
+  .row { display:flex; gap:6px; }
+  .row > * { flex:1; min-width:0; }
+  #taskList { overflow:auto; flex:1; padding:6px; }
+  .task { padding:9px 10px; border:1px solid transparent; border-radius:8px; cursor:pointer; margin-bottom:4px; }
+  .task:hover { background:var(--panel2); }
+  .task.active { background:#1b2a44; border-color:#2f5f9e; }
+  .task .t1 { display:flex; gap:8px; align-items:center; }
+  .task .id { font:11px/1.4 ui-monospace,Consolas,monospace; color:var(--muted); }
+  .task .name { font-weight:600; font-size:12px; }
+  .task .ins { color:var(--muted); font-size:12px; margin-top:3px; display:-webkit-box;
+               -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .badge { font-size:11px; padding:1px 7px; border-radius:10px; background:#2a3448; color:var(--muted); white-space:nowrap; }
+  .badge.running { background:#123a5c; color:#7cc4ff; }
+  .badge.succeeded { background:#123a2c; color:var(--ok); }
+  .badge.failed { background:#3c1c1f; color:var(--bad); }
+  .badge.cancelled { background:#3a3320; color:var(--warn); }
+  main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #detailHead { padding:12px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
+  #detailHead h2 { margin:0 0 6px; font-size:15px; }
+  #detailHead .meta { color:var(--muted); font-size:12px; display:flex; gap:14px; flex-wrap:wrap; }
+  #detailHead .ins { margin-top:6px; color:#b9c6da; }
+  #toolbar { padding:8px 16px; display:flex; gap:8px; align-items:center; border-bottom:1px solid var(--line); }
+  #toolbar .count { color:var(--muted); margin-left:auto; }
+  #events { flex:1; overflow:auto; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { position:sticky; top:0; background:var(--panel2); color:var(--muted); font-weight:500; font-size:11px; z-index:1; }
+  tr.ev:hover { background:#1a2334; cursor:pointer; }
+  tr.ev.open { background:#17243a; }
+  td.step { font:12px ui-monospace,Consolas,monospace; color:#9db4d6; width:52px; }
+  td.type { font:12px ui-monospace,Consolas,monospace; color:#a9b7cc; white-space:nowrap; }
+  .st { font-size:11px; padding:1px 6px; border-radius:8px; background:#2a3448; }
+  .st.passed, .st.executed, .st.succeeded { color:var(--ok); }
+  .st.failed, .st.rejected, .st.error { color:var(--bad); }
+  .st.pending, .st.running, .st.uncertain, .st.unknown { color:var(--warn); }
+  .shot { width:132px; height:82px; object-fit:cover; border:1px solid var(--line); border-radius:4px; display:block; }
+  .raw { white-space:pre-wrap; word-break:break-all; font:11px/1.45 ui-monospace,Consolas,monospace;
+         color:#9fb0c8; background:#0d1320; border:1px solid var(--line); border-radius:6px;
+         padding:8px; max-height:340px; overflow:auto; }
+  .empty { color:var(--muted); padding:40px; text-align:center; }
+  #modal { position:fixed; inset:0; background:rgba(0,0,0,.82); display:none; align-items:center;
+           justify-content:center; z-index:20; padding:24px; }
+  #modal img { max-width:94vw; max-height:92vh; box-shadow:0 8px 40px #000; }
+  #modal .close { position:absolute; top:14px; right:20px; font-size:28px; color:#fff; cursor:pointer; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>GUI Agent 日志中心</h1>
+  <span class="sub">用户任务 · 步骤 · 截图 · 模型调用</span>
+  <span class="right" id="clock"></span>
+</header>
+<div id="app">
+  <aside>
+    <div class="filters">
+      <div class="row">
+        <select id="machineSel"><option value="">全部机器</option></select>
+        <select id="statusSel">
+          <option value="">全部状态</option>
+          <option value="running">running</option>
+          <option value="succeeded">succeeded</option>
+          <option value="failed">failed</option>
+          <option value="cancelled">cancelled</option>
+        </select>
+      </div>
+      <input id="search" placeholder="搜索任务 ID / 指令 / 机器">
+    </div>
+    <div id="taskList"><div class="empty">暂无任务</div></div>
+  </aside>
+  <main>
+    <div id="detailHead"><div class="empty">从左侧选择一条任务</div></div>
+    <div id="toolbar" style="display:none">
+      <select id="typeSel"><option value="">全部事件</option></select>
+      <select id="stepSel"><option value="">全部步骤</option></select>
+      <span class="count" id="eventCount"></span>
+    </div>
+    <div id="events"></div>
+  </main>
+</div>
+<div id="modal"><span class="close" onclick="closeModal()">×</span><img id="modalImg" alt=""></div>
+<script>
+const $ = id => document.getElementById(id);
+let machines = [], tasks = [], current = null, events = [], openRow = null;
+let machineId = "", status = "", query = "";
+
+function fmtTime(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ` +
+         `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function esc(v) {
+  return String(v == null ? "" : v).replace(/[&<>"']/g, c => (
+    {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function badge(text) {
+  const cls = ["running","succeeded","failed","cancelled"].includes(text) ? text : "";
+  return `<span class="badge ${cls}">${esc(text || "unknown")}</span>`;
+}
+async function api(path) {
+  const r = await fetch(path, {cache: "no-store"});
+  if (!r.ok) throw new Error(`${r.status} ${path}`);
+  return await r.json();
+}
+async function loadMachines() {
+  machines = (await api("/api/v1/machines")).machines || [];
+  const sel = $("machineSel"), old = sel.value;
+  sel.innerHTML = `<option value="">全部机器</option>` + machines.map(m =>
+    `<option value="${esc(m.machine_id)}">${esc(m.name || m.machine_id)} · ${esc(m.user || "")} (${m.tasks})</option>`
+  ).join("");
+  sel.value = old;
+}
+async function loadTasks() {
+  const qs = new URLSearchParams({limit: "100"});
+  if (machineId) qs.set("machine_id", machineId);
+  if (status) qs.set("status", status);
+  if (query) qs.set("q", query);
+  tasks = (await api("/api/v1/tasks?" + qs)).tasks || [];
+  const list = $("taskList");
+  if (!tasks.length) { list.innerHTML = `<div class="empty">暂无任务</div>`; return; }
+  list.innerHTML = tasks.map(t => `
+    <div class="task ${current === t.task_id ? "active" : ""}" data-id="${esc(t.task_id)}">
+      <div class="t1"><span class="name">${esc(t.machine_name || t.machine_id)}</span>
+        ${badge(t.status)}</div>
+      <div class="id">${esc(t.task_id)} · ${t.steps || 0} 步 · ${fmtTime(t.started_at)}</div>
+      <div class="ins">${esc(t.instruction || "")}</div>
+    </div>`).join("");
+  list.querySelectorAll(".task").forEach(el => el.onclick = () => selectTask(el.dataset.id));
+}
+async function selectTask(taskId) {
+  current = taskId;
+  document.querySelectorAll(".task").forEach(el =>
+    el.classList.toggle("active", el.dataset.id === taskId));
+  const t = await api("/api/v1/tasks/" + encodeURIComponent(taskId));
+  renderHead(t);
+  events = t.events || [];
+  renderFilters(t);
+  renderEvents();
+}
+function renderHead(t) {
+  const dur = t.updated_at && t.started_at ? Math.round(t.updated_at - t.started_at) : "";
+  $("detailHead").innerHTML = `
+    <h2>${esc(t.machine_name || t.machine_id)} / ${esc(t.task_id)} ${badge(t.status)}</h2>
+    <div class="meta">
+      <span>机器：${esc(t.machine_name || "")} (${esc(t.machine_id)})</span>
+      <span>用户：${esc(t.machine_user || "")}</span>
+      <span>run：${esc(t.run_id || "")}</span>
+      <span>步数：${t.steps || 0}</span>
+      <span>耗时：${dur ? dur + "s" : "-"}</span>
+      <span>模型：${esc(t.model || "")}</span>
+      <span>事件：${t.event_count || events.length}</span>
+      <span>开始：${fmtTime(t.started_at)}</span>
+    </div>
+    <div class="ins">${esc(t.instruction || "")}</div>
+    ${t.answer ? `<div class="ins">结果：${esc(t.answer)}</div>` : ""}`;
+  $("toolbar").style.display = "flex";
+}
+function renderFilters(t) {
+  const types = [...new Set(events.map(e => e.type).filter(Boolean))].sort();
+  $("typeSel").innerHTML = `<option value="">全部事件</option>` +
+    types.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
+  const steps = [...new Set(events.map(e => e.step).filter(x => x != null))].sort((a,b)=>a-b);
+  $("stepSel").innerHTML = `<option value="">全部步骤</option>` +
+    steps.map(x => `<option value="${x}">步骤 ${x}</option>`).join("");
+  $("typeSel").value = "";
+  $("stepSel").value = "";
+}
+function renderEvents() {
+  const type = $("typeSel").value, step = $("stepSel").value;
+  const rows = events.filter(e => (!type || e.type === type) &&
+                                  (!step || String(e.step) === step));
+  $("eventCount").textContent = `${rows.length} / ${events.length} 事件`;
+  const box = $("events");
+  if (!rows.length) { box.innerHTML = `<div class="empty">没有匹配的事件</div>`; return; }
+  box.innerHTML = `<table><thead><tr>
+      <th>步</th><th>时间</th><th>事件</th><th>动作/状态</th><th>截图</th><th>详情</th>
+    </tr></thead><tbody>` + rows.map(e => `
+      <tr class="ev" data-id="${esc(e.event_id)}">
+        <td class="step">${e.step == null ? "" : e.step}</td>
+        <td style="white-space:nowrap;color:#8b98ad">${fmtTime(e.ts)}</td>
+        <td class="type">${esc(e.type)}</td>
+        <td>${e.action ? `<b>${esc(e.action)}</b>` : ""}
+            ${e.status ? `<span class="st ${esc(e.status)}">${esc(e.status)}</span>` : ""}
+            ${e.error ? `<div style="color:#ef6461">${esc(e.error)}</div>` : ""}</td>
+        <td>${e.screenshot_url ? `<img class="shot" loading="lazy" src="${esc(e.screenshot_url)}" onclick="event.stopPropagation();openModal(this.src)">` : ""}</td>
+        <td style="color:#8b98ad;font-size:11px">${esc(e.actor_role || e.source || "")}
+            ${e.parent_decision_id ? `<div>${esc(e.parent_decision_id)}</div>` : ""}</td>
+      </tr>`).join("") + `</tbody></table>`;
+  box.querySelectorAll("tr.ev").forEach(tr => tr.onclick = () => toggleRow(tr));
+}
+function toggleRow(tr) {
+  const event = events.find(e => e.event_id === tr.dataset.id);
+  if (!event) return;
+  if (tr.classList.contains("open")) {
+    const next = tr.nextElementSibling;
+    if (next && next.classList.contains("detail")) next.remove();
+    tr.classList.remove("open");
+    return;
+  }
+  tr.classList.add("open");
+  const detail = document.createElement("tr");
+  detail.className = "detail";
+  detail.innerHTML = `<td colspan="6"><div class="raw">${esc(JSON.stringify(event.raw, null, 2))}</div></td>`;
+  tr.after(detail);
+}
+function openModal(src) { $("modalImg").src = src; $("modal").style.display = "flex"; }
+function closeModal() { $("modal").style.display = "none"; $("modalImg").src = ""; }
+$("modal").onclick = e => { if (e.target.id === "modal") closeModal(); };
+$("machineSel").onchange = e => { machineId = e.target.value; loadTasks(); };
+$("statusSel").onchange = e => { status = e.target.value; loadTasks(); };
+let searchTimer;
+$("search").oninput = e => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { query = e.target.value.trim(); loadTasks(); }, 250);
+};
+$("typeSel").onchange = renderEvents;
+$("stepSel").onchange = renderEvents;
+setInterval(() => { $("clock").textContent = fmtTime(Date.now()/1000); }, 1000);
+async function refresh() {
+  try {
+    await loadMachines();
+    await loadTasks();
+    if (current) {
+      const t = await api("/api/v1/tasks/" + encodeURIComponent(current));
+      events = t.events || [];
+      renderHead(t);
+      renderFilters(t);
+      renderEvents();
+    }
+  } catch (err) { /* 服务重启时静默重试 */ }
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

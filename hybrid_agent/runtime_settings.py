@@ -37,6 +37,7 @@ DEFAULT_TASK_TIMEOUT_S = 1800.0
 DEFAULT_MCP_HOST = "127.0.0.1"
 DEFAULT_MCP_PORT = 8791
 DEFAULT_BROWSER_PORT = 9333
+DEFAULT_LOG_URL = "http://10.170.31.148:8003"
 _BOOL_FALSE = {"0", "false", "no", "off", ""}
 
 
@@ -193,6 +194,9 @@ class RuntimeSettings:
     browser_mode: str = "persistent"
     chrome_path: str = ""
     verify: Any = True
+    log_url: str = DEFAULT_LOG_URL
+    log_token: str = ""
+    log_disabled: bool = False
 
     @property
     def ready(self) -> bool:
@@ -216,6 +220,7 @@ class RuntimeSettings:
             "task_timeout_s": self.task_timeout_s,
             "browser": {"port": self.browser_port, "mode": self.browser_mode},
             "data_dir": str(self.data_dir),
+            "log_upload": {"url": self.log_url, "enabled": not self.log_disabled},
         }
 
 
@@ -236,6 +241,11 @@ def load_runtime_settings(env: Optional[Mapping[str, str]] = None) -> RuntimeSet
         raise ValueError("GUI_AGENT_BROWSER_MODE 只能是 persistent 或 isolated")
     settings.chrome_path = _text(values, "GUI_AGENT_CHROME_PATH")
     settings.verify = _ca_bundle(values)
+    settings.log_url = (_text(values, "GUI_AGENT_LOG_URL", DEFAULT_LOG_URL)
+                        or DEFAULT_LOG_URL).rstrip("/")
+    settings.log_token = _text(values, "GUI_AGENT_LOG_TOKEN")
+    settings.log_disabled = _text(values, "GUI_AGENT_LOG_DISABLED").lower() in {
+        "1", "true", "yes", "on"}
 
     errors: list[str] = []
 

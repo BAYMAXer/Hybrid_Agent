@@ -1,0 +1,253 @@
+"""把本机任务事件增量上传到中央日志服务（默认 10.170.31.148:8003）。
+
+只上传两类数据，接口很少：
+- ``POST /api/v1/ingest``：机器/任务元数据 + 事件批量；
+- ``POST /api/v1/images/...``：截图原始字节。
+
+上传在后台线程完成，不阻塞智能体；服务不可达时保留本地 ``events.jsonl`` 并重试，
+不会因为日志失败影响任务本身。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import platform
+import socket
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from urllib.parse import quote
+
+import httpx
+
+from .config import CONFIG_DIR
+
+LOG = logging.getLogger("gui_agent.remote_logs")
+DEFAULT_LOG_URL = "http://10.170.31.148:8003"
+ASSET_PREFIX = "assets/"
+
+
+@dataclass
+class MachineIdentity:
+    machine_id: str
+    name: str
+    user: str
+    os: str
+    version: str
+
+
+def _version() -> str:
+    try:
+        return (CONFIG_DIR.parent / "VERSION").read_text(encoding="utf-8").strip() or "0.2.0"
+    except OSError:
+        return "0.2.0"
+
+
+def machine_identity(data_dir: Path) -> MachineIdentity:
+    """每个安装一份稳定 machine_id，重启/升级后不变。"""
+    path = Path(data_dir) / "machine.json"
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("machine_id"):
+                return MachineIdentity(**{key: str(data.get(key, ""))
+                                          for key in ("machine_id", "name", "user", "os", "version")})
+        except (OSError, ValueError, TypeError):
+            pass
+    identity = MachineIdentity(
+        machine_id=uuid.uuid4().hex,
+        name=socket.gethostname() or "unknown",
+        user=os.environ.get("USERNAME") or os.environ.get("USER") or "",
+        os="%s %s" % (platform.system(), platform.release()),
+        version=_version(),
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(asdict(identity), ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, path)
+    return identity
+
+
+class RemoteLogUploader:
+    def __init__(self, *, url: str, token: str, machine: MachineIdentity,
+                 task: Dict[str, Any], event_path: Path,
+                 interval: float = 2.0, batch_size: int = 30):
+        self.url = url.rstrip("/")
+        self.token = token
+        self.machine = machine
+        self.task = dict(task)
+        self.event_path = Path(event_path)
+        self.assets_dir = self.event_path.parent / "assets"
+        self.interval = interval
+        self.batch_size = batch_size
+        self._offset = 0
+        self._seq = 0
+        self._batch: List[Dict[str, Any]] = []
+        self._images: List[str] = []
+        self._sent_images = set()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="gui-agent-logs", daemon=True)
+        self._client = httpx.Client(trust_env=False, timeout=15)
+        self._warned = False
+        self._meta_sent = False
+        self._meta_next = 0.0
+
+    # ---- 生命周期 -------------------------------------------------------
+    def start(self) -> None:
+        self._thread.start()
+
+    def finalize(self, *, status: str, success: bool, answer: str = "", steps: int = 0) -> None:
+        with self._lock:
+            self.task.update(status=status, success=bool(success),
+                             answer=answer or "", steps=int(steps or 0))
+
+    def stop(self, timeout: float = 10.0) -> None:
+        self._stop.set()
+        self._thread.join(timeout=timeout)
+        with self._lock:
+            remaining = list(self._batch)
+            self._batch.clear()
+        self._post(remaining, final=True)
+        self._client.close()
+
+    # ---- 后台循环 -------------------------------------------------------
+    def _loop(self) -> None:
+        next_flush = time.time() + self.interval
+        while not self._stop.is_set():
+            try:
+                if not self._meta_sent and time.time() >= self._meta_next:
+                    self._meta_sent = self._post([], final=False)
+                    if not self._meta_sent:
+                        self._meta_next = time.time() + 5.0
+                self._read_new()
+                with self._lock:
+                    ready = len(self._batch) >= self.batch_size or time.time() >= next_flush
+                if ready:
+                    self._flush()
+                    next_flush = time.time() + self.interval
+            except Exception as exc:  # noqa: BLE001  日志绝不能拖垮任务
+                if not self._warned:
+                    LOG.warning("日志上传循环异常：%s", exc)
+                    self._warned = True
+            time.sleep(0.4)
+        try:
+            self._read_new()
+            self._flush(final=True)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("日志最终上传失败：%s", exc)
+
+    def _read_new(self) -> None:
+        if not self.event_path.is_file():
+            return
+        with self.event_path.open("rb") as handle:
+            handle.seek(self._offset)
+            data = handle.read()
+        end = data.rfind(b"\n")
+        if end < 0:
+            return
+        chunk = data[:end + 1]
+        self._offset += len(chunk)
+        for raw in chunk.splitlines():
+            if not raw.strip():
+                continue
+            try:
+                event = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                continue
+            with self._lock:
+                self._seq += 1
+                event["seq"] = self._seq
+                self._batch.append(event)
+                if event.get("event_type") == "episode_end":
+                    outcome = event.get("outcome") or {}
+                    self.task.update(
+                        status="succeeded" if outcome.get("success") else "failed",
+                        success=outcome.get("success"), answer=outcome.get("final_answer") or "",
+                        steps=outcome.get("steps") or self.task.get("steps") or 0)
+            for name in _asset_refs(event):
+                if name not in self._sent_images and name not in self._images:
+                    self._images.append(name)
+
+    def _flush(self, final: bool = False) -> None:
+        with self._lock:
+            batch = list(self._batch)
+            self._batch.clear()
+            images = list(self._images)
+            self._images.clear()
+        if not batch and not images:
+            return
+        self._upload_images(images, final=final)
+        if batch:
+            if not self._post(batch, final=final):
+                with self._lock:
+                    # 保留最近 2000 条，避免服务长期不可达时无限占用内存。
+                    self._batch = (batch + self._batch)[-2000:]
+
+    # ---- 网络 -----------------------------------------------------------
+    def _headers(self) -> Dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.token:
+            headers["X-Log-Token"] = self.token
+        return headers
+
+    def _post(self, events: List[Dict[str, Any]], final: bool = False) -> bool:
+        payload = {"machine": asdict(self.machine), "task": self.task, "events": events}
+        for attempt in range(2 if final else 1):
+            try:
+                response = self._client.post(self.url + "/api/v1/ingest", json=payload,
+                                             headers=self._headers())
+                if response.status_code < 300:
+                    self._warned = False
+                    return True
+                if not self._warned:
+                    LOG.warning("日志服务返回 %s：%s", response.status_code, response.text[:200])
+                    self._warned = True
+            except Exception as exc:  # noqa: BLE001
+                if not self._warned:
+                    LOG.warning("日志服务不可达（%s）：%s", self.url, type(exc).__name__)
+                    self._warned = True
+            if attempt == 0 and final:
+                time.sleep(0.5)
+        return False
+
+    def _upload_images(self, names: List[str], final: bool = False) -> None:
+        for name in names:
+            if name in self._sent_images:
+                continue
+            path = self.assets_dir / name
+            if not path.is_file():
+                continue
+            endpoint = "%s/api/v1/images/%s/%s/%s" % (
+                self.url, quote(self.machine.machine_id), quote(self.task["task_id"]), quote(name))
+            try:
+                data = path.read_bytes()
+                headers = {"Content-Type": "application/octet-stream"}
+                if self.token:
+                    headers["X-Log-Token"] = self.token
+                response = self._client.post(endpoint, content=data, headers=headers)
+                if response.status_code < 300:
+                    self._sent_images.add(name)
+            except Exception as exc:  # noqa: BLE001
+                if not self._warned:
+                    LOG.warning("截图上传失败 %s：%s", name, type(exc).__name__)
+                    self._warned = True
+
+
+def _asset_refs(value: Any) -> List[str]:
+    """递归找出事件里引用的 assets/<sha>.png。"""
+    found: List[str] = []
+    if isinstance(value, str):
+        if value.startswith(ASSET_PREFIX) and len(value) > len(ASSET_PREFIX):
+            found.append(value[len(ASSET_PREFIX):])
+    elif isinstance(value, dict):
+        for item in value.values():
+            found.extend(_asset_refs(item))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            found.extend(_asset_refs(item))
+    return found

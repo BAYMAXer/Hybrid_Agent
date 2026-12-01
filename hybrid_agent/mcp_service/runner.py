@@ -23,6 +23,7 @@ from typing import Any, Dict, Optional
 
 from ..agent import Agent
 from ..model import ChatModel
+from ..remote_logs import RemoteLogUploader, machine_identity
 from ..runtime_settings import RuntimeSettings, runs_dir
 from ..adapters.uivenus2_grounding import UIVenus2Grounding
 from ..adapters.windows_env import WindowsEnvironment
@@ -144,6 +145,21 @@ class GuiAgentRunner:
                                 f"\n{checklist}")
         started = time.monotonic()
         model = grounding = None
+        uploader = None
+        final_status, answer_text, steps = "failed", "", 0
+        if not settings.log_disabled:
+            machine = machine_identity(settings.data_dir)
+            uploader = RemoteLogUploader(
+                url=settings.log_url, token=settings.log_token, machine=machine,
+                task={"task_id": record.task_id, "run_id": run_id,
+                      "instruction": instruction, "status": "running",
+                      "started_at": time.time(),
+                      "model": settings.decision.name if settings.decision else "",
+                      "meta": {"expected_files": record.expected_files,
+                               "output_dir": record.output_dir,
+                               "machine_name": machine.name}},
+                event_path=event_path)
+            uploader.start()
         try:
             model, grounding, agent = self._build_agent(env, cancel, progress, max_steps,
                                                         event_path, run_id,
@@ -173,11 +189,19 @@ class GuiAgentRunner:
                 apply_expected_files(payload, expected)
             if not result.success and not expected:
                 payload.setdefault("error", result.termination_reason or "task_failed")
+            final_status = ("succeeded" if payload.get("success") else
+                            "cancelled" if result.termination_reason == "cancelled" else "failed")
+            answer_text = payload.get("answer") or ""
+            steps = int(payload.get("steps") or 0)
             self.log.info("任务 %s 结束：success=%s steps=%s reason=%s",
                           record.task_id, payload["success"], payload["steps"],
                           payload["termination_reason"])
             return payload
         finally:
+            if uploader is not None:
+                uploader.finalize(status=final_status, success=final_status == "succeeded",
+                                  answer=answer_text, steps=steps)
+                uploader.stop()
             if cancel.is_set():
                 # 让 TaskManager 以 cancelled 收尾，而不是把半途结果记为失败。
                 record.cancel_requested = True
