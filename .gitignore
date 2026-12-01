@@ -19,4 +19,4 @@ settings.json
 # 样例跑批产物（含内网数据，不入库）
 cases.json
 samples/browser-*/
-samples/summary.json
+samples/summary*.json

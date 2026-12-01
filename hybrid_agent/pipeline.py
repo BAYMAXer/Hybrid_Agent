@@ -161,6 +161,26 @@ def is_attachment_target(target: str, expected_files=None) -> bool:
     return False
 
 
+def export_prompt_feedback(state, action) -> Optional[str]:
+    """导出提交成功浮层不是确认框：必须点“导出查询/我的导出”。"""
+    if action.action != 'click' or state is None or state.obs is None:
+        return None
+    target = str(action.args.get('target') or '')
+    if '确定' not in target:
+        return None
+    names = [str(node.get('name') or '') for node in exposed_nodes(state.obs)]
+    text = ' '.join(names)
+    has_prompt = ('任务提交成功' in text or '正在处理' in text or 'Excel任务' in text)
+    has_entry = any(node.get('direct') and (
+        '导出查询' in str(node.get('name') or '') or '我的导出' in str(node.get('name') or ''))
+        for node in exposed_nodes(state.obs))
+    if has_prompt and has_entry:
+        return ('这是“Excel任务提交成功/系统正在处理”的提示浮层，不是确认框。'
+                '请点击浮层里的“导出查询”或顶部“我的导出”进入导出列表，'
+                '不要点击“确定”关闭，也不要重复点击“导出EXCEL”。')
+    return None
+
+
 class Pipeline:
     """主循环流水线。run() 只列 6 个阶段。"""
 
@@ -889,6 +909,10 @@ class Pipeline:
             if action is not None:
                 err = self._validate_action(action)
                 error_type = 'invalid_action'
+                if err is None and state is not None and action.action == 'click':
+                    err = export_prompt_feedback(state, action)
+                    if err:
+                        error_type = 'export_prompt_misread'
                 if err is None and state is not None:
                     err = search_navigation_error(action, state.task,
                         state.queue.current if state.queue else None, state.obs, self.completion) or None
