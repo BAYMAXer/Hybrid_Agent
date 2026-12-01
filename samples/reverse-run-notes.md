@@ -33,7 +33,17 @@ python samples\run_cases.py browser-028 ... browser-001 --runner python --max-st
 3. **测试模式仍受页面/截图可用性影响**：027 的失败是截图/AX 采集失败，不是业务动作错误。
 4. **日志看板已能区分本地测试与 exe 1.0.0 任务**：任务卡显示 `本地测试`/`用户任务` + `exe 1.0.0`。
 
-## 夜间修复验证（22:45–22:55）
+## 夜间修复验证（23:00–23:10）
+
+- `browser-006 DTS`：重复 type 拦截生效，已从“反复输入”推进到导出并下载
+  `DTS问题单列表_20261201230910.xlsx`；但 300s 预算内没完成重命名，任务被截断。
+  该条说明搜索提交问题已修，剩余是收尾预算/改名。
+- `browser-012 GDEMate`：已从“反复点测试策略”推进到选版本、打开策略卡片、同步确认、
+  导出 WORD、关闭对比弹窗；但测试期望 `GTSLLM_26.5.0_总体测试策略.doc`，页面最新版本
+  已是 `27.2.0`，属于样例期望过期（数据问题），不是动作完全跑不通。
+- 已重建/安装 exe，生产 MCP `ok=true, queue=0`。
+
+
 
 - `browser-009 DBox` 补跑：`succeeded / files_verified`，6 步，文件 7,669,605 字节；UTF-8 输出修复生效。
 - `browser-004 wiki Word` 补跑：`succeeded / files_verified`，6 步；截图重试 + 菜单精确文本路由生效，不再反复 grounding_failed。
