@@ -25,6 +25,7 @@ import time
 import hashlib
 import math
 import re
+import sys
 import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -266,6 +267,7 @@ class Pipeline:
                 "chat_template_revision", "temperature", "max_tokens", "capture_rollout")}
         root = Path(__file__).resolve().parent
         source_hash = hashlib.sha256()
+        missing = []
         for name in ("pipeline.py", "pipeline_types.py", "pipeline_format.py", "plan_compiler.py", "knowledge_base.py", "knowledge_selection.py", "replanning.py", "run_metrics.py",
                      "model/grounding_usage.py", "model/grounding.py", "adapters/qwen_grounding.py", "adapters/uitars_grounding.py", "adapters/uivenus2_grounding.py",
                      "planning_service.py", "phase_timing.py", "parallel_work.py", "download_review_scope.py", "report_delivery.py", "report_review.py", "settlement.py", "review_service.py", "progress_controller.py",
@@ -273,8 +275,19 @@ class Pipeline:
                      "execution_queue.py", "judge_evidence.py", "model/judge_selection.py", "step_verifier.py", "step_progress.py", "decision_context.py", "decision_modes.py", "browser_feedback.py", "paper_search.py", "scholar_search.py", "browser_results.py", "visual_readiness.py", "memory/structured_memory.py", "desktop_state.py", "desktop_readiness.py", "desktop_capture.py", "windows_text.py",
                      "adapters/windows_env.py", "adapters/vmware_env.py", "task_specs.py", "paper_sources.py", "paper_workflow.py", "paper_identity.py", "paper_resolver.py", "cli_executor.py", "adapters/cli_env.py", "actions.py", "config/action.yaml", "model/decision_model.py", "model/decision_judge.py"):
             source_hash.update(name.encode())
-            source_hash.update((root / name).read_bytes())
+            try:
+                source_hash.update((root / name).read_bytes())
+            except OSError:
+                # PyInstaller 把源码收进 PYZ，磁盘上没有 .py；用发布版本标记冻结构建。
+                missing.append(name)
+        if missing:
+            try:
+                build = (root / "VERSION").read_text(encoding="utf-8").strip()
+            except OSError:
+                build = "unknown"
+            source_hash.update(b"|frozen|" + build.encode() + b"|" + sys.version.encode())
         manifest = {"run_id": self.run_id, "task": task, "framework_source_hash": source_hash.hexdigest(),
+                    "framework_source_scope": "source" if not missing else "frozen",
                     "compiler_version": self.compiler.version, "verifier_version": "3.1",
                     "paper_resolver_version": ADAPTER_VERSION, "paper_workflow_version": WORKFLOW_VERSION,
                     "decision_model": model_record(self.model), "planner_model": model_record(self.planner_model),

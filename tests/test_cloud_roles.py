@@ -4,9 +4,23 @@ import httpx
 import pytest
 from PIL import Image
 
-from hybrid_agent.adapters.uivenus2_grounding import UIVenus2Grounding
+from hybrid_agent.adapters.uivenus2_grounding import UIVenus2Grounding, _extract_coords
 from hybrid_agent.model.decision_judge import DecisionJudge, DecisionJudgeConfig
 from tests.support import HttpRecorder
+
+
+def test_grounding_coordinate_parser_matches_extension_contract():
+    assert _extract_coords("[500,500]") == (500.0, 500.0)
+    assert _extract_coords("Got it. The black square is at (130, 130) right?") == (130.0, 130.0)
+    assert _extract_coords('{"point":{"x":10,"y":20}}') == (10.0, 20.0)
+    assert _extract_coords("[100,200,300,400]") == (200.0, 300.0)
+    assert _extract_coords("[-1,-1]") is None
+    assert _extract_coords("[−1,−1]") is None  # U+2212
+    assert _extract_coords("no coordinates here") is None
+    assert _extract_coords("(1200, 100)") is None
+    # 推理文本里先出现无效框，后面才是最终坐标。
+    reasoning = "maybe [77,77,40,40]? no... final [77,77,117,117]"
+    assert _extract_coords(reasoning) == (97.0, 97.0)
 
 
 def _judge_config(**overrides):
@@ -91,4 +105,4 @@ def test_grounding_full_endpoint(tmp_path):
     assert request["path"] == "/api/GUIagent/groundingcloud"
     assert request["headers"]["authorization"] == "bearer cloud"
     assert "extra_body" not in request["body"]
-    assert request["body"]["max_tokens"] == 256
+    assert request["body"]["max_tokens"] == 1024

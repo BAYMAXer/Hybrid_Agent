@@ -68,7 +68,7 @@ def load_settings_file(path: Optional[Path] = None) -> Dict[str, str]:
     """读取 JSON 设置文件；返回空字典表示没有该文件。"""
     target = Path(path) if path is not None else settings_path()
     try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
+        raw = json.loads(target.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
