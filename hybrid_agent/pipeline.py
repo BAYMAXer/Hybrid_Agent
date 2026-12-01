@@ -181,6 +181,19 @@ def export_prompt_feedback(state, action) -> Optional[str]:
     return None
 
 
+def repeated_type_feedback(state, action) -> Optional[str]:
+    """同一个搜索框连续输入多次通常意味着没提交；提示按 Enter 而不是重输。"""
+    if action.action != 'type' or state is None:
+        return None
+    target = str(action.args.get('target') or '')
+    if not target or not state.last_target or target != str(state.last_target):
+        return None
+    if state.last_action != 'type':
+        return None
+    return ('同一输入框已经输入过，不要重复 type 覆盖；请直接 press Enter 提交搜索'
+            '（或点击同一表单的搜索按钮），然后再检查结果。')
+
+
 class Pipeline:
     """主循环流水线。run() 只列 6 个阶段。"""
 
@@ -922,6 +935,10 @@ class Pipeline:
                     err = export_prompt_feedback(state, action)
                     if err:
                         error_type = 'export_prompt_misread'
+                if err is None and state is not None:
+                    err = repeated_type_feedback(state, action)
+                    if err:
+                        error_type = 'repeated_type_without_submit'
                 if err is None and state is not None:
                     err = search_navigation_error(action, state.task,
                         state.queue.current if state.queue else None, state.obs, self.completion) or None
