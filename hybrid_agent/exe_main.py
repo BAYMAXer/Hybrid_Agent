@@ -122,6 +122,10 @@ def run_stdio(settings: RuntimeSettings) -> int:
 def run_once(settings: RuntimeSettings, instruction: str, max_steps: int, wait_s: float) -> int:
     from .mcp_service.server import build_service
 
+    if not settings.ready:
+        print(json.dumps({"success": False, "error": "模型配置未就绪",
+                          "errors": settings.errors}, ensure_ascii=False, indent=2))
+        return 2
     bundle = build_service(settings)
     try:
         record = bundle.manager.submit(instruction, max_steps or settings.max_steps)

@@ -1,4 +1,4 @@
-﻿import json
+import json
 
 import pytest
 
@@ -71,20 +71,16 @@ def test_truncated_is_not_retried():
         assert len(server.requests) == 1
 
 
-def test_json_mode_falls_back_when_gateway_rejects_response_format():
-    def responder(request):
-        if "response_format" in request["body"]:
-            return 400, {"content-type": "text/plain"}, b"unsupported field: response_format"
-        return 200, {"content-type": "application/json"}, ANTHROPIC_OK
-
-    with _Server(responder) as server:
+def test_json_mode_is_prompt_only_for_full_endpoint():
+    with _Server(lambda request: (200, {"content-type": "application/json"}, ANTHROPIC_OK)) as server:
         model = ChatModel(ModelConfig(name="common", url=f"{server.base}/v1/messages",
                                       endpoint_mode="full", headers={}))
         text = model.chat([{"role": "user", "content": "ping"}], json_mode=True)
         assert text == '{"action":"wait"}'
-        assert len(server.requests) == 2
-        assert "response_format" not in server.requests[1]["body"]
-        assert model.last_call["attempts"][0]["retry_policy"] == "request_option_adjusted"
+        assert len(server.requests) == 1
+        # MaaS /v1/messages 是 Anthropic 协议，不接受 response_format。
+        assert "response_format" not in server.requests[0]["body"]
+        assert model.last_call["json_mode"] == "prompt_only"
 
 
 def test_streaming_anthropic_sse():

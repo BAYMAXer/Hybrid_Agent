@@ -213,7 +213,11 @@ class ChatModel:
         raise RuntimeError(f"模型调用失败({self.cfg.name}): {last_err}")
 
     def _chat_full(self, normalized, retries: int, json_mode: bool) -> str:
-        """完整端点（云网关）：请求按 OpenAI 形状，回包兼容 Anthropic 形状。"""
+        """完整端点（云网关）：请求按 OpenAI 形状，回包兼容 Anthropic 形状。
+
+        MaaS 的 ``/v1/messages`` 不接受 ``response_format``（Anthropic 协议没有该字段），
+        因此 ``json_mode`` 在这里不发送约束解码参数；JSON 形状由提示词和动作解析器保证。
+        """
         from .full_endpoint import FullEndpointError, ResponseTruncated, post_chat
 
         started_at = time.perf_counter()
@@ -225,13 +229,12 @@ class ChatModel:
         self.last_call = {
             "messages": copy.deepcopy(normalized), "model": model_name, "attempts": [],
             "endpoint_mode": "full", "endpoint": self.cfg.url,
+            "json_mode": "prompt_only",
             "tokenizer_revision": self.cfg.tokenizer_revision,
             "processor_revision": self.cfg.processor_revision,
             "chat_template_revision": self.cfg.chat_template_revision,
         }
         last_err: Optional[Exception] = None
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
         for attempt in range(retries + 1):
             started = time.perf_counter()
             try:
@@ -268,12 +271,6 @@ class ChatModel:
                     "status": "error", "error_type": type(exc).__name__,
                     "status_code": exc.status,
                     "latency_ms": round((time.perf_counter() - started) * 1000, 2)})
-                if (isinstance(exc.status, int) and exc.status in (400, 422) and json_mode
-                        and "response_format" in (getattr(exc, "detail", "") or "").lower()):
-                    payload.pop("response_format", None)
-                    json_mode = False
-                    self.last_call['attempts'][-1]['retry_policy'] = 'request_option_adjusted'
-                    continue
                 if isinstance(exc.status, int) and 400 <= exc.status < 500 and exc.status not in (408, 409, 429):
                     self.last_call['attempts'][-1]['retry_policy'] = 'permanent_http_error'
                     break
