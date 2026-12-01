@@ -47,7 +47,7 @@ def test_ingest_and_view(tmp_path):
         machine = {"machine_id": "m1", "name": "PC-1", "user": "alice", "os": "Windows", "version": "1"}
         task = {"task_id": "t1", "run_id": "r1", "instruction": "打开百度",
                 "status": "running", "started_at": 1000, "model": "common",
-                "exe_version": "1.0.0"}
+                "exe_version": "1.0.0", "run_mode": "local"}
         events = [
             {"event_id": "e1", "event_type": "observation", "timestamp": 1001, "step": 1,
              "screenshot": "assets/abc.png", "action": "goto", "status": "executed"},
@@ -65,6 +65,7 @@ def test_ingest_and_view(tmp_path):
         detail = _get(base + "/api/v1/tasks/t1")
         assert detail["machine_name"] == "PC-1"
         assert detail["agent_version"] == "1.0.0"
+        assert detail["run_mode"] == "local"
         assert len(detail["events"]) == 3
         assert detail["events"][0]["screenshot_url"] == "/api/v1/images/m1/t1/abc.png"
         assert detail["events"][0]["step"] == 1

@@ -36,6 +36,7 @@ class TaskRecord:
     error: str = ""
     expected_files: List[str] = field(default_factory=list)
     output_dir: str = ""
+    run_mode: str = "production"
 
     @property
     def terminal(self) -> bool:
@@ -58,6 +59,7 @@ class TaskRecord:
             "error": self.error,
             "expected_files": list(self.expected_files),
             "output_dir": self.output_dir,
+            "run_mode": self.run_mode,
         }
 
 
@@ -81,7 +83,7 @@ class TaskManager:
     # ---- 对外 API -------------------------------------------------------
     def submit(self, instruction: str, max_steps: int = 0,
                expected_files: Optional[List[str]] = None,
-               output_dir: str = "") -> TaskRecord:
+               output_dir: str = "", run_mode: str = "production") -> TaskRecord:
         if not isinstance(instruction, str) or not instruction.strip():
             raise ValueError("instruction 不能为空")
         text = instruction.strip()
@@ -96,9 +98,11 @@ class TaskManager:
             expected.append(value.strip())
         if output_dir and (not isinstance(output_dir, str) or len(output_dir) > 1000):
             raise ValueError("output_dir 必须是路径字符串")
+        if run_mode not in {"production", "local"}:
+            raise ValueError("run_mode 只能是 production 或 local")
         record = TaskRecord(task_id=uuid.uuid4().hex[:12], instruction=text,
                             max_steps=max_steps, expected_files=expected,
-                            output_dir=(output_dir or "").strip())
+                            output_dir=(output_dir or "").strip(), run_mode=run_mode)
         with self._lock:
             self._records[record.task_id] = record
             self._cancel[record.task_id] = threading.Event()

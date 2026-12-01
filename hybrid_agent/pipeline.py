@@ -143,6 +143,24 @@ def missing_expected_files(expected):
     return missing
 
 
+def is_attachment_target(target: str, expected_files=None) -> bool:
+    """附件下载图标常不在 AX 里；允许这类目标走视觉定位，避免逼模型编造 ref。"""
+    text = str(target or "").strip()
+    if not text:
+        return False
+    if re.search(r"\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z|md|txt|csv)\b", text, re.I):
+        return True
+    if "下载" in text and ("图标" in text or "icon" in text.lower()):
+        return True
+    compact = re.sub(r"(\.\.\.|…)+$", "", text).strip()
+    if len(compact) >= 6:
+        for value in expected_files or []:
+            name = os.path.basename(str(value))
+            if name.startswith(compact[:8]):
+                return True
+    return False
+
+
 class Pipeline:
     """主循环流水线。run() 只列 6 个阶段。"""
 
@@ -888,6 +906,12 @@ class Pipeline:
                     err = page_source_feedback(state)
                     if err:
                         error_type = 'redundant_page_source'
+                if err is None and state is not None and action.action == 'request_finish' and self.expected_files:
+                    missing_artifacts = missing_expected_files(self.expected_files)
+                    if missing_artifacts:
+                        err = ('验收文件尚未全部生成：' + '；'.join(missing_artifacts) +
+                               '。请继续下载/查找，全部出现后才能 request_finish。')
+                        error_type = 'missing_expected_artifacts'
                 if err is None and state is not None:
                     err = finish_request_feedback(state, action.action)
                     if err:
@@ -975,6 +999,8 @@ class Pipeline:
         # partial AX tree. Never demand a made-up DOM reference on that surface.
         # Explicit refs and semantic DOM routing still work in ground().
         if is_pdf_observation(state.obs):
+            return None
+        if is_attachment_target(action.args.get('target'), self.expected_files):
             return None
         from .browser_session import INTERACTIVE
         nodes = [n for n in exposed_nodes(state.obs)

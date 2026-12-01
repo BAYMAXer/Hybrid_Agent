@@ -54,6 +54,7 @@ def test_build_env_routes_downloads_to_output_dir(tmp_path):
     env = runner._build_env(SimpleNamespace(output_dir=str(output)))
     try:
         assert env.downloads_dir == str(output)
+        assert env.date_subdir is False
         assert output.is_dir()
     finally:
         env.close()

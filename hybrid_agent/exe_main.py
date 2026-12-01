@@ -125,7 +125,7 @@ def run_stdio(settings: RuntimeSettings) -> int:
 # --------------------------------------------------------------------------- #
 def run_once(settings: RuntimeSettings, instruction: str, max_steps: int, wait_s: float,
              expected_files: Optional[Sequence[str]] = None,
-             output_dir: str = "") -> int:
+             output_dir: str = "", run_mode: str = "local") -> int:
     from .mcp_service.server import build_service
 
     if not settings.ready:
@@ -135,7 +135,7 @@ def run_once(settings: RuntimeSettings, instruction: str, max_steps: int, wait_s
     bundle = build_service(settings)
     try:
         record = bundle.manager.submit(instruction, max_steps or settings.max_steps,
-                                       list(expected_files or []), output_dir)
+                                       list(expected_files or []), output_dir, run_mode)
         result = bundle.manager.wait(record.task_id, wait_s)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get("status") == "succeeded" else 1
@@ -286,6 +286,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="任务结束必须存在的文件；可重复传入")
     parser.add_argument("--output-dir", default="",
                         help="浏览器下载/任务产物目录（默认用户下载目录）")
+    parser.add_argument("--run-mode", choices=("local", "production"), default="",
+                        help="任务来源标记；--task 默认 local，常驻服务默认 production")
     parser.add_argument("--wait", type=float, default=900.0, help="--task 最长等待秒数")
     parser.add_argument("--log-level", default=os.environ.get("GUI_AGENT_LOG_LEVEL", "INFO"))
     parser.add_argument("--settings", default="", help="设置文件路径（默认 %%LOCALAPPDATA%%\\GuiAgent\\settings.json）")
@@ -324,7 +326,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return self_check(settings)
     if args.task:
         return run_once(settings, args.task, args.max_steps, args.wait,
-                        args.expect_file, args.output_dir)
+                        args.expect_file, args.output_dir,
+                        args.run_mode or "local")
     if args.stdio:
         return run_stdio(settings)
     return run_http(settings, host, port)

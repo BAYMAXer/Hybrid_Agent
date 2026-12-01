@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from ..agent import Agent
+from ..config import ContextConfig
 from ..model import ChatModel
 from ..remote_logs import RemoteLogUploader, machine_identity
 from ..runtime_settings import RuntimeSettings, runs_dir
@@ -156,6 +157,7 @@ class GuiAgentRunner:
                       "started_at": time.time(),
                       "model": settings.decision.name if settings.decision else "",
                       "exe_version": machine.version,
+                      "run_mode": record.run_mode,
                       "meta": {"expected_files": record.expected_files,
                                "output_dir": record.output_dir,
                                "machine_name": machine.name}},
@@ -282,7 +284,8 @@ class GuiAgentRunner:
         return WindowsEnvironment(
             browser_port=settings.browser_port, width=width, height=height,
             downloads_dir=str(downloads),
-            window_timeout_s=20.0, browser_session_mode=settings.browser_mode)
+            window_timeout_s=20.0, browser_session_mode=settings.browser_mode,
+            date_subdir=not bool(record.output_dir))
 
     def _build_agent(self, env: WindowsEnvironment, cancel: threading.Event, progress,
                      max_steps: int, event_path: Path, run_id: str,
@@ -326,5 +329,7 @@ class GuiAgentRunner:
             progress_config={"no_progress_limit": 5},
             decision_judge=judge, event_path=str(event_path),
             cancel_event=cancel, step_callback=on_step,
-            expected_files=expected_files)
+            expected_files=expected_files,
+            context_config=ContextConfig(max_input_tokens=48000, structure_tokens=38000,
+                                         memory_tokens=1600, auxiliary_tokens=1000))
         return model, grounding, agent

@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     event_count INTEGER DEFAULT 0,
     model TEXT,
     agent_version TEXT,
+    run_mode TEXT,
     meta TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
@@ -344,12 +345,14 @@ class Store:
                 if name not in columns:
                     self.db.execute("ALTER TABLE events ADD COLUMN %s TEXT" % name)
             task_columns = {row[1] for row in self.db.execute("PRAGMA table_info(tasks)")}
-            if "agent_version" not in task_columns:
-                self.db.execute("ALTER TABLE tasks ADD COLUMN agent_version TEXT")
+            for name in ("agent_version", "run_mode"):
+                if name not in task_columns:
+                    self.db.execute("ALTER TABLE tasks ADD COLUMN %s TEXT" % name)
             self.db.commit()
             self.db.execute(
                 "UPDATE tasks SET agent_version=(SELECT version FROM machines m "
                 "WHERE m.machine_id=tasks.machine_id) WHERE agent_version IS NULL")
+            self.db.execute("UPDATE tasks SET run_mode='production' WHERE run_mode IS NULL")
             self.db.commit()
             self._backfill_descriptions()
 
@@ -404,21 +407,22 @@ class Store:
             updated = max([float(task.get("updated_at") or 0), started, now] + event_times)
             task_version = _text(task.get("exe_version") or task.get("agent_version")
                                  or machine.get("version"), 80)
+            task_mode = _text(task.get("run_mode"), 20) or "production"
             self.db.execute(
                 "INSERT INTO tasks(task_id,machine_id,run_id,instruction,status,success,answer,"
-                "started_at,updated_at,steps,model,agent_version,meta) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "started_at,updated_at,steps,model,agent_version,run_mode,meta) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(task_id) DO UPDATE SET "
                 "run_id=excluded.run_id,instruction=excluded.instruction,status=excluded.status,"
                 "success=excluded.success,answer=excluded.answer,updated_at=excluded.updated_at,"
                 "steps=excluded.steps,model=excluded.model,agent_version=excluded.agent_version,"
-                "meta=excluded.meta",
+                "run_mode=excluded.run_mode,meta=excluded.meta",
                 (task_id, machine_id, _text(task.get("run_id"), 160),
                  _text(task.get("instruction"), 16000), _text(task.get("status"), 40) or "running",
                  int(task.get("success")) if task.get("success") is not None else None,
                  _text(task.get("answer"), 16000), started, updated,
                  _int(task.get("steps")), _text(task.get("model"), 200), task_version,
-                 json.dumps(task.get("meta") or {}, ensure_ascii=False)[:16000]))
+                 task_mode, json.dumps(task.get("meta") or {}, ensure_ascii=False)[:16000]))
             accepted = 0
             max_step = 0
             base = self.db.execute(

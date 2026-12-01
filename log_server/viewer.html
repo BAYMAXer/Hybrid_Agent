@@ -41,6 +41,8 @@
   .badge.succeeded { background:#123a2c; color:var(--ok); }
   .badge.failed { background:#3c1c1f; color:var(--bad); }
   .badge.cancelled { background:#3a3320; color:var(--warn); }
+  .badge.local { background:#2f2347; color:#c9a8ff; }
+  .badge.production { background:#1d3340; color:#7fd4e8; }
   main { flex:1; display:flex; flex-direction:column; min-width:0; }
   #detailHead { padding:12px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
   #detailHead h2 { margin:0 0 6px; font-size:15px; }
@@ -162,6 +164,11 @@ function badge(text) {
   const cls = ["running","succeeded","failed","cancelled"].includes(text) ? text : "";
   return `<span class="badge ${cls}">${esc(text || "unknown")}</span>`;
 }
+function modeBadge(mode) {
+  return mode === "local"
+    ? `<span class="badge local">本地测试</span>`
+    : `<span class="badge production">用户任务</span>`;
+}
 async function api(path) {
   const r = await fetch(path, {cache: "no-store"});
   if (!r.ok) throw new Error(`${r.status} ${path}`);
@@ -192,7 +199,7 @@ async function loadTasks() {
   list.innerHTML = tasks.map(t => `
     <div class="task ${current === t.task_id ? "active" : ""}" data-id="${esc(t.task_id)}">
       <div class="t1"><span class="name">${esc(t.machine_name || t.machine_id)}</span>
-        ${badge(t.status)}</div>
+        ${badge(t.status)} ${modeBadge(t.run_mode)}</div>
       <div class="id">${esc(t.task_id)} · ${t.steps || 0} 步 · exe ${esc(t.agent_version || "-")} · ${fmtTime(t.started_at)}</div>
       <div class="ins">${esc(t.instruction || "")}</div>
     </div>`).join("");
@@ -217,7 +224,7 @@ function renderHead(t) {
   const modelLine = Object.entries(counts)
     .map(([role, n]) => `${roleNames[role] || role} ${n}`).join(" · ");
   $("detailHead").innerHTML = `
-    <h2>${esc(t.machine_name || t.machine_id)} / ${esc(t.task_id)} ${badge(t.status)}</h2>
+    <h2>${esc(t.machine_name || t.machine_id)} / ${esc(t.task_id)} ${badge(t.status)} ${modeBadge(t.run_mode)}</h2>
     <div class="meta">
       <span>机器：${esc(t.machine_name || "")} (${esc(t.machine_id)})</span>
       <span>用户：${esc(t.machine_user || "")}</span>

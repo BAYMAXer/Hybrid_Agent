@@ -34,7 +34,7 @@ class WindowsEnvironment(Environment):
     def __init__(self, browser_port: int = 9222, width: int = 1920, height: int = 1080,
                  downloads_dir: Optional[str] = None, workspace_dir: Optional[str] = None,
                  window_timeout_s: float = 15.0, browser_start_url: Optional[str] = None,
-                 browser_session_mode: str = "isolated"):
+                 browser_session_mode: str = "isolated", date_subdir: bool = True):
         if not isinstance(browser_session_mode, str) or browser_session_mode not in {"isolated", "persistent"}:
             raise ValueError('browser_session_mode must be isolated or persistent')
         self.browser_session_mode = browser_session_mode
@@ -54,6 +54,7 @@ class WindowsEnvironment(Environment):
         self.browser_only = True  # 浏览器专用：用精简 system prompt + 强化 DOM 定位
         self.downloads_dir = downloads_dir
         self.workspace_dir = workspace_dir
+        self.date_subdir = bool(date_subdir)
         self.browser_start_url = browser_start_url
         if downloads_dir is not None and workspace_dir is not None:
             raise ValueError('workspace_dir 与 downloads_dir 不能同时指定')
@@ -159,6 +160,7 @@ class WindowsEnvironment(Environment):
                 foreground_check=None,
                 downloads_dir=self.downloads_dir,
                 workspace_dir=self.workspace_dir,
+                date_subdir=self.date_subdir,
             )
         return self._browser_session
 

@@ -168,7 +168,8 @@ class BrowserOptions:
 class BrowserSession:
     """Task-owned CDP session with a dedicated async Playwright owner thread."""
 
-    def __init__(self, options=None, foreground_check=None, downloads_dir=None, workspace_dir=None):
+    def __init__(self, options=None, foreground_check=None, downloads_dir=None, workspace_dir=None,
+                 date_subdir=True):
         self.options = options or BrowserOptions()
         self.foreground_check = foreground_check
         if downloads_dir is not None and workspace_dir is not None:
@@ -204,6 +205,7 @@ class BrowserSession:
         self._download_events = []
         self._parents = {}
         self._base_downloads_dir = self.downloads_dir
+        self._date_subdir = bool(date_subdir)
         self._workspace_prepared = False
         self._workspace_state = {}
         self.initial_state = {}
@@ -775,14 +777,18 @@ class BrowserSession:
 
     @browser_thread
     def prepare_workspace(self, task_id=None):
-        """Reuse one dated directory; artifact provenance remains episode-local."""
+        """One workspace per episode; day subdirectory is optional for fixed task dirs."""
         if not self._workspace_prepared:
             episode_id = str(task_id or uuid.uuid4().hex)
-            self.downloads_dir = os.path.join(self._base_downloads_dir, time.strftime('%Y-%m-%d'))
+            if self._date_subdir:
+                self.downloads_dir = os.path.join(self._base_downloads_dir, time.strftime('%Y-%m-%d'))
+            else:
+                self.downloads_dir = self._base_downloads_dir
             os.makedirs(self.downloads_dir, exist_ok=True)
             self._workspace_state = {'episode_id': episode_id, 'workspace_dir': self.downloads_dir,
                 'downloads_dir': self.downloads_dir, 'workspace_root': self._base_downloads_dir,
-                'workspace_scope': 'day', 'workspace_location': 'controller_host'}
+                'workspace_scope': 'day' if self._date_subdir else 'flat',
+                'workspace_location': 'controller_host'}
             self._workspace_prepared = True
         return copy.deepcopy(self._workspace_state)
 

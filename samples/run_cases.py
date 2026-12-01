@@ -37,7 +37,7 @@ def expected_names(case) -> list[str]:
     return names
 
 
-def run_case(case, *, max_steps: int, wait_s: int, settings: str) -> dict:
+def run_case(case, *, max_steps: int, wait_s: int, settings: str, runner: str = "python") -> dict:
     case_id = case["用例编号"]
     work = OUT_ROOT / case_id
     output = work / "output"
@@ -46,8 +46,13 @@ def run_case(case, *, max_steps: int, wait_s: int, settings: str) -> dict:
     instruction = case["任务提示词（prompt.txt）"].replace("@输出结果", str(output))
     expected = expected_names(case)
     expected_paths = [str(output / name) for name in expected]
-    command = [str(EXE), "--task", instruction, "--max-steps", str(max_steps),
-               "--wait", str(wait_s), "--log-level", "INFO", "--output-dir", str(output)]
+    if runner == "python":
+        command = [sys.executable, "-m", "hybrid_agent.exe_main"]
+    else:
+        command = [str(EXE)]
+    command += ["--task", instruction, "--max-steps", str(max_steps),
+                "--wait", str(wait_s), "--log-level", "INFO", "--output-dir", str(output),
+                "--run-mode", "local"]
     for path in expected_paths:
         command += ["--expect-file", path]
     if settings:
@@ -110,11 +115,18 @@ def run_case(case, *, max_steps: int, wait_s: int, settings: str) -> dict:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
     parser = argparse.ArgumentParser()
     parser.add_argument("case_ids", nargs="*")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--max-steps", type=int, default=20)
     parser.add_argument("--wait", type=int, default=900)
+    parser.add_argument("--runner", choices=("python", "exe"), default="python",
+                        help="python=直接用源码跑（快，推荐验证）；exe=用打包后的程序")
     parser.add_argument("--settings", default=os.path.join(
         os.environ.get("LOCALAPPDATA", ""), "GuiAgent", "settings.json"))
     args = parser.parse_args()
@@ -127,11 +139,11 @@ def main() -> int:
         selected = [by_id[case_id] for case_id in args.case_ids if case_id in by_id]
     if not selected:
         parser.error("没有匹配的用例；可用编号：" + ", ".join(by_id))
-    if not EXE.is_file():
+    if args.runner == "exe" and not EXE.is_file():
         parser.error(f"找不到 {EXE}，请先打包")
 
     summaries = [run_case(case, max_steps=args.max_steps, wait_s=args.wait,
-                          settings=args.settings) for case in selected]
+                          settings=args.settings, runner=args.runner) for case in selected]
     OUT_ROOT.mkdir(exist_ok=True)
     (OUT_ROOT / "summary.json").write_text(
         json.dumps(summaries, ensure_ascii=False, indent=2), encoding="utf-8")
