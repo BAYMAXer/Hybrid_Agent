@@ -6,7 +6,7 @@ import pytest
 from mcp import Client
 
 from hybrid_agent.runtime_settings import load_runtime_settings
-from hybrid_agent.mcp_service.server import build_service
+from hybrid_agent.mcp_service.server import build_service, _contract
 from hybrid_agent.mcp_service.tasks import TaskCancelled, TaskManager
 from tests.support import cloud_env
 
@@ -15,6 +15,14 @@ def _success(record, cancel, progress):
     progress({"step": 1, "action": {"action": "click", "args": {}}})
     return {"success": True, "steps": 1, "answer": "完成", "termination_reason": "finished",
             "score": 1.0, "duration_s": 0.01}
+
+
+def test_contract_accepts_manager_wait_dict():
+    result = _contract({"task_id": "t1", "status": "succeeded", "error": "",
+                        "progress": {}, "result": {"answer": "ok", "steps": 2}})
+    assert result["kind"] == "complete_text"
+    assert result["success"] is True
+    assert result["answer"] == "ok"
 
 
 def test_task_manager_success():

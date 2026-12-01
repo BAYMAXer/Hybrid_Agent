@@ -9,6 +9,7 @@ import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
 from mcp.server.mcpserver import MCPServer
@@ -35,6 +36,9 @@ _STARTED_AT = time.time()
 
 def _contract(record: TaskRecord) -> Dict[str, Any]:
     """浏览器扩展桥的 browser-agent/v1 结果形状，方便现有技能直接复用。"""
+    if isinstance(record, dict):
+        # manager.wait() 返回 dict；别名工具也必须能吃这种结果。
+        record = SimpleNamespace(**record)
     if record.status in {"queued", "running"}:
         return {"kind": "pending", "task_id": record.task_id, "status": record.status,
                 "progress": dict(record.progress)}
