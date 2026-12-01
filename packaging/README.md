@@ -211,5 +211,7 @@ powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData  # �
 
 - 一个用户同一时刻只跑一个任务（Agent 与浏览器会话不可重入）。
 - 取消是协作式的：在下一个决策步前生效，已发出的动作不回滚。
+- 任务里不需要写「完成后关闭浏览器」：常驻服务自己管理浏览器生命周期，
+  runner 会移除句尾该从句，避免智能体反复 Alt+F4 关不掉窗口而触发 `stalled`。
 - 浏览器是独立 profile，不是用户日常 Chrome 的标签页；需要登录的站点首次要在该窗口登录一次。
 - 任务结果依赖云模型/grounding/Jev 端点；任一角色未配置时 `/health` 会明确报错，任务拒绝启动。

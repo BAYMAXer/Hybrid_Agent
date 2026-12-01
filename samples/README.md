@@ -44,6 +44,7 @@ python samples\run_cases.py --all --max-steps 30       # 全部（耗时长）
 | 用例 | 结果 | 产物 |
 | --- | --- | --- |
 | browser-001 | `completion_inconclusive`（框架），文件已下载 | `prompt.txt`（241 B） |
+| browser-001（MCP 常驻） | 同上，走 `--serve` + `run_task`/`wait_task` | `prompt.txt` |
 | browser-004 | `completion_inconclusive`，文件已导出 | 实际页面标题的 `.docx`（23 KB） |
 | browser-005 | `completion_inconclusive`，文件已导出 | 实际页面标题的 `.pdf`（145 KB） |
 | browser-006 | `stalled` | 无 |

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import sys
 import threading
@@ -33,6 +34,16 @@ _CHROME_CANDIDATES = (
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
 )
+
+# 常驻服务自己管理浏览器生命周期；任务末尾的「关闭浏览器」会让智能体反复
+# Alt+F4（窗口不在前台时关不掉），最终触发 stalled。只在句尾移除这一从句。
+_CLOSE_BROWSER = re.compile(
+    r"[，,。；;\s]*(?:完成后[，,]?\s*)?(?:请)?(?:关闭|退出)(?:谷歌)?浏览器[。.！!]?\s*$")
+
+
+def strip_close_browser(instruction: str) -> str:
+    adjusted = _CLOSE_BROWSER.sub("", instruction or "").strip()
+    return adjusted or (instruction or "").strip()
 
 
 def find_browser(explicit: str = "") -> str:
@@ -89,14 +100,15 @@ class GuiAgentRunner:
         run_id = uuid.uuid4().hex[:12]
         event_path = runs_dir() / run_id / "events.jsonl"
         max_steps = record.max_steps or settings.max_steps
+        instruction = strip_close_browser(record.instruction)
         started = time.monotonic()
         model = grounding = None
         try:
             model, grounding, agent = self._build_agent(env, cancel, progress, max_steps,
                                                         event_path, run_id)
             self.log.info("任务 %s 开始：steps<=%s instruction=%r",
-                          record.task_id, max_steps, record.instruction[:120])
-            result = agent.run(record.instruction, max_steps=max_steps,
+                          record.task_id, max_steps, instruction[:120])
+            result = agent.run(instruction, max_steps=max_steps,
                                event_path=str(event_path), run_id=run_id)
             elapsed = round(time.monotonic() - started, 2)
             verification = result.verification if isinstance(result.verification, dict) else {}
@@ -111,6 +123,7 @@ class GuiAgentRunner:
                 "run_id": run_id,
                 "duration_s": elapsed,
                 "event_path": str(event_path),
+                "instruction_adjusted": instruction != record.instruction.strip(),
             }
             if not result.success:
                 payload["error"] = result.termination_reason or "task_failed"
