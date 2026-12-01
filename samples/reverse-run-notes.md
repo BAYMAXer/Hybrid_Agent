@@ -33,7 +33,15 @@ python samples\run_cases.py browser-028 ... browser-001 --runner python --max-st
 3. **测试模式仍受页面/截图可用性影响**：027 的失败是截图/AX 采集失败，不是业务动作错误。
 4. **日志看板已能区分本地测试与 exe 1.0.0 任务**：任务卡显示 `本地测试`/`用户任务` + `exe 1.0.0`。
 
-## 夜间稳定性修复（02:00）
+## 夜间最终状态（03:30）
+
+- 有权限 21 条：稳定成功 16 条；剩余 016/015（导航+附件专项）、026/025（ESDP hover）、012（样例版本过期）。
+- 已修复并验证：wiki 004/005、DBox 009、DTS 006/007、基础 001/002/003 冒烟回归。
+- MCP：`ok=true, version=1.0.0, queue=0`；`02:03` 重启后无新 ERROR。
+- 测试：53 项通过；最新提交以 `git log -1` 为准。
+- 08:00 自动输出最终交付总结。
+
+
 
 - 生产日志发现 `wait_browser_flow` 抛 `AttributeError: 'dict' object has no attribute 'status'`：
   `manager.wait()` 返回 dict，`_contract()` 只接受 TaskRecord。
