@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from hybrid_agent.adapters.windows_env import WindowsEnvironment
 from hybrid_agent.mcp_service.runner import (GuiAgentRunner, apply_expected_files,
-                                             strip_close_browser)
+                                             expected_baseline, strip_close_browser)
 from hybrid_agent.pipeline import missing_expected_files
 from hybrid_agent.runtime_settings import load_runtime_settings
 from tests.support import cloud_env
@@ -45,6 +45,23 @@ def test_expected_files_override_model_verdict(tmp_path):
                                      [str(good)])
     assert cancelled["termination_reason"] == "cancelled"
     assert cancelled.get("success") is False
+
+
+def test_expected_file_must_be_new_or_modified(tmp_path):
+    target = tmp_path / "report.xlsx"
+    target.write_bytes(b"old")
+    baseline = expected_baseline([target])
+    payload = {"termination_reason": "completion_inconclusive", "success": False}
+    stale = apply_expected_files(dict(payload), [target], baseline)
+    assert stale["success"] is False
+    assert stale["termination_reason"] == "artifact_stale"
+
+    import time
+    time.sleep(0.02)
+    target.write_bytes(b"new content")
+    refreshed = apply_expected_files(dict(payload), [target], baseline)
+    assert refreshed["success"] is True, refreshed
+    assert refreshed["termination_reason"] == "files_verified"
 
 
 def test_build_env_routes_downloads_to_output_dir(tmp_path):

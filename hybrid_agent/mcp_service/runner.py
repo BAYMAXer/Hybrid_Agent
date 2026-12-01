@@ -48,20 +48,38 @@ def strip_close_browser(instruction: str) -> str:
     return adjusted or (instruction or "").strip()
 
 
-def apply_expected_files(payload: Dict[str, Any], expected: list[str]) -> Dict[str, Any]:
+def file_fingerprint(path: str):
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def expected_baseline(expected) -> dict:
+    return {os.path.expanduser(str(path)): file_fingerprint(os.path.expanduser(str(path)))
+            for path in expected or []}
+
+
+def apply_expected_files(payload: Dict[str, Any], expected: list[str],
+                         baseline: Optional[dict] = None) -> Dict[str, Any]:
     """调用方声明了验收文件时，文件存在性覆盖模型判定（缺文件即失败）。
 
     浏览器会把下载放进任务目录下的日期子目录；按文件名在父目录内唯一查找，
-    避免把实现细节当成缺文件。
+    避免把实现细节当成缺文件。任务开始前已存在且未变化的旧文件不算本次产物。
     """
     if not expected or payload.get("termination_reason") == "cancelled":
         return payload
     paths = [os.path.expanduser(path) for path in expected]
-    resolved, missing = [], []
+    resolved, missing, stale = [], [], []
     for path in paths:
         target = Path(path)
         if target.exists():
-            resolved.append(str(target))
+            current = file_fingerprint(str(target))
+            if baseline is not None and path in baseline and baseline[path] == current:
+                stale.append(str(target))
+            else:
+                resolved.append(str(target))
             continue
         found = list(target.parent.rglob(target.name)) if target.parent.is_dir() else []
         found = [item for item in found if item.is_file()]
@@ -72,13 +90,19 @@ def apply_expected_files(payload: Dict[str, Any], expected: list[str]) -> Dict[s
     payload["expected_files"] = paths
     payload["resolved_files"] = resolved
     payload["missing_files"] = missing
-    if missing:
-        payload.update(success=False, termination_reason="artifact_missing",
-                       error="missing_expected_files")
+    if missing or stale:
+        payload.update(success=False,
+                       termination_reason="artifact_missing" if missing else "artifact_stale",
+                       error="missing_expected_files" if missing else "stale_expected_files")
+        if stale:
+            payload["stale_files"] = stale
+            payload["verification"] = {
+                "status": "failed", "source": "filesystem",
+                "reason": "expected files existed before the task and were not modified"}
     else:
         payload.update(success=True, termination_reason="files_verified",
                        verification={"status": "passed", "source": "filesystem",
-                                     "reason": "expected files exist"})
+                                     "reason": "expected files exist and are new or modified"})
         payload.pop("error", None)
     return payload
 
@@ -158,6 +182,7 @@ class GuiAgentRunner:
                 instruction += (f"\n\n验收文件（任务结束时必须全部存在，确认后再 request_finish）："
                                 f"\n{checklist}")
         started = time.monotonic()
+        baseline = expected_baseline(record.expected_files)
         model = grounding = None
         uploader = None
         final_status, answer_text, steps = "failed", "", 0
@@ -207,7 +232,7 @@ class GuiAgentRunner:
             }
             expected = [os.path.expanduser(path) for path in record.expected_files]
             if expected:
-                apply_expected_files(payload, expected)
+                apply_expected_files(payload, expected, baseline)
             if not result.success and not expected:
                 payload.setdefault("error", result.termination_reason or "task_failed")
             final_status = ("succeeded" if payload.get("success") else
