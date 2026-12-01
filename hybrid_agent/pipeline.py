@@ -194,6 +194,19 @@ def repeated_type_feedback(state, action) -> Optional[str]:
             '（或点击同一表单的搜索按钮），然后再检查结果。')
 
 
+def repeated_click_feedback(state, action) -> Optional[str]:
+    """同一个 ref 连续点击且没有推进时，强制换策略，避免页签/结果行死循环。"""
+    if action.action not in {'click', 'double_click', 'right_click'} or state is None:
+        return None
+    ref = str(action.args.get('target_ref') or '')
+    if not ref or str(getattr(state, 'last_action', '')) != action.action:
+        return None
+    if str(getattr(state, 'last_target_ref', '')) != ref:
+        return None
+    return ('同一个 target_ref 已经连续点击过且页面没有推进；不要继续点它。'
+            '请重新观察，改用结果行/复选框/页签内真实入口，或用 run_browser_js 读取实际 DOM。')
+
+
 class Pipeline:
     """主循环流水线。run() 只列 6 个阶段。"""
 
@@ -935,6 +948,10 @@ class Pipeline:
                     err = export_prompt_feedback(state, action)
                     if err:
                         error_type = 'export_prompt_misread'
+                if err is None and state is not None:
+                    err = repeated_click_feedback(state, action)
+                    if err:
+                        error_type = 'repeated_click_without_progress'
                 if err is None and state is not None:
                     err = repeated_type_feedback(state, action)
                     if err:
@@ -2525,6 +2542,7 @@ class Pipeline:
     def _update_program_info(self, action: Action, execution: Execution, state: StepState) -> None:
         state.last_action = action.action
         state.last_target = self._target_of(action)
+        state.last_target_ref = str(action.args.get('target_ref') or '')
         if execution.kind == "finish_request":
             state.execution_status = "request_finish"
         elif execution.kind == "terminal":
