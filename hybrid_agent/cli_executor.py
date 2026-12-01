@@ -86,9 +86,33 @@ def target_worker(args, workspace):
             return item
         op = args['operation']
         result['dispatched'] = True
+
+        def windows_shell_argv(command):
+            """cmd.exe 会吃掉 powershell -Command "..." 的引号，导致脚本被当成字符串回显。"""
+            import re
+            import shlex
+            text = command.strip()
+            match = re.match(r'(?i)^(?:call\s+)?(powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(.*)$',
+                             text, re.S)
+            if not match:
+                return ['cmd.exe', '/d', '/c', command]
+            exe, rest = match.group(1), match.group(2).strip()
+            found = re.search(r'(?i)(?:^|\s)-(?:command|comm|c)\s+(.*)$', rest, re.S)
+            if not found:
+                return ['cmd.exe', '/d', '/c', command]
+            script = found.group(1).strip()
+            if len(script) >= 2 and script[0] == script[-1] and script[0] in "\"'":
+                script = script[1:-1]
+            prefix = rest[:found.start()].strip()
+            options = shlex.split(prefix, posix=False) if prefix else []
+            options = [item[1:-1] if len(item) >= 2 and item[0] == item[-1] == '"' else item
+                       for item in options]
+            return [exe, *options, '-Command', script]
+
         if op == 'shell':
             command = args['command']
-            shell = ['cmd.exe', '/d', '/s', '/c', command] if os.name == 'nt' else ['/bin/bash', '-c', command]
+            shell = (windows_shell_argv(command) if os.name == 'nt'
+                     else ['/bin/bash', '-c', command])
             result['command'] = command
             # Spool output, never buffer unbounded stdout in RAM or wait on
             # inherited pipes from a child launched by the command.

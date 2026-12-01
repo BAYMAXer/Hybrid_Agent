@@ -43,12 +43,20 @@ python samples\run_cases.py --all --max-steps 30       # 全部（耗时长）
 
 | 用例 | 结果 | 产物 |
 | --- | --- | --- |
-| browser-001 | `completion_inconclusive`（框架），文件已下载 | `prompt.txt`（241 B） |
-| browser-001（MCP 常驻） | 同上，走 `--serve` + `run_task`/`wait_task` | `prompt.txt` |
-| browser-004 | `completion_inconclusive`，文件已导出 | 实际页面标题的 `.docx`（23 KB） |
-| browser-005 | `completion_inconclusive`，文件已导出 | 实际页面标题的 `.pdf`（145 KB） |
-| browser-006 | `stalled` | 无 |
-| browser-028 | `stalled`（零信任登录页） | 无 |
+| browser-001 | ✅ `files_verified` | `prompt.txt` |
+| browser-002 | ✅ `files_verified` | `form1.pdf`、`word记录.docx`（zip 也保留在目录） |
+| browser-003 | ✅ `files_verified` | `在昇腾 NPU 上部署推理服务.md` |
+| browser-004 | ✅ `files_verified` | `在昇腾 NPU 上部署推理服务.docx` |
+| browser-005 | ✅ `files_verified` | 日期子目录内 `在昇腾 NPU 上部署推理服务.pdf` |
+| browser-006 | ✅ `files_verified`（30 步，628s） | `DTS问题单列表_GTSLLM_26.5.RC1.xlsx` |
+| browser-007 | ❌ 高级导出流程未完成 | 无 |
+| browser-008 | ❌ 4 个附件只下载 2 个 | 2 个 PDF |
+| browser-009/010 | 按用户要求中断，未继续等超时 | — |
+| browser-011～028 | 未跑 | — |
 
-browser-004/005 的参考答案写的是 `vLLM-Benchmark测试.*`，但目标 URL 当前页面标题是
-“在昇腾 NPU 上部署推理服务”，实际导出的是该页面；参考文件名已过期。
+browser-003/004/005 的参考答案写的是 `vLLM-Benchmark测试.*`，但目标 URL 当前页面标题是
+“在昇腾 NPU 上部署推理服务”，实际导出的是该页面；`cases.json` 已按实际标题修正。
+
+已落地的稳定性改动：`--output-dir` 让浏览器下载直接进任务目录、`--expect-file` 做确定性文件验收、
+Windows PowerShell 命令不再被 `cmd.exe` 吞引号、菜单项按唯一 exact-name 走 DOM、`get_page_source`
+与重复 `request_finish` 有上限、任务末尾“关闭浏览器”被移除。

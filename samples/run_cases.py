@@ -9,8 +9,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -39,24 +41,42 @@ def run_case(case, *, max_steps: int, wait_s: int, settings: str) -> dict:
     case_id = case["用例编号"]
     work = OUT_ROOT / case_id
     output = work / "output"
+    shutil.rmtree(output, ignore_errors=True)
     output.mkdir(parents=True, exist_ok=True)
     instruction = case["任务提示词（prompt.txt）"].replace("@输出结果", str(output))
+    expected = expected_names(case)
+    expected_paths = [str(output / name) for name in expected]
     command = [str(EXE), "--task", instruction, "--max-steps", str(max_steps),
-               "--wait", str(wait_s), "--log-level", "INFO"]
+               "--wait", str(wait_s), "--log-level", "INFO", "--output-dir", str(output)]
+    for path in expected_paths:
+        command += ["--expect-file", path]
     if settings:
         command += ["--settings", settings]
     started = time.time()
     print(f"\n===== {case_id} {case['用例名称']} =====", flush=True)
     print(instruction, flush=True)
-    proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", cwd=str(ROOT))
-    (work / "stdout.json").write_text(proc.stdout or "", encoding="utf-8")
-    (work / "stderr.log").write_text(proc.stderr or "", encoding="utf-8")
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8", errors="replace",
+                            cwd=str(ROOT), bufsize=1)
+    error_lines: list[str] = []
+
+    def pump():
+        for line in proc.stderr:
+            error_lines.append(line)
+            print(f"[{case_id}] {line.rstrip()}", flush=True)
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    stdout = proc.stdout.read()
+    proc.wait()
+    reader.join(timeout=5)
+    (work / "stdout.json").write_text(stdout or "", encoding="utf-8")
+    (work / "stderr.log").write_text("".join(error_lines), encoding="utf-8")
     result = {}
     try:
-        result = json.loads(proc.stdout[proc.stdout.find("{"):])
+        result = json.loads(stdout[stdout.find("{"):])
     except ValueError:
-        result = {"raw_stdout": (proc.stdout or "")[-2000:]}
+        result = {"raw_stdout": (stdout or "")[-2000:]}
     summary = {
         "case": case_id, "name": case["用例名称"], "exit_code": proc.returncode,
         "status": result.get("status"), "success": (result.get("result") or {}).get("success"),
@@ -66,10 +86,23 @@ def run_case(case, *, max_steps: int, wait_s: int, settings: str) -> dict:
         "duration_s": round(time.time() - started, 1),
         "output_dir": str(output),
         "output_files": sorted(p.name for p in output.glob("*")) if output.is_dir() else [],
-        "expected_files": expected_names(case),
+        "expected_files": expected,
     }
     summary["missing_files"] = sorted(set(summary["expected_files"]) - set(summary["output_files"]))
-    summary["artifacts_ok"] = not summary["missing_files"]
+    # 浏览器可能把下载放进 output 下的日期子目录；按文件名唯一匹配。
+    resolved, still_missing = [], []
+    for name in summary["expected_files"]:
+        if name in summary["output_files"]:
+            resolved.append(name)
+            continue
+        found = [item for item in output.rglob(name) if item.is_file()] if output.is_dir() else []
+        if len(found) == 1:
+            resolved.append(str(found[0]))
+        else:
+            still_missing.append(name)
+    summary["resolved_files"] = resolved
+    summary["missing_files"] = still_missing
+    summary["artifacts_ok"] = not still_missing
     (work / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2),
                                        encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)

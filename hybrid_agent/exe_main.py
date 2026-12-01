@@ -36,6 +36,10 @@ def _setup_logging(level: str = "INFO") -> None:
         level=getattr(logging, str(level).upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
         handlers=[handler, stream], force=True)
+    if os.environ.get("GUI_AGENT_HTTP_LOG", "").lower() not in {"1", "true", "yes"}:
+        # 每次模型/网关调用都打一行 httpx 日志会把跑批日志淹没；需要时显式打开。
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def _inject_system_ca() -> None:
@@ -119,7 +123,9 @@ def run_stdio(settings: RuntimeSettings) -> int:
 # --------------------------------------------------------------------------- #
 # 单次任务 / 状态
 # --------------------------------------------------------------------------- #
-def run_once(settings: RuntimeSettings, instruction: str, max_steps: int, wait_s: float) -> int:
+def run_once(settings: RuntimeSettings, instruction: str, max_steps: int, wait_s: float,
+             expected_files: Optional[Sequence[str]] = None,
+             output_dir: str = "") -> int:
     from .mcp_service.server import build_service
 
     if not settings.ready:
@@ -128,7 +134,8 @@ def run_once(settings: RuntimeSettings, instruction: str, max_steps: int, wait_s
         return 2
     bundle = build_service(settings)
     try:
-        record = bundle.manager.submit(instruction, max_steps or settings.max_steps)
+        record = bundle.manager.submit(instruction, max_steps or settings.max_steps,
+                                       list(expected_files or []), output_dir)
         result = bundle.manager.wait(record.task_id, wait_s)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get("status") == "succeeded" else 1
@@ -275,6 +282,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="", help="HTTP 监听地址（默认取 GUI_AGENT_MCP_HOST 或 127.0.0.1）")
     parser.add_argument("--port", type=int, default=0, help="HTTP 端口（默认取 GUI_AGENT_MCP_PORT 或 8791）")
     parser.add_argument("--max-steps", type=int, default=0, help="单次任务步数预算")
+    parser.add_argument("--expect-file", action="append", default=[],
+                        help="任务结束必须存在的文件；可重复传入")
+    parser.add_argument("--output-dir", default="",
+                        help="浏览器下载/任务产物目录（默认用户下载目录）")
     parser.add_argument("--wait", type=float, default=900.0, help="--task 最长等待秒数")
     parser.add_argument("--log-level", default=os.environ.get("GUI_AGENT_LOG_LEVEL", "INFO"))
     parser.add_argument("--settings", default="", help="设置文件路径（默认 %%LOCALAPPDATA%%\\GuiAgent\\settings.json）")
@@ -312,7 +323,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.self_check:
         return self_check(settings)
     if args.task:
-        return run_once(settings, args.task, args.max_steps, args.wait)
+        return run_once(settings, args.task, args.max_steps, args.wait,
+                        args.expect_file, args.output_dir)
     if args.stdio:
         return run_stdio(settings)
     return run_http(settings, host, port)

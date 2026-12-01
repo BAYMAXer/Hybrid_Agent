@@ -226,6 +226,11 @@ class ChatModel:
             "model": model_name, "messages": normalized,
             "temperature": self.cfg.temperature, "max_tokens": self.cfg.max_tokens,
         }
+        extra = getattr(self.cfg, "extra_body", None)
+        if isinstance(extra, dict):
+            for key, value in extra.items():
+                if isinstance(key, str) and key not in {"model", "messages"}:
+                    payload[key] = copy.deepcopy(value)
         self.last_call = {
             "messages": copy.deepcopy(normalized), "model": model_name, "attempts": [],
             "endpoint_mode": "full", "endpoint": self.cfg.url,

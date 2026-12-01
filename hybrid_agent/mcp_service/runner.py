@@ -46,6 +46,41 @@ def strip_close_browser(instruction: str) -> str:
     return adjusted or (instruction or "").strip()
 
 
+def apply_expected_files(payload: Dict[str, Any], expected: list[str]) -> Dict[str, Any]:
+    """调用方声明了验收文件时，文件存在性覆盖模型判定（缺文件即失败）。
+
+    浏览器会把下载放进任务目录下的日期子目录；按文件名在父目录内唯一查找，
+    避免把实现细节当成缺文件。
+    """
+    if not expected or payload.get("termination_reason") == "cancelled":
+        return payload
+    paths = [os.path.expanduser(path) for path in expected]
+    resolved, missing = [], []
+    for path in paths:
+        target = Path(path)
+        if target.exists():
+            resolved.append(str(target))
+            continue
+        found = list(target.parent.rglob(target.name)) if target.parent.is_dir() else []
+        found = [item for item in found if item.is_file()]
+        if len(found) == 1:
+            resolved.append(str(found[0]))
+        else:
+            missing.append(path)
+    payload["expected_files"] = paths
+    payload["resolved_files"] = resolved
+    payload["missing_files"] = missing
+    if missing:
+        payload.update(success=False, termination_reason="artifact_missing",
+                       error="missing_expected_files")
+    else:
+        payload.update(success=True, termination_reason="files_verified",
+                       verification={"status": "passed", "source": "filesystem",
+                                     "reason": "expected files exist"})
+        payload.pop("error", None)
+    return payload
+
+
 def find_browser(explicit: str = "") -> str:
     """按显式路径 → 环境变量 → 常见安装位置 → PATH 找 Chrome/Edge。"""
     for candidate in (explicit, os.environ.get("GUI_AGENT_CHROME_PATH", ""),
@@ -96,16 +131,23 @@ class GuiAgentRunner:
         if cancel.is_set():
             raise TaskCancelled()
         self._ensure_browser()
-        env = self._build_env()
+        env = self._build_env(record)
         run_id = uuid.uuid4().hex[:12]
         event_path = runs_dir() / run_id / "events.jsonl"
         max_steps = record.max_steps or settings.max_steps
         instruction = strip_close_browser(record.instruction)
+        if record.expected_files:
+            names = [Path(path).name for path in record.expected_files]
+            if not all(name in instruction for name in names):
+                checklist = "\n".join(f"- {name}" for name in names)
+                instruction += (f"\n\n验收文件（任务结束时必须全部存在，确认后再 request_finish）："
+                                f"\n{checklist}")
         started = time.monotonic()
         model = grounding = None
         try:
             model, grounding, agent = self._build_agent(env, cancel, progress, max_steps,
-                                                        event_path, run_id)
+                                                        event_path, run_id,
+                                                        record.expected_files)
             self.log.info("任务 %s 开始：steps<=%s instruction=%r",
                           record.task_id, max_steps, instruction[:120])
             result = agent.run(instruction, max_steps=max_steps,
@@ -124,9 +166,13 @@ class GuiAgentRunner:
                 "duration_s": elapsed,
                 "event_path": str(event_path),
                 "instruction_adjusted": instruction != record.instruction.strip(),
+                "output_dir": record.output_dir,
             }
-            if not result.success:
-                payload["error"] = result.termination_reason or "task_failed"
+            expected = [os.path.expanduser(path) for path in record.expected_files]
+            if expected:
+                apply_expected_files(payload, expected)
+            if not result.success and not expected:
+                payload.setdefault("error", result.termination_reason or "task_failed")
             self.log.info("任务 %s 结束：success=%s steps=%s reason=%s",
                           record.task_id, payload["success"], payload["steps"],
                           payload["termination_reason"])
@@ -200,17 +246,22 @@ class GuiAgentRunner:
             self.log.warning("关闭浏览器失败：%s", exc)
 
     # ---- 组装 -----------------------------------------------------------
-    def _build_env(self) -> WindowsEnvironment:
+    def _build_env(self, record) -> WindowsEnvironment:
         settings = self.settings
         width, height = screen_size()
-        downloads = Path.home() / "Downloads"
+        if record.output_dir:
+            downloads = Path(record.output_dir).expanduser()
+        else:
+            downloads = Path.home() / "Downloads"
+        downloads.mkdir(parents=True, exist_ok=True)
         return WindowsEnvironment(
             browser_port=settings.browser_port, width=width, height=height,
-            downloads_dir=str(downloads) if downloads.is_dir() else None,
+            downloads_dir=str(downloads),
             window_timeout_s=20.0, browser_session_mode=settings.browser_mode)
 
     def _build_agent(self, env: WindowsEnvironment, cancel: threading.Event, progress,
-                     max_steps: int, event_path: Path, run_id: str):
+                     max_steps: int, event_path: Path, run_id: str,
+                     expected_files: Optional[list[str]] = None):
         settings = self.settings
         width, height = env.width, env.height
         model = ChatModel(settings.decision)
@@ -228,6 +279,9 @@ class GuiAgentRunner:
         def on_step(step_no, decision, execution, state) -> None:
             action = getattr(decision, "action", None)
             info = getattr(execution, "info", None) or {}
+            action_name = getattr(action, "action", "") if action is not None else "-"
+            self.log.info("任务 %s 步骤 %s：action=%s status=%s",
+                          run_id, step_no, action_name, info.get("status", ""))
             progress({
                 "step": step_no,
                 "action": None if action is None else {
@@ -246,5 +300,6 @@ class GuiAgentRunner:
             wait_config={"operation_timeout_s": 300, "task_timeout_s": settings.task_timeout_s},
             progress_config={"no_progress_limit": 5},
             decision_judge=judge, event_path=str(event_path),
-            cancel_event=cancel, step_callback=on_step)
+            cancel_event=cancel, step_callback=on_step,
+            expected_files=expected_files)
         return model, grounding, agent

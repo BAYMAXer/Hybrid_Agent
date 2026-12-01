@@ -74,6 +74,9 @@ class StepState:
     terminal_result: str = ""
     code_agent_result: str = ""
     page_source: str = ""
+    page_source_reads: int = 0
+    page_source_page_id: str = ""
+    finish_attempts: int = 0
     browser_result: str = ""
     memory_text: str = ""
     prompt_metadata: Dict[str, Any] = field(default_factory=dict)

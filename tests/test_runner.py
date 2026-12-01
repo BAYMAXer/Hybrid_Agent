@@ -1,8 +1,11 @@
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 from hybrid_agent.adapters.windows_env import WindowsEnvironment
-from hybrid_agent.mcp_service.runner import GuiAgentRunner, strip_close_browser
+from hybrid_agent.mcp_service.runner import (GuiAgentRunner, apply_expected_files,
+                                             strip_close_browser)
+from hybrid_agent.pipeline import missing_expected_files
 from hybrid_agent.runtime_settings import load_runtime_settings
 from tests.support import cloud_env
 
@@ -13,6 +16,55 @@ def test_strip_close_browser_clause():
     # 整句就是关闭浏览器时不改写，避免变成空任务
     assert strip_close_browser("完成后关闭浏览器") == "完成后关闭浏览器"
     assert strip_close_browser("关闭浏览器") == "关闭浏览器"
+
+
+def test_expected_files_override_model_verdict(tmp_path):
+    good = tmp_path / "result.xlsx"
+    good.write_bytes(b"x")
+    payload = {"success": False, "termination_reason": "completion_inconclusive",
+               "verification": {"status": "unknown"}}
+    applied = apply_expected_files(dict(payload), [str(good)])
+    assert applied["success"] is True
+    assert applied["termination_reason"] == "files_verified"
+    assert applied["missing_files"] == []
+    assert "error" not in applied
+
+    missing = apply_expected_files(dict(payload), [str(tmp_path / "nope.xlsx")])
+    assert missing["success"] is False
+    assert missing["termination_reason"] == "artifact_missing"
+    assert missing["missing_files"]
+
+    nested = tmp_path / "out" / "2026-12-01" / "result.pdf"
+    nested.parent.mkdir(parents=True)
+    nested.write_bytes(b"pdf")
+    found = apply_expected_files(dict(payload), [str(tmp_path / "out" / "result.pdf")])
+    assert found["success"] is True
+    assert found["resolved_files"] == [str(nested)]
+
+    cancelled = apply_expected_files({"success": False, "termination_reason": "cancelled"},
+                                     [str(good)])
+    assert cancelled["termination_reason"] == "cancelled"
+    assert cancelled.get("success") is False
+
+
+def test_build_env_routes_downloads_to_output_dir(tmp_path):
+    settings = load_runtime_settings(cloud_env())
+    runner = GuiAgentRunner(settings)
+    output = tmp_path / "out"
+    env = runner._build_env(SimpleNamespace(output_dir=str(output)))
+    try:
+        assert env.downloads_dir == str(output)
+        assert output.is_dir()
+    finally:
+        env.close()
+
+
+def test_missing_expected_files_reports_names(tmp_path):
+    present = tmp_path / "out" / "2026-12-01" / "a.pdf"
+    present.parent.mkdir(parents=True)
+    present.write_bytes(b"x")
+    assert missing_expected_files([str(tmp_path / "out" / "a.pdf")]) == []
+    assert missing_expected_files([str(tmp_path / "out" / "b.pdf")]) == ["b.pdf"]
 
 
 def test_runner_builds_full_endpoint_agent(tmp_path):

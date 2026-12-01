@@ -24,7 +24,7 @@ class Agent:
                  completion_spec=None, context_config=None, private_completion_spec=None,
                  planner_model=None, event_path=None, run_manifest=None, max_replans=3,
                  wait_config=None, verifier_model=None, progress_config=None, decision_judge=None, mode_prompts=None, knowledge_method="all", knowledge_jev_url="",
-                 cancel_event=None):
+                 cancel_event=None, expected_files=None):
         from .prompt_settings import validate_mode_prompts
         self.mode_prompts = validate_mode_prompts(mode_prompts)
         from .knowledge_selection import validate_method
@@ -50,6 +50,7 @@ class Agent:
         self.event_path = event_path
         self.run_manifest = run_manifest
         self.cancel_event = cancel_event
+        self.expected_files = list(expected_files or [])
         self.os_name = getattr(env, "os_name", "linux")
         # 浏览器专用环境（WindowsEnvironment）用精简提示词：去掉表格/子Agent/技能，强化 DOM 定位
         self.browser_only = bool(getattr(env, "browser_only", False))
@@ -86,7 +87,7 @@ class Agent:
             verifier_model=self.verifier_model,
             event_path=self.event_path if event_path is None else event_path,
             run_id=run_id, run_manifest=self.run_manifest,
-            cancel_event=self.cancel_event,
+            cancel_event=self.cancel_event, expected_files=self.expected_files,
         )
         try:
             return pipeline.run(task)

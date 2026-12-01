@@ -34,6 +34,8 @@ class TaskRecord:
     progress: Dict[str, Any] = field(default_factory=dict)
     result: Optional[Dict[str, Any]] = None
     error: str = ""
+    expected_files: List[str] = field(default_factory=list)
+    output_dir: str = ""
 
     @property
     def terminal(self) -> bool:
@@ -54,6 +56,8 @@ class TaskRecord:
             "progress": dict(self.progress),
             "result": self.result,
             "error": self.error,
+            "expected_files": list(self.expected_files),
+            "output_dir": self.output_dir,
         }
 
 
@@ -75,7 +79,9 @@ class TaskManager:
         self._worker.start()
 
     # ---- 对外 API -------------------------------------------------------
-    def submit(self, instruction: str, max_steps: int = 0) -> TaskRecord:
+    def submit(self, instruction: str, max_steps: int = 0,
+               expected_files: Optional[List[str]] = None,
+               output_dir: str = "") -> TaskRecord:
         if not isinstance(instruction, str) or not instruction.strip():
             raise ValueError("instruction 不能为空")
         text = instruction.strip()
@@ -83,7 +89,16 @@ class TaskManager:
             raise ValueError(f"instruction 超过 {MAX_INSTRUCTION_CHARS} 字符")
         if type(max_steps) is not int or max_steps < 0:
             raise ValueError("max_steps 必须是非负整数")
-        record = TaskRecord(task_id=uuid.uuid4().hex[:12], instruction=text, max_steps=max_steps)
+        expected: List[str] = []
+        for value in expected_files or []:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("expected_files 必须是非空字符串列表")
+            expected.append(value.strip())
+        if output_dir and (not isinstance(output_dir, str) or len(output_dir) > 1000):
+            raise ValueError("output_dir 必须是路径字符串")
+        record = TaskRecord(task_id=uuid.uuid4().hex[:12], instruction=text,
+                            max_steps=max_steps, expected_files=expected,
+                            output_dir=(output_dir or "").strip())
         with self._lock:
             self._records[record.task_id] = record
             self._cancel[record.task_id] = threading.Event()

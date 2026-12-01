@@ -316,11 +316,22 @@ class WindowsEnvironment(Environment):
         # Do not resolve a card description against those unrelated controls;
         # let screenshot grounding choose the card while explicit refs still work.
         selected_mode = ((obs.info or {}).get('decision_mode') or {}).get('mode')
+        target = str(action.args.get("target") or "")
         if ((selected_mode == 'gui' or (selected_mode is None and observation_scene(obs).get("mode") == "browser_gui"))
                 and action.action in {"click", "double_click", "right_click"}):
+            # 菜单项（role=menuitem）常带图标字体私用区字符，名字仍可精确匹配。
+            # 只接受唯一的精确文本节点，避免把卡片描述误配到无关控件。
+            ref = self._strict_text_ref(obs, target)
+            if ref:
+                action.args["target_ref"] = ref
+                try:
+                    route = session.route(action, obs)
+                except Exception:  # noqa: BLE001
+                    route = None
+                if route is not None:
+                    return route
             return None
         # 语义兜底：target 描述 → ref（仍在结构层）
-        target = str(action.args.get("target") or "")
         if target:
             exposed = obs.info.get("exposed_refs") if isinstance(obs.info, dict) else None
             if exposed is not None and not exposed:
@@ -338,6 +349,26 @@ class WindowsEnvironment(Environment):
                 return session.route(action, obs)
         # 结构解析失败：返回 None → 视觉定位（grounding 定坐标 → CDP 虚拟点击）
         return None
+
+    @staticmethod
+    def _strict_text_ref(obs, target):
+        """唯一 exact-name 的可交互节点；忽略图标字体私用区字符。"""
+        def normalize(value):
+            text = ''.join(char for char in str(value or '')
+                           if not 0xE000 <= ord(char) <= 0xF8FF)
+            return ' '.join(text.split()).casefold()
+
+        wanted = normalize(target)
+        if not wanted:
+            return None
+        matches = set()
+        for block in getattr(obs, 'context', None) or []:
+            if not isinstance(block, dict) or block.get('kind') != 'browser_ax':
+                continue
+            for node in block.get('nodes') or []:
+                if node.get('direct') and node.get('ref') and normalize(node.get('name')) == wanted:
+                    matches.add(str(node['ref']))
+        return matches.pop() if len(matches) == 1 else None
 
     @staticmethod
     def _route_identity(obs):

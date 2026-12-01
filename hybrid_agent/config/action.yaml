@@ -51,7 +51,7 @@ actions:
 
   scroll:
     params: [direction, amount]
-    description: "滚动页面（direction=up/down，amount=滚动格数）"
+    description: "滚动页面（direction=up/down，amount=滚动格数，1格约120px；长页面找附件可一次100~500格快速到底）"
     kind: env
     resolve: none
 

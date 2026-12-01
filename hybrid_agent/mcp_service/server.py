@@ -93,10 +93,11 @@ def build_service(settings: RuntimeSettings,
             raise ValueError("wait_seconds 必须是非负数")
         return min(float(wait_seconds), MAX_WAIT_SECONDS)
 
-    def submit(instruction: str, max_steps: int = 0) -> TaskRecord:
+    def submit(instruction: str, max_steps: int = 0,
+               expected_files: Optional[list[str]] = None, output_dir: str = "") -> TaskRecord:
         if not settings.ready:
             raise RuntimeError("模型配置未就绪：" + "；".join(settings.errors))
-        return manager.submit(instruction, resolve_steps(max_steps))
+        return manager.submit(instruction, resolve_steps(max_steps), expected_files, output_dir)
 
     server = MCPServer(
         "gui-agent", version=SERVICE_VERSION,
@@ -108,15 +109,20 @@ def build_service(settings: RuntimeSettings,
         ))
 
     @server.tool(name="run_task")
-    def run_task(instruction: str, max_steps: int = 0, wait_seconds: int = 0) -> Dict[str, Any]:
+    def run_task(instruction: str, max_steps: int = 0, wait_seconds: int = 0,
+                 expected_files: Optional[list[str]] = None,
+                 output_dir: str = "") -> Dict[str, Any]:
         """Start a GUI/browser task on the local machine.
 
         Args:
             instruction: Natural-language task for the agent.
             max_steps: Optional step budget; 0 uses the configured default.
             wait_seconds: 0 returns immediately with a task_id; >0 waits up to 240s.
+            expected_files: Optional absolute paths that must exist when the task ends.
+                When provided, missing files fail the task even if the model says done.
+            output_dir: Optional directory for browser downloads / task artifacts.
         """
-        record = submit(instruction, max_steps)
+        record = submit(instruction, max_steps, expected_files, output_dir)
         if wait_seconds:
             return manager.wait(record.task_id, bounded_wait(wait_seconds))
         return record.to_dict()

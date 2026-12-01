@@ -239,6 +239,18 @@ def load_runtime_settings(env: Optional[Mapping[str, str]] = None) -> RuntimeSet
 
     errors: list[str] = []
 
+    extra_body: Dict[str, Any] = {}
+    raw_extra = (_text(values, "GUI_AGENT_DECISION_EXTRA_BODY")
+                 or _text(values, "BAGENT_DECISION_EXTRA_BODY"))
+    if raw_extra:
+        try:
+            parsed = json.loads(raw_extra)
+        except ValueError as exc:
+            raise ValueError("BAGENT_DECISION_EXTRA_BODY 必须是 JSON 对象") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("BAGENT_DECISION_EXTRA_BODY 必须是 JSON 对象")
+        extra_body = parsed
+
     # 决策模型
     decision_url = _text(values, "BAGENT_DECISION_URL")
     if not decision_url:
@@ -251,7 +263,8 @@ def load_runtime_settings(env: Optional[Mapping[str, str]] = None) -> RuntimeSet
             settings.decision = ModelConfig(
                 name=_text(values, "BAGENT_DECISION_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL,
                 url=decision_url, api_key=api_key, endpoint_mode="full",
-                headers=headers, verify=settings.verify, vision=True)
+                headers=headers, verify=settings.verify, vision=True,
+                extra_body=extra_body)
         except ValueError as exc:
             errors.append(str(exc))
 

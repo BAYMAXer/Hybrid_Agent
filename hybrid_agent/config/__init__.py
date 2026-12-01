@@ -85,6 +85,8 @@ class ModelConfig:
     endpoint_mode: str = "openai"
     headers: Dict[str, str] = field(default_factory=dict, repr=False)  # 云网关鉴权头，不写日志
     verify: Any = True               # True / CA 证书路径；exe 启动时另有系统证书库注入
+    # 完整端点允许附带厂商参数（如 vLLM 的 chat_template_kwargs.enable_thinking）。
+    extra_body: Dict[str, Any] = field(default_factory=dict, repr=False)
     capture_rollout: bool = False    # Request real server token IDs/logprobs; never reconstruct them.
     policy_revision: str = ""        # Expected immutable behavior revision, checked against server metadata.
     tokenizer_revision: str = ""

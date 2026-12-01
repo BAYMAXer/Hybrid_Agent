@@ -102,6 +102,47 @@ except Exception:  # noqa: BLE001
 # --------------------------------------------------------------------------- #
 # 主循环流水线
 # --------------------------------------------------------------------------- #
+def page_source_feedback(state):
+    """get_page_source only supplements a missing AX; repeated reads are not progress."""
+    info = (state.obs.info if getattr(state, 'obs', None) else {}) or {}
+    direct = info.get('ax_direct_count') or 0
+    page_id = str(info.get('page_id') or info.get('document_id') or '')
+    if direct:
+        return ('当前 AX 已包含可操作控件，禁止用 get_page_source 代替操作；'
+                '请直接使用本轮 target_ref 或可见 target。')
+    reads = int(getattr(state, 'page_source_reads', 0) or 0)
+    if reads and page_id and page_id == str(getattr(state, 'page_source_page_id', '') or ''):
+        return '本页源码已读取过且页面没有变化，禁止重复读取；请基于当前观察操作或换入口。'
+    state.page_source_reads = reads + 1
+    state.page_source_page_id = page_id
+    return None
+
+
+def finish_request_feedback(state, action_name):
+    """Repeated finish requests without new evidence must not consume the budget."""
+    if action_name == 'request_finish':
+        if int(getattr(state, 'finish_attempts', 0) or 0) >= 2:
+            return ('验收请求已连续提交且证据没有变化；请继续操作或使用 fail()，'
+                    '不要再重复 request_finish。')
+        state.finish_attempts = int(getattr(state, 'finish_attempts', 0) or 0) + 1
+    else:
+        state.finish_attempts = 0
+    return None
+
+
+def missing_expected_files(expected):
+    """任务声明的验收文件里尚未出现的文件名（兼容日期子目录）。"""
+    missing = []
+    for value in expected or []:
+        target = Path(os.path.expanduser(str(value)))
+        if target.exists():
+            continue
+        found = list(target.parent.rglob(target.name)) if target.parent.is_dir() else []
+        if not [item for item in found if item.is_file()]:
+            missing.append(target.name)
+    return missing
+
+
 class Pipeline:
     """主循环流水线。run() 只列 6 个阶段。"""
 
@@ -112,7 +153,7 @@ class Pipeline:
                  completion_spec=None, context_config=None, private_completion_spec=None,
                  planner_model=None, event_path=None, run_id=None, run_manifest=None, max_replans=3,
                  wait_config=None, verifier_model=None, progress_config=None, decision_judge=None, mode_prompts=None, knowledge_method="all", knowledge_jev_url="",
-                 cancel_event=None):
+                 cancel_event=None, expected_files=None):
         from .prompt_settings import validate_mode_prompts
         self.mode_prompts = validate_mode_prompts(mode_prompts)
         from .knowledge_selection import validate_method
@@ -141,6 +182,7 @@ class Pipeline:
         self._current_step = 0
         self.max_replans = max(0, int(max_replans))
         self.cancel_event = cancel_event
+        self.expected_files = list(expected_files or [])
         self._replans = 0
         self.completion = None
         self.planning_calls = []
@@ -842,6 +884,14 @@ class Pipeline:
                     err = redundant_sort_selection_error(action, state.obs) or None
                     if err:
                         error_type = 'redundant_control_action'
+                if err is None and state is not None and action.action == 'get_page_source':
+                    err = page_source_feedback(state)
+                    if err:
+                        error_type = 'redundant_page_source'
+                if err is None and state is not None:
+                    err = finish_request_feedback(state, action.action)
+                    if err:
+                        error_type = 'redundant_finish_request'
                 if err is None and state is not None and action.action == 'wait':
                     info = state.obs.info or {} if state.obs else {}
                     render = next((info.get(key, {}) for key in ('render_wait', 'page_readiness_wait')
