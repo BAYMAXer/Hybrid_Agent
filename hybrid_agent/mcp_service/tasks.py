@@ -13,6 +13,8 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from ..artifact_contract import infer_artifact_contract
+
 MAX_INSTRUCTION_CHARS = 8000
 TERMINAL = {"succeeded", "failed", "cancelled"}
 
@@ -100,6 +102,10 @@ class TaskManager:
             raise ValueError("output_dir 必须是路径字符串")
         if run_mode not in {"production", "local"}:
             raise ValueError("run_mode 只能是 production 或 local")
+        inferred_dir, inferred_expected = infer_artifact_contract(text, output_dir, expected)
+        output_dir = output_dir or inferred_dir
+        if not expected:
+            expected = inferred_expected
         record = TaskRecord(task_id=uuid.uuid4().hex[:12], instruction=text,
                             max_steps=max_steps, expected_files=expected,
                             output_dir=(output_dir or "").strip(), run_mode=run_mode)

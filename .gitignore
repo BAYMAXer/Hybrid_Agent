@@ -20,3 +20,4 @@ settings.json
 cases.json
 samples/browser-*/
 samples/summary*.json
+mcp-stdio.json
