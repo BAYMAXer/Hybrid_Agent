@@ -33,7 +33,14 @@ python samples\run_cases.py browser-028 ... browser-001 --runner python --max-st
 3. **测试模式仍受页面/截图可用性影响**：027 的失败是截图/AX 采集失败，不是业务动作错误。
 4. **日志看板已能区分本地测试与 exe 1.0.0 任务**：任务卡显示 `本地测试`/`用户任务` + `exe 1.0.0`。
 
-## 夜间回归（01:30）
+## 夜间稳定性修复（02:00）
+
+- 生产日志发现 `wait_browser_flow` 抛 `AttributeError: 'dict' object has no attribute 'status'`：
+  `manager.wait()` 返回 dict，`_contract()` 只接受 TaskRecord。
+- 已让 `_contract()` 同时接受 TaskRecord 和 to_dict() 字典；新增回归测试。
+- 重建/安装 exe，生产 MCP `ok=true, queue=0`；53 项测试通过。
+
+
 
 - 冒烟回归 `001/002/003`：全部 `succeeded / files_verified`（2 / 12 / 7 步），
   说明新增的截图重试、精确文本路由、同 ref 防循环没有破坏基础下载链路。
