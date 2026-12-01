@@ -477,6 +477,35 @@ class WindowsEnvironment(Environment):
         coordinate_space = action.args.get("coordinate_space")
         coordinate_actions = ("click", "double_click", "right_click", "type", "select", "drag_and_drop")
         if action.args.get("grounding_failed"):
+            target = str(action.args.get("target") or "").strip()
+            # 视觉定位失败但目标是页面文字：用一次 JS 精确点击该文本，
+            # 覆盖菜单项/弹窗“确定”这类图标字体或非直接节点。
+            if target and name in {"click", "double_click"}:
+                try:
+                    import json
+                    js = (
+                        "(function(){var t=%s;var all=[...document.querySelectorAll('*')];"
+                        "var leaf=all.find(function(e){return e.children.length===0&&e.textContent.trim()===t;});"
+                        "var el=leaf||all.find(function(e){return e.textContent.trim()===t;});"
+                        "if(!el)return JSON.stringify({found:false});"
+                        "el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));"
+                        "el.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));"
+                        "el.click();"
+                        "var r=el.getBoundingClientRect();"
+                        "return JSON.stringify({found:true,tag:el.tagName,x:r.x+r.width/2,y:r.y+r.height/2});"
+                        "})()" % json.dumps(target, ensure_ascii=False)
+                    )
+                    raw = self.evaluate_js(js)
+                    parsed = json.loads(raw) if isinstance(raw, str) else raw
+                    if isinstance(parsed, dict) and parsed.get("found"):
+                        obs = self.observe()
+                        return StepResult(observation=obs, info={
+                            "status": "executed", "dispatched": True,
+                            "channel": "browser_js_text", "resolved": "text",
+                            "coord": [parsed.get("x"), parsed.get("y")],
+                            "target": target, "artifacts": obs.info.get("artifacts", [])})
+                except Exception:  # noqa: BLE001
+                    pass
             return StepResult(observation=self.observe(), info={
                 "status": "rejected", "dispatched": False, "error": "grounding failed"})
 
