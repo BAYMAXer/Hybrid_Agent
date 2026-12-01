@@ -33,6 +33,35 @@ python samples\run_cases.py browser-028 ... browser-001 --runner python --max-st
 3. **测试模式仍受页面/截图可用性影响**：027 的失败是截图/AX 采集失败，不是业务动作错误。
 4. **日志看板已能区分本地测试与 exe 1.0.0 任务**：任务卡显示 `本地测试`/`用户任务` + `exe 1.0.0`。
 
-## 待跑
+## 夜间修复验证（22:45–22:55）
 
-browser-023 ～ browser-001 仍按倒序继续执行；跑完后补齐每条的结果与根因。
+- `browser-009 DBox` 补跑：`succeeded / files_verified`，6 步，文件 7,669,605 字节；UTF-8 输出修复生效。
+- `browser-004 wiki Word` 补跑：`succeeded / files_verified`，6 步；截图重试 + 菜单精确文本路由生效，不再反复 grounding_failed。
+- `browser-005 wiki PDF` 补跑：`succeeded / files_verified`，7 步；同一修复生效。
+- 已重建并安装 exe，生产 MCP 仍 `ok=true, queue=0`。
+- 仍待处理：`012` 同 ref 页签循环、`016/015` 附件批量下载、`026/025` ESDP 菜单循环、`007/006` DTS 搜索结果/导出。
+
+
+
+- 新增成功：`014/013/011/010/008` 均 `files_verified`；`010` 用了 20 步。
+- `browser-012 GDEMate`：13 步失败，反复点击“测试策略”同一个 `target_ref=3`，页签没有推进，属于“跑不通/拖沓”。需要加同 ref 连续点击保护或改用页签内真实入口。
+- `browser-009 DBox`：文件已下载（`GTSLLM 26.5.0 模型推理系统功能设计说明书.docx`），但子进程在打印结果时因 ✅ 字符触发 GBK `UnicodeEncodeError`，stdout 为空，run_cases 记为 null。已在 `exe_main.main()` 把 stdout/stderr 设为 UTF-8，后续不会再复现；009 需要补跑一次确认。
+- `browser-007 DTS` 正在跑；生产 MCP 正常。
+
+
+
+- 已完成 7 条：`023/018/017` succeeded；`026/025` 超时截断；`016/015` 失败（artifact_missing）。
+- `browser-016`（16 步，0 文件）：在附件弹窗里反复“批量下载 → 确定”，没有产生下载事实。疑似弹窗没勾选“序号”全选，或确认按钮不是坐标点到的那个；需要看 AX/截图定位真实确认按钮。
+- `browser-015`（16 步，0 文件）：同一类批量下载循环。
+- `browser-014` 正在跑，生产 MCP 正常（queue=0）。
+- 待优化：附件批量下载不要在没有下载事实时重复点同一个“批量下载/确定”；应检查全选复选框状态，确认弹窗里的真实“下载/确定”按钮，并在无进展时换策略。
+
+
+
+- 生产 MCP `/health`：`ok=true, queue=0, version=1.0.0`，与测试隔离（测试 9340，生产 9333）。
+- `browser-026 ESDP 多合同`：420s 超时截断，10 步停在 `esdp.../#/licenseManagement`；动作在“License 调测与维护 / 任务中心”左侧菜单反复点击，其中第 4/5 步 `grounding_failed=true`，没有进入导出流程。属于“跑不通 + 拖沓”。
+- `browser-025 ESDP 单合同`：同一菜单区域循环，当前 9 步，预计同样超时。
+- 待优化：ESDP 左侧菜单是 hover/展开箭头交互，视觉 grounding 不稳定；应优先用 DOM ref 点击菜单文字，点不开再点展开箭头，连续两次无变化就换入口，不能在同一坐标反复点。
+- 其余有权限用例仍在队列中。
+
+
