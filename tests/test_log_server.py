@@ -36,27 +36,40 @@ def test_ingest_and_view(tmp_path):
     try:
         machine = {"machine_id": "m1", "name": "PC-1", "user": "alice", "os": "Windows", "version": "1"}
         task = {"task_id": "t1", "run_id": "r1", "instruction": "打开百度",
-                "status": "running", "started_at": 1000, "model": "common"}
+                "status": "running", "started_at": 1000, "model": "common",
+                "exe_version": "1.0.0"}
         events = [
             {"event_id": "e1", "event_type": "observation", "timestamp": 1001, "step": 1,
              "screenshot": "assets/abc.png", "action": "goto", "status": "executed"},
-            {"event_id": "e2", "event_type": "episode_end", "timestamp": 1002,
+            {"event_id": "e2", "event_type": "model_call", "timestamp": 1002, "step": 1,
+             "call": {"actor_role": "decision", "model": "common", "purpose": "decide",
+                      "messages": [{"role": "user", "content": "打开百度"}],
+                      "response": '{"action":"goto"}',
+                      "usage": {"input_tokens": 10, "output_tokens": 2}, "latency_ms": 12.5}},
+            {"event_id": "e3", "event_type": "episode_end", "timestamp": 1003,
              "outcome": {"success": True, "final_answer": "ok", "steps": 1}},
         ]
         assert _post(base + "/api/v1/ingest", {"machine": machine, "task": task,
-                                               "events": events})["accepted"] == 2
-        assert _post(base + "/api/v1/images/m1/t1/abc.png", b"\x89PNGdata", raw=True)["ok"]
+                                               "events": events})["accepted"] == 3
+        assert _post(base + "/api/v1/images?machine_id=m1&task_id=t1&image_id=abc.png",
+                     b"\x89PNGdata", raw=True)["ok"]
         detail = _get(base + "/api/v1/tasks/t1")
         assert detail["machine_name"] == "PC-1"
-        assert len(detail["events"]) == 2
+        assert detail["agent_version"] == "1.0.0"
+        assert len(detail["events"]) == 3
         assert detail["events"][0]["screenshot_url"] == "/api/v1/images/m1/t1/abc.png"
         assert detail["events"][0]["step"] == 1
+        assert detail["events"][0]["title"]
+        assert detail["events"][1]["io"]["input_text"].find("打开百度") >= 0
+        assert "goto" in detail["events"][1]["io"]["output_text"]
+        assert detail["events"][2]["title"] == "任务结束"
         listing = _get(base + "/api/v1/tasks?machine_id=m1")
         assert listing["total"] == 1
         assert listing["tasks"][0]["task_id"] == "t1"
         machines = _get(base + "/api/v1/machines")["machines"]
         assert machines[0]["machine_id"] == "m1"
         assert _get(base + "/api/v1/health")["ok"]
+        assert _get(base + "/api/v1/health")["version"] == "1.0.0"
     finally:
         httpd.shutdown()
         httpd.server_close()

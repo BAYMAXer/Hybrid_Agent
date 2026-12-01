@@ -21,7 +21,7 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | POST | `/api/v1/ingest` | 机器 + 任务元数据 + 一批原始事件（按 `event_id` 幂等） |
-| POST | `/api/v1/images/{machine_id}/{task_id}/{image_id}` | 原始截图字节（按 ID 幂等） |
+| POST | `/api/v1/images?machine_id=&task_id=&image_id=` | 原始截图字节（按 ID 幂等） |
 
 查看/查询接口：
 
@@ -35,16 +35,29 @@
 | GET | `/` | 查看页面（机器筛选、任务列表、步骤时间线、截图、原始 JSON） |
 
 事件保留完整原始 JSON；服务同时抽出 `step / type / action / status / actor_role /
-parent_decision_id / observation_id / screenshot` 等列，既能细粒度排查，也能直接
-给优化模型做样本。
+parent_decision_id / observation_id / screenshot` 等列，并生成中文 `title/summary`
+（例如“步骤 3 · 动作执行 · click 导出 · 已执行”），既能细粒度排查，也能直接给优化模型做样本。
 
 ## 机器与任务标识
 
 - `machine_id`：每个安装生成的 UUID，保存在 `%LOCALAPPDATA%\GuiAgent\machine.json`；
   同时上报主机名、用户名、OS、exe 版本。
 - `task_id`：MCP/`--task` 的任务 ID（每次任务唯一）；`run_id` 是本次 episode。
-- 查看页任务列表直接显示“机器名 / task_id / 状态 / 步数 / 指令”，详情页显示
-  每个事件的步骤号、动作、状态、截图和模型调用原始数据。
+- **每个任务单独记录产生它的 exe 版本**（`agent_version`，来自任务上报的 `exe_version`），
+  看板任务卡片显示 `exe 1.0.0`；当前 exe `VERSION=1.0.0`，正式发布前不递增。
+- 查看页任务列表直接显示“机器名 / task_id / 状态 / 步数 / exe 版本 / 指令”，详情页显示
+  每个事件的步骤号、动作、状态、截图和模型输入输出。
+
+## 模型输入输出（三类）
+
+每条 `model_call` / `jev_call` / `grounding` 事件都会抽取结构化 `io`：
+
+- 角色：`decision`（决策）、`planner`（规划）、`verifier`/Jev（核查）、`grounding`（定位）；
+- 模型名、purpose、tokens、延迟；
+- 输入文本、输入截图；
+- 输出文本（JSON 会格式化）。
+
+看板事件行有“模型输入/输出”按钮，点开可看完整输入/输出与截图，不需要翻原始 JSON。
 
 ## 部署（已在本机执行）
 
@@ -105,7 +118,9 @@ exe 默认上传到 `http://10.170.31.148:8003`，无需配置即可用。可覆
 
 - 数据库：`/data/gui_agent_logs/data/logs.db`（WAL，自动建表）。
 - 截图：`/data/gui_agent_logs/data/images/<machine_id>/<task_id>/`。
-- 任务列表默认按开始时间倒序；事件按 `seq` 排序，保留原始 JSON。
+- 查看页任务列表默认按开始时间倒序；事件按 `seq` 排序，保留原始 JSON。
+- 详情页不会自动刷新；任务列表每 5 秒刷新。需要跟踪运行中任务时勾选“自动刷新详情”，
+  且用户展开 JSON 时自动刷新会暂停，不会把正在看的内容合起来。
 - 清理策略建议按 `tasks.started_at` 定期删除 30 天前任务及其图片（当前未自动清理）。
 
 ## 已验证

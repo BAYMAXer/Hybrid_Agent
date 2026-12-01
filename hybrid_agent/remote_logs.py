@@ -54,8 +54,13 @@ def machine_identity(data_dir: Path) -> MachineIdentity:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and data.get("machine_id"):
-                return MachineIdentity(**{key: str(data.get(key, ""))
-                                          for key in ("machine_id", "name", "user", "os", "version")})
+                identity = MachineIdentity(**{key: str(data.get(key, ""))
+                                              for key in ("machine_id", "name", "user", "os", "version")})
+                # 升级 exe 后版本号跟着更新，machine_id 保持不变。
+                identity.version = _version()
+                path.write_text(json.dumps(asdict(identity), ensure_ascii=False, indent=2),
+                                encoding="utf-8")
+                return identity
         except (OSError, ValueError, TypeError):
             pass
     identity = MachineIdentity(
@@ -96,6 +101,7 @@ class RemoteLogUploader:
         self._warned = False
         self._meta_sent = False
         self._meta_next = 0.0
+        self._finalized = False
 
     # ---- 生命周期 -------------------------------------------------------
     def start(self) -> None:
@@ -103,6 +109,7 @@ class RemoteLogUploader:
 
     def finalize(self, *, status: str, success: bool, answer: str = "", steps: int = 0) -> None:
         with self._lock:
+            self._finalized = True
             self.task.update(status=status, success=bool(success),
                              answer=answer or "", steps=int(steps or 0),
                              updated_at=time.time())
@@ -164,7 +171,7 @@ class RemoteLogUploader:
                 self._seq += 1
                 event["seq"] = self._seq
                 self._batch.append(event)
-                if event.get("event_type") == "episode_end":
+                if event.get("event_type") == "episode_end" and not self._finalized:
                     outcome = event.get("outcome") or {}
                     self.task.update(
                         status="succeeded" if outcome.get("success") else "failed",
@@ -182,7 +189,10 @@ class RemoteLogUploader:
             self._images.clear()
         if not batch and not images:
             return
-        self._upload_images(images, final=final)
+        failed_images = self._upload_images(images, final=final)
+        if failed_images:
+            with self._lock:
+                self._images.extend(failed_images)
         if batch:
             if not self._post(batch, final=final):
                 with self._lock:
@@ -216,15 +226,18 @@ class RemoteLogUploader:
                 time.sleep(0.5)
         return False
 
-    def _upload_images(self, names: List[str], final: bool = False) -> None:
+    def _upload_images(self, names: List[str], final: bool = False) -> List[str]:
+        failed: List[str] = []
         for name in names:
             if name in self._sent_images:
                 continue
             path = self.assets_dir / name
             if not path.is_file():
+                failed.append(name)
                 continue
-            endpoint = "%s/api/v1/images/%s/%s/%s" % (
-                self.url, quote(self.machine.machine_id), quote(self.task["task_id"]), quote(name))
+            endpoint = "%s/api/v1/images?machine_id=%s&task_id=%s&image_id=%s" % (
+                self.url, quote(self.machine.machine_id), quote(self.task["task_id"]),
+                quote(name))
             try:
                 data = path.read_bytes()
                 headers = {"Content-Type": "application/octet-stream"}
@@ -233,10 +246,14 @@ class RemoteLogUploader:
                 response = self._client.post(endpoint, content=data, headers=headers)
                 if response.status_code < 300:
                     self._sent_images.add(name)
+                else:
+                    failed.append(name)
             except Exception as exc:  # noqa: BLE001
+                failed.append(name)
                 if not self._warned:
                     LOG.warning("截图上传失败 %s：%s", name, type(exc).__name__)
                     self._warned = True
+        return failed
 
 
 def _asset_refs(value: Any) -> List[str]:

@@ -153,7 +153,11 @@ def ensure_persistent_chrome(port, chrome_path, *, profile_dir=None, platform=No
         raise FileNotFoundError(f'找不到 Chrome：{chrome_path}')
     proc = subprocess.Popen([chrome_path, f'--remote-debugging-port={port}',
         f'--user-data-dir={profile}', '--no-startup-window', '--no-first-run',
-        '--no-default-browser-check'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        '--no-default-browser-check',
+        '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
+        '--disable-background-timer-throttling',
+        '--disable-features=CalculateNativeWinOcclusion'],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL, **({'start_new_session': True} if platform != 'windows' else {}))
     _LAUNCHES[(profile, port)] = {'pid': proc.pid, 'owner_id': _marker(profile)['owner_id'], 'platform': platform}
     try:

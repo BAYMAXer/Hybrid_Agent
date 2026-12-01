@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 MAX_EVENT_BODY = 32 * 1024 * 1024
 MAX_IMAGE_BODY = 16 * 1024 * 1024
+SERVICE_VERSION = "1.0.0"
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,160}$")
 ASSET_REF = re.compile(r"assets/([A-Za-z0-9_.-]{1,160})")
 
@@ -53,6 +54,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     steps INTEGER,
     event_count INTEGER DEFAULT 0,
     model TEXT,
+    agent_version TEXT,
     meta TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
@@ -71,6 +73,9 @@ CREATE TABLE IF NOT EXISTS events (
     action TEXT,
     error TEXT,
     screenshot TEXT,
+    title TEXT,
+    summary TEXT,
+    io TEXT,
     raw TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, seq);
@@ -119,13 +124,99 @@ def _first(value: Any, keys: Iterable[str]) -> Any:
     return None
 
 
+def _assets(value: Any) -> List[str]:
+    found: List[str] = []
+    if isinstance(value, str):
+        match = ASSET_REF.search(value)
+        if match:
+            found.append(match.group(1))
+    elif isinstance(value, dict):
+        for item in value.values():
+            found.extend(_assets(item))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            found.extend(_assets(item))
+    return list(dict.fromkeys(found))
+
+
+def extract_model_io(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """把三类模型（决策/规划、grounding、Jev 核查）的输入输出抽成可读结构。"""
+    kind = event.get("event_type") or event.get("type")
+    if kind not in {"model_call", "jev_call", "grounding"}:
+        return None
+    if kind == "grounding":
+        target = event.get("target") or event.get("last_target") or ""
+        coord = event.get("coord") or event.get("result") or ""
+        return {
+            "role": "grounding", "model": event.get("model") or "UI-Venus-2-9B",
+            "purpose": "locate", "input_text": "定位目标：%s" % target,
+            "input_images": _assets(event),
+            "output_text": json.dumps(coord, ensure_ascii=False) if not isinstance(coord, str) else coord,
+            "tokens": {}, "latency_ms": event.get("latency_ms") or event.get("model_request_ms"),
+        }
+    call = event.get("call") if isinstance(event.get("call"), dict) else event
+    role = call.get("actor_role") or event.get("actor_role") or ""
+    model = call.get("model") or call.get("requested_model") or ""
+    purpose = call.get("purpose") or ""
+    inputs: List[str] = []
+    images: List[str] = _assets(call.get("request")) if isinstance(call.get("request"), (dict, list)) else []
+    messages = call.get("messages")
+    messages = call.get("messages")
+    if isinstance(messages, list):
+        for message in messages:
+            text = message.get("content")
+            role_name = message.get("role", "")
+            if isinstance(text, str):
+                inputs.append("[%s]\n%s" % (role_name, text))
+            elif isinstance(text, list):
+                for part in text:
+                    if not isinstance(part, dict):
+                        continue
+                    if part.get("type") == "text" and isinstance(part.get("text"), str):
+                        inputs.append("[%s]\n%s" % (role_name, part["text"]))
+                    if part.get("type") == "image_url":
+                        images.extend(_assets(part))
+    request = call.get("request")
+    if request is not None and not inputs:
+        inputs.append(json.dumps(request, ensure_ascii=False))
+    output = call.get("response")
+    if isinstance(output, (dict, list)):
+        output_text = json.dumps(output, ensure_ascii=False)
+    else:
+        output_text = str(output or "")
+    usage = call.get("usage") if isinstance(call.get("usage"), dict) else {}
+    tokens = {key: usage[key] for key in
+              ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens", "total_tokens")
+              if isinstance(usage.get(key), int)}
+    return {
+        "role": role, "model": model, "purpose": purpose,
+        "input_text": "\n\n".join(inputs)[:30000],
+        "input_images": list(dict.fromkeys(images))[:4],
+        "output_text": output_text[:30000],
+        "tokens": tokens,
+        "latency_ms": call.get("latency_ms"),
+    }
+
+
 def summarize_event(event: Dict[str, Any], seq: int) -> Dict[str, Any]:
     """把不同事件形状归一到可查询的列，同时保留原始 JSON。"""
     report = event.get("report") if isinstance(event.get("report"), dict) else {}
     transition = event.get("transition") if isinstance(event.get("transition"), dict) else {}
     execution = event.get("execution") if isinstance(event.get("execution"), dict) else {}
     step = _int(event.get("step")) or _int(report.get("decision_step")) or _int(transition.get("step"))
+    if step is None:
+        step = _int(execution.get("step"))
+    parent = _text(event.get("parent_decision_id"), 120)
+    if step is None and parent:
+        found_step = re.fullmatch(r"a_(\d+)", parent)
+        if found_step:
+            step = int(found_step.group(1))
     action = _first(event, ("action", "next_action")) or execution.get("action") or transition.get("action")
+    if isinstance(action, str) and action.lstrip().startswith("{"):
+        try:
+            action = json.loads(action)
+        except ValueError:
+            pass
     if isinstance(action, dict):
         action = action.get("type") or action.get("action")
     status = (event.get("status") or report.get("status") or execution.get("status")
@@ -142,13 +233,100 @@ def summarize_event(event: Dict[str, Any], seq: int) -> Dict[str, Any]:
         "step": step,
         "actor_role": _text(event.get("actor_role"), 40),
         "source": _text(event.get("source"), 40),
-        "parent_decision_id": _text(event.get("parent_decision_id"), 120),
-        "observation_id": _text(event.get("observation_id"), 120),
+        "parent_decision_id": _text(event.get("parent_decision_id"), 120),        "observation_id": _text(event.get("observation_id"), 120),
         "status": _text(status, 120),
         "action": _text(action, 120),
         "error": _text(event.get("error_type") or event.get("error"), 500),
         "screenshot": screenshot,
+        "io": extract_model_io(event),
+        "raw": event,
     }
+
+
+def describe_event(event: Dict[str, Any], summary: Dict[str, Any]) -> Tuple[str, str]:
+    """把事件翻译成一眼能看懂的中文说明（保留原始 JSON 供深挖）。"""
+    labels = {
+        "episode_start": "任务开始", "episode_end": "任务结束",
+        "workbench_start": "工作台启动", "workspace_ready": "工作目录就绪",
+        "environment_initialized": "环境初始化", "phase_timing": "阶段耗时",
+        "observation": "页面观察", "execution": "动作执行",
+        "execution_attempt": "动作尝试", "step_verification": "步骤核查",
+        "transition": "决策转换", "transition_finalized": "决策定稿",
+        "plan_revision": "计划生成/修订", "task_analysis": "任务分析",
+        "execution_queue": "执行队列更新", "decision_mode": "决策模式选择",
+        "model_call": "模型调用", "jev_call": "Jev 核查",
+        "grounding": "视觉定位", "cli_execution": "CLI 执行",
+        "operation_feedback": "运行反馈", "control_mode": "控制模式",
+        "parallel_action_review": "并行核查", "jev_transition": "Jev 动作判断",
+        "judge_checkpoint": "核查检查点", "judge_recheck": "Jev 补证",
+        "finish_review_unchanged": "验收请求无新证据",
+        "download": "下载事件", "download_wait": "下载等待",
+        "step_progress": "进度跟踪", "route": "路由决策",
+        "verification": "验收结果", "report_verification": "报告验收",
+        "knowledge_retrieval": "知识检索", "episode_error": "任务异常",
+        "action_context": "动作上下文", "task_profile": "任务画像",
+        "decision_judgment": "任务分类判断",
+    }
+    step = summary.get("step")
+    prefix = ("步骤 %s · " % step) if step else ""
+    kind = summary.get("type") or "event"
+    label = labels.get(kind, kind)
+    action = summary.get("action") or ""
+    status = summary.get("status") or ""
+    raw = summary.get("raw") or {}
+    if kind == "episode_end":
+        outcome = raw.get("outcome") or event.get("outcome") or {}
+        success = outcome.get("success")
+        reason = outcome.get("termination_reason") or outcome.get("reason") or ""
+        steps = outcome.get("steps") or ""
+        title = "任务结束"
+        detail = "成功=%s%s%s" % (success, " · 原因=" + str(reason) if reason else "",
+                                " · 步数=" + str(steps) if steps != "" else "")
+        return title, prefix + detail
+    if kind == "execution":
+        target = ""
+        act = event.get("action") or {}
+        if isinstance(act, str):
+            try:
+                act = json.loads(act)
+            except ValueError:
+                act = {}
+        if isinstance(act, dict):
+            args = act.get("args") if isinstance(act.get("args"), dict) else {}
+            target = str(args.get("target") or args.get("url") or args.get("operation") or "")
+            action = action or act.get("action") or act.get("type") or ""
+        title = "%s%s" % (prefix, label)
+        detail = "%s%s%s" % (action, (" " + target) if target else "",
+                             (" · " + status) if status else "")
+        return title, detail
+    if kind == "observation":
+        info = (raw.get("observation") or {}).get("info") or {}
+        url = info.get("url") or ""
+        title = prefix + label
+        return title, ("%s%s" % (url[:180], " · 截图" if summary.get("screenshot") else "")).strip()
+    if kind == "model_call":
+        role = summary.get("actor_role") or "decision"
+        usage = ((raw.get("call") or {}).get("usage") or {}) if isinstance(raw.get("call"), dict) else {}
+        tokens = usage.get("input_tokens") or usage.get("prompt_tokens") or ""
+        latency = (raw.get("call") or {}).get("latency_ms") if isinstance(raw.get("call"), dict) else ""
+        title = prefix + ("决策模型调用" if role == "decision" else
+                          "规划模型调用" if role == "planner" else "核查模型调用")
+        detail = "%s%s%s" % (role, (" · tokens=" + str(tokens)) if tokens else "",
+                             (" · " + str(round(latency)) + "ms") if isinstance(latency, (int, float)) else "")
+        return title, detail
+    if kind == "jev_call":
+        purpose = ((event.get("call") or {}).get("purpose") or "") if isinstance(event.get("call"), dict) else ""
+        return prefix + label, ("核查类型：%s" % purpose) if purpose else "Jev 独立核查"
+    if kind == "step_verification":
+        report = event.get("report") or {}
+        title = prefix + label
+        detail = "结果=%s%s" % (report.get("status") or "unknown",
+                               (" · " + str(report.get("reason") or "")[:120]) if report.get("reason") else "")
+        return title, detail
+    title = (prefix + label).strip()
+    detail = "%s%s%s" % (action, (" · " + status) if status else "",
+                         (" · " + str(summary.get("error"))) if summary.get("error") else "")
+    return title, detail.strip(" ·")
 
 
 class Store:
@@ -161,6 +339,40 @@ class Store:
         self.lock = threading.Lock()
         with self.lock:
             self.db.executescript(SCHEMA)
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(events)")}
+            for name in ("title", "summary", "io"):
+                if name not in columns:
+                    self.db.execute("ALTER TABLE events ADD COLUMN %s TEXT" % name)
+            task_columns = {row[1] for row in self.db.execute("PRAGMA table_info(tasks)")}
+            if "agent_version" not in task_columns:
+                self.db.execute("ALTER TABLE tasks ADD COLUMN agent_version TEXT")
+            self.db.commit()
+            self.db.execute(
+                "UPDATE tasks SET agent_version=(SELECT version FROM machines m "
+                "WHERE m.machine_id=tasks.machine_id) WHERE agent_version IS NULL")
+            self.db.commit()
+            self._backfill_descriptions()
+
+    def _backfill_descriptions(self) -> None:
+        """老事件补中文说明（升级后第一次启动执行）。"""
+        rows = self.db.execute(
+            "SELECT event_id,type,step,actor_role,status,action,error,screenshot,raw "
+            "FROM events WHERE title IS NULL OR title=''").fetchall()
+        for row in rows:
+            try:
+                raw = json.loads(row["raw"] or "{}")
+            except ValueError:
+                continue
+            summary = {"type": row["type"], "step": row["step"], "actor_role": row["actor_role"],
+                       "status": row["status"], "action": row["action"], "error": row["error"],
+                       "screenshot": row["screenshot"], "raw": raw}
+            try:
+                title, description = describe_event(raw, summary)
+            except Exception:  # noqa: BLE001
+                title, description = str(row["type"]), ""
+            self.db.execute("UPDATE events SET title=?,summary=? WHERE event_id=?",
+                            (title, description, row["event_id"]))
+        if rows:
             self.db.commit()
 
     # ---- 写入 -----------------------------------------------------------
@@ -190,18 +402,22 @@ class Store:
             started = existing["started_at"] if existing else float(
                 task.get("started_at") or (max(event_times) if event_times else now))
             updated = max([float(task.get("updated_at") or 0), started, now] + event_times)
+            task_version = _text(task.get("exe_version") or task.get("agent_version")
+                                 or machine.get("version"), 80)
             self.db.execute(
                 "INSERT INTO tasks(task_id,machine_id,run_id,instruction,status,success,answer,"
-                "started_at,updated_at,steps,model,meta) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                "started_at,updated_at,steps,model,agent_version,meta) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(task_id) DO UPDATE SET "
                 "run_id=excluded.run_id,instruction=excluded.instruction,status=excluded.status,"
                 "success=excluded.success,answer=excluded.answer,updated_at=excluded.updated_at,"
-                "steps=excluded.steps,model=excluded.model,meta=excluded.meta",
+                "steps=excluded.steps,model=excluded.model,agent_version=excluded.agent_version,"
+                "meta=excluded.meta",
                 (task_id, machine_id, _text(task.get("run_id"), 160),
                  _text(task.get("instruction"), 16000), _text(task.get("status"), 40) or "running",
                  int(task.get("success")) if task.get("success") is not None else None,
                  _text(task.get("answer"), 16000), started, updated,
-                 _int(task.get("steps")), _text(task.get("model"), 200),
+                 _int(task.get("steps")), _text(task.get("model"), 200), task_version,
                  json.dumps(task.get("meta") or {}, ensure_ascii=False)[:16000]))
             accepted = 0
             max_step = 0
@@ -218,14 +434,20 @@ class Store:
                 if not summary["event_id"]:
                     summary["event_id"] = "%s:e%d" % (task_id, seq)
                 try:
+                    title, description = describe_event(event, summary)
+                except Exception:  # noqa: BLE001
+                    title, description = summary["type"], ""
+                try:
                     self.db.execute(
                         "INSERT INTO events(event_id,task_id,machine_id,seq,ts,type,step,actor_role,"
-                        "source,parent_decision_id,observation_id,status,action,error,screenshot,raw) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "source,parent_decision_id,observation_id,status,action,error,screenshot,"
+                        "title,summary,io,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (summary["event_id"], task_id, machine_id, summary["seq"], summary["ts"],
                          summary["type"], summary["step"], summary["actor_role"], summary["source"],
                          summary["parent_decision_id"], summary["observation_id"], summary["status"],
                          summary["action"], summary["error"], summary["screenshot"],
+                         title, description,
+                         json.dumps(summary["io"], ensure_ascii=False) if summary["io"] else None,
                          json.dumps(event, ensure_ascii=False)))
                     accepted += 1
                 except sqlite3.IntegrityError:
@@ -280,7 +502,8 @@ class Store:
         with self.lock:
             total = self.db.execute("SELECT COUNT(*) AS n FROM tasks t " + clause, args).fetchone()["n"]
             rows = self.db.execute(
-                "SELECT t.*, m.name AS machine_name, m.user AS machine_user FROM tasks t "
+                "SELECT t.*, m.name AS machine_name, m.user AS machine_user, "
+                "m.version AS agent_version FROM tasks t "
                 "LEFT JOIN machines m ON m.machine_id=t.machine_id " + clause +
                 " ORDER BY t.started_at DESC LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
         return {"total": total, "limit": limit, "offset": offset,
@@ -302,7 +525,7 @@ class Store:
                 args.append(step)
             events = self.db.execute(
                 "SELECT event_id,task_id,machine_id,seq,ts,type,step,actor_role,source,"
-                "parent_decision_id,observation_id,status,action,error,screenshot,raw "
+                "parent_decision_id,observation_id,status,action,error,screenshot,title,summary,io,raw "
                 "FROM events WHERE " + clause +
                 " ORDER BY seq LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
         task = dict(row)
@@ -311,10 +534,13 @@ class Store:
 
     def _event_row(self, row: sqlite3.Row) -> Dict[str, Any]:
         item = dict(row)
-        try:
-            item["raw"] = json.loads(item.get("raw") or "{}")
-        except ValueError:
-            item["raw"] = {}
+        for key in ("raw", "io"):
+            value = item.get(key)
+            if isinstance(value, str) and value:
+                try:
+                    item[key] = json.loads(value)
+                except ValueError:
+                    item[key] = None
         if item.get("screenshot"):
             item["screenshot_url"] = (
                 "/api/v1/images/%s/%s/%s" % (item.get("machine_id", ""),
@@ -364,6 +590,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/v1/health":
                 return self._json(200, {"ok": True, "service": "gui-agent-logs",
+                                        "version": SERVICE_VERSION,
                                         "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
             if path == "/api/v1/machines":
                 return self._json(200, {"machines": self.store.list_machines()})
@@ -421,6 +648,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(payload, dict):
                     raise ValueError("body 必须是 JSON 对象")
                 return self._json(200, self.store.ingest(payload))
+            if path == "/api/v1/images":
+                query = parse_qs(parsed.query)
+                machine_id = query.get("machine_id", [""])[0]
+                task_id = query.get("task_id", [""])[0]
+                image_id = query.get("image_id", [""])[0]
+                if not machine_id or not task_id or not image_id:
+                    raise ValueError("machine_id/task_id/image_id 必填")
+                body = self._read_body(MAX_IMAGE_BODY)
+                return self._json(200, self.store.put_image(machine_id, task_id, image_id, body))
             match = re.fullmatch(r"/api/v1/images/([^/]+)/([^/]+)/([^/]+)", path)
             if match:
                 body = self._read_body(MAX_IMAGE_BODY)

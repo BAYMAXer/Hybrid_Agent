@@ -155,6 +155,7 @@ class GuiAgentRunner:
                       "instruction": instruction, "status": "running",
                       "started_at": time.time(),
                       "model": settings.decision.name if settings.decision else "",
+                      "exe_version": machine.version,
                       "meta": {"expected_files": record.expected_files,
                                "output_dir": record.output_dir,
                                "machine_name": machine.name}},

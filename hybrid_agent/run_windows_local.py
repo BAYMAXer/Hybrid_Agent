@@ -241,6 +241,9 @@ def ensure_chrome(port: int, chrome_path: str, *, pdf_downloads=False):
             "--incognito", "--no-startup-window", "--lang=en-US",
             "--no-first-run", "--no-default-browser-check",
             "--disable-session-crashed-bubble", "--disable-infobars",
+            "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+            "--disable-background-timer-throttling",
+            "--disable-features=CalculateNativeWinOcclusion",
             "--lang=en-US", "--accept-lang=en-US,en",
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(30):
