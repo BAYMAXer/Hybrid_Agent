@@ -149,6 +149,16 @@ class TaskManager:
         with self._lock:
             return record.to_dict()
 
+    def latest(self, *, prefer_active: bool = True) -> Optional[TaskRecord]:
+        """最近的任务；优先返回仍在运行/排队的任务。"""
+        with self._lock:
+            records = list(self._records.values())
+            if prefer_active:
+                active = [record for record in records if not record.terminal]
+                if active:
+                    return active[-1]
+            return records[-1] if records else None
+
     def status(self) -> Dict[str, Any]:
         with self._lock:
             current = self._records.get(self._current) if self._current else None

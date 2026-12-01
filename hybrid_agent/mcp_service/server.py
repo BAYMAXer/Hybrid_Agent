@@ -178,24 +178,27 @@ def build_service(settings: RuntimeSettings,
     @server.tool(name="continue_browser_flow")
     def continue_browser_flow(raw_user_message: str = "", task_id: str = "",
                               wait_seconds: int = 0) -> Dict[str, Any]:
-        """Resume with a follow-up instruction; starts a new task if none is running."""
-        if task_id:
-            record = manager.get(task_id)
-            if record is not None and not record.terminal:
-                if wait_seconds:
-                    return _contract(manager.wait(task_id, bounded_wait(wait_seconds)))
-                return _contract(record)
-        if not raw_user_message.strip():
+        """Resume the running/recent flow; never silently starts a URL-less task."""
+        record = manager.get(task_id) if task_id else manager.latest()
+        if record is not None and not record.terminal:
+            if wait_seconds:
+                return _contract(manager.wait(record.task_id, bounded_wait(wait_seconds)))
+            return _contract(record)
+        # 没有可恢复任务：只有明确给了新 URL 才允许新建，避免把“继续”文本变成空白页任务。
+        text = (raw_user_message or "").strip()
+        if not text:
             raise ValueError("没有可恢复的任务，且未提供新的指令")
-        return start_browser_flow(raw_user_message, wait_seconds)
+        if "http://" in text or "https://" in text:
+            return start_browser_flow(text, wait_seconds)
+        return {"kind": "failed", "task_id": task_id or (record.task_id if record else ""),
+                "error": {"code": "no_running_task",
+                          "message": "原任务已结束；请用 start_browser_flow 重新提交包含目标 URL 的完整任务"}}
 
     @server.tool(name="browser_status")
     def browser_status(task_id: str = "") -> Dict[str, Any]:
-        """Return one flow's contract state, or the queue state when task_id is empty."""
-        if task_id:
-            record = manager.get(task_id)
-            if record is None:
-                raise ValueError(f"未知任务：{task_id}")
+        """Return a flow's contract state; empty task_id uses the latest task."""
+        record = manager.get(task_id) if task_id else manager.latest()
+        if record is not None:
             return _contract(record)
         return {"kind": "idle", **manager.status()}
 

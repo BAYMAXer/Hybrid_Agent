@@ -87,11 +87,20 @@ def target_worker(args, workspace):
         op = args['operation']
         result['dispatched'] = True
 
+        def normalize_windows_command(command):
+            import re
+            # `if not exist X mkdir X && copy ...` 在目录已存在时会让 && 后半段不执行，
+            # 表现为“命令成功但文件没复制”。改成无条件 mkdir（错误静默）+ &。
+            return re.sub(
+                r'(?is)\bif\s+not\s+exist\s+("[^"]+"|[^\s&]+)\s+mkdir\s+\1\s*&&\s*',
+                r'mkdir \1 2>nul & ', str(command).strip())
+
         def windows_shell_argv(command):
             """cmd.exe 会吃掉 powershell -Command "..." 的引号，导致脚本被当成字符串回显。"""
             import re
             import shlex
-            text = command.strip()
+            text = normalize_windows_command(command)
+            command = text
             match = re.match(r'(?i)^(?:call\s+)?(powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(.*)$',
                              text, re.S)
             if not match:
@@ -111,13 +120,22 @@ def target_worker(args, workspace):
 
         if op == 'shell':
             command = args['command']
-            shell = (windows_shell_argv(command) if os.name == 'nt'
-                     else ['/bin/bash', '-c', command])
+            shell_string = False
+            if os.name == 'nt':
+                normalized = normalize_windows_command(command)
+                shell = windows_shell_argv(normalized)
+                if shell and str(shell[0]).lower().endswith('cmd.exe'):
+                    # 用 shell=True 让 Windows 自己拼命令行；直接用 list 传带引号/& 的
+                    # cmd 命令会被错误拆分，出现“命令成功但文件没复制”。
+                    shell, shell_string = normalized, True
+            else:
+                shell = ['/bin/bash', '-c', command]
             result['command'] = command
             # Spool output, never buffer unbounded stdout in RAM or wait on
             # inherited pipes from a child launched by the command.
             with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
                 proc = subprocess.Popen(shell, cwd=str(cwd), stdin=subprocess.DEVNULL,
+                                        shell=shell_string,
                                         stdout=out, stderr=err, start_new_session=os.name != 'nt',
                                         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0)
                 try:

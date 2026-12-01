@@ -19,6 +19,20 @@ def test_cmd_command_still_works(tmp_path):
     assert result["exit_code"] == 0
 
 
+def test_mkdir_then_copy_when_directory_exists(tmp_path):
+    source = tmp_path / "source.txt"
+    source.write_text("hello", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    target = out_dir / "renamed.txt"
+    command = ('if not exist "%s" mkdir "%s" && copy /Y "%s" "%s"'
+               % (out_dir, out_dir, source, target))
+    result = target_worker({"operation": "shell", "command": command, "timeout_s": 30},
+                           str(tmp_path))
+    assert result["status"] == "executed", result
+    assert target.read_text(encoding="utf-8") == "hello"
+
+
 def test_expand_archive(tmp_path):
     import zipfile
 
