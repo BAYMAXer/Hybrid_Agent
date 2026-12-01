@@ -104,7 +104,8 @@ class RemoteLogUploader:
     def finalize(self, *, status: str, success: bool, answer: str = "", steps: int = 0) -> None:
         with self._lock:
             self.task.update(status=status, success=bool(success),
-                             answer=answer or "", steps=int(steps or 0))
+                             answer=answer or "", steps=int(steps or 0),
+                             updated_at=time.time())
 
     def stop(self, timeout: float = 10.0) -> None:
         self._stop.set()

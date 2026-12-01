@@ -173,6 +173,8 @@ class Store:
         if not machine_id or not task_id:
             raise ValueError("machine.machine_id / task.task_id 必填")
         now = time.time()
+        event_times = [float(event.get("timestamp") or 0) for event in events
+                       if isinstance(event, dict) and event.get("timestamp")]
         with self.lock:
             self.db.execute(
                 "INSERT INTO machines(machine_id,name,user,os,version,first_seen,last_seen,meta) "
@@ -184,8 +186,10 @@ class Store:
                  json.dumps(machine, ensure_ascii=False)[:8000]))
             existing = self.db.execute("SELECT started_at FROM tasks WHERE task_id=?",
                                        (task_id,)).fetchone()
-            # 客户端与服务器时钟可能不一致；任务时长用服务器首次收到的时间。
-            started = existing["started_at"] if existing else now
+            # 客户端与服务器时钟可能不一致；任务时间以客户端事件时间为准。
+            started = existing["started_at"] if existing else float(
+                task.get("started_at") or (max(event_times) if event_times else now))
+            updated = max([float(task.get("updated_at") or 0), started, now] + event_times)
             self.db.execute(
                 "INSERT INTO tasks(task_id,machine_id,run_id,instruction,status,success,answer,"
                 "started_at,updated_at,steps,model,meta) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
@@ -196,7 +200,7 @@ class Store:
                 (task_id, machine_id, _text(task.get("run_id"), 160),
                  _text(task.get("instruction"), 16000), _text(task.get("status"), 40) or "running",
                  int(task.get("success")) if task.get("success") is not None else None,
-                 _text(task.get("answer"), 16000), started, now,
+                 _text(task.get("answer"), 16000), started, updated,
                  _int(task.get("steps")), _text(task.get("model"), 200),
                  json.dumps(task.get("meta") or {}, ensure_ascii=False)[:16000]))
             accepted = 0
