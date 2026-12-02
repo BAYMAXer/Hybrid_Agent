@@ -1011,13 +1011,14 @@ class Pipeline:
                     err = page_source_feedback(state)
                     if err:
                         error_type = 'redundant_page_source'
+                files_ready = bool(self.expected_files) and not missing_expected_files(self.expected_files)
                 if err is None and state is not None and action.action == 'request_finish' and self.expected_files:
                     missing_artifacts = missing_expected_files(self.expected_files)
                     if missing_artifacts:
                         err = ('验收文件尚未全部生成：' + '；'.join(missing_artifacts) +
                                '。请继续下载/查找，全部出现后才能 request_finish。')
                         error_type = 'missing_expected_artifacts'
-                if err is None and state is not None:
+                if err is None and state is not None and not (action.action == 'request_finish' and files_ready):
                     err = finish_request_feedback(state, action.action)
                     if err:
                         error_type = 'redundant_finish_request'
