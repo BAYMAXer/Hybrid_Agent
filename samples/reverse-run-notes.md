@@ -33,6 +33,15 @@ python samples\run_cases.py browser-028 ... browser-001 --runner python --max-st
 3. **测试模式仍受页面/截图可用性影响**：027 的失败是截图/AX 采集失败，不是业务动作错误。
 4. **日志看板已能区分本地测试与 exe 1.0.0 任务**：任务卡显示 `本地测试`/`用户任务` + `exe 1.0.0`。
 
+## 016/015 权限结论（09:50）
+
+- iBuy 验收单附件最终弹框返回 `EDM-E100: ... You do not have permission to access the document of this app.`
+- 这是**文档权限不足**，不是 Agent 动作问题；016 的 5 个附件因此无法下载。
+- 新增 `permission_required` 检测：页面出现 `EDM-E100`/`do not have permission`/`没有权限访问` 时立即停止，
+  返回明确原因，不再继续点 6～8 步。
+- 实测 016 在 12 步停止，final_answer 直接给出 `EDM-E100` 原文；不再 17 步 artifact_missing。
+- 015 与 016 同一附件链路，预计同样受 EDM 文档权限限制，后续按权限用例处理。
+
 ## 夜间最终状态（03:30）
 
 - 有权限 21 条：稳定成功 16 条；剩余 016/015（导航+附件专项）、026/025（ESDP hover）、012（样例版本过期）。

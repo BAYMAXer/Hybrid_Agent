@@ -68,7 +68,7 @@ def apply_expected_files(payload: Dict[str, Any], expected: list[str],
     浏览器会把下载放进任务目录下的日期子目录；按文件名在父目录内唯一查找，
     避免把实现细节当成缺文件。任务开始前已存在且未变化的旧文件不算本次产物。
     """
-    if not expected or payload.get("termination_reason") == "cancelled":
+    if not expected or payload.get("termination_reason") in {"cancelled", "permission_required"}:
         return payload
     paths = [os.path.expanduser(path) for path in expected]
     resolved, missing, stale = [], [], []

@@ -24,7 +24,7 @@
     {"case": "browser-013", "status": "succeeded", "steps": 14, "note": "iBuy PO 单"},
     {"case": "browser-014", "status": "succeeded", "steps": 12, "note": "iBuy PO 多"},
     {"case": "browser-015", "status": "failed", "steps": 16, "note": "验收单查询/附件链路，artifact_missing"},
-    {"case": "browser-016", "status": "failed", "steps": 16, "note": "验收单查询/附件链路，artifact_missing"},
+    {"case": "browser-016", "status": "permission_skipped", "steps": 12, "note": "附件 EDM-E100：无权限访问文档；已快速失败"},
     {"case": "browser-017", "status": "succeeded", "steps": 15, "note": "iBuy 验收报告单 PO"},
     {"case": "browser-018", "status": "succeeded", "steps": 11, "note": "iBuy 验收报告多 PO"},
     {"case": "browser-019", "status": "permission_skipped", "steps": 0, "note": "eISDP 无权限"},

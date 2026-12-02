@@ -207,6 +207,38 @@ def repeated_click_feedback(state, action) -> Optional[str]:
             '请重新观察，改用结果行/复选框/页签内真实入口，或用 run_browser_js 读取实际 DOM。')
 
 
+def permission_error_text(obs) -> str:
+    """识别页面里的权限错误提示，避免在无权限文档上反复重试。"""
+    if obs is None:
+        return ""
+    patterns = (
+        r"EDM-E\d+",
+        r"do not have permission",
+        r"没有权限访问",
+        r"无权限访问",
+        r"权限不足",
+        r"contact the administrator",
+    )
+    texts = []
+    for block in getattr(obs, "context", None) or []:
+        if not isinstance(block, dict):
+            continue
+        for node in block.get("nodes") or []:
+            name = str(node.get("name") or "").strip()
+            if name:
+                texts.append(name)
+    dialog = getattr(obs, "info", {}).get("dialog")
+    if isinstance(dialog, dict):
+        texts.append(str(dialog.get("message") or dialog.get("text") or ""))
+    elif dialog:
+        texts.append(str(dialog))
+    for text in texts:
+        for pattern in patterns:
+            if re.search(pattern, text, re.I):
+                return text[:400]
+    return ""
+
+
 class Pipeline:
     """主循环流水线。run() 只列 6 个阶段。"""
 
@@ -508,6 +540,12 @@ class Pipeline:
             self._current_step = step_no
             result.steps = step_no
             state = self.preprocess(state)
+            permission_error = permission_error_text(state.obs)
+            if permission_error:
+                result.termination_reason = "permission_required"
+                result.final_answer = "权限不足，已停止操作：" + permission_error
+                self._publish_diagnostic("permission_required", reason=permission_error[:300])
+                break
             if step_no == 1:
                 initial = copy.deepcopy(getattr(self.env, "episode_manifest", {}) or
                                         getattr(self.env, "initial_state", {}) or {})
