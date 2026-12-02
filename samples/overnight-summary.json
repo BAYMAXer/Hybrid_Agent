@@ -1,0 +1,41 @@
+{
+  "generated_at": "2026-12-02T08:00:00+08:00",
+  "scope": "有权限的 21 条（已跳过 MetaERP 027/028、ePlus 022/024、eISDP 019/020/021）",
+  "counts": {
+    "total": 21,
+    "succeeded": 16,
+    "failed": 3,
+    "timeout": 2,
+    "permission_skipped": 7
+  },
+  "cases": [
+    {"case": "browser-001", "status": "succeeded", "steps": 2, "note": "3ms 单附件"},
+    {"case": "browser-002", "status": "succeeded", "steps": 12, "note": "3ms 多附件"},
+    {"case": "browser-003", "status": "succeeded", "steps": 7, "note": "wiki markdown"},
+    {"case": "browser-004", "status": "succeeded", "steps": 6, "note": "wiki Word，修复截图重试+菜单路由"},
+    {"case": "browser-005", "status": "succeeded", "steps": 7, "note": "wiki PDF，同一修复"},
+    {"case": "browser-006", "status": "succeeded", "steps": 11, "note": "DTS 导出，修复结果行勾选"},
+    {"case": "browser-007", "status": "succeeded", "steps": 14, "note": "DTS 高级导出"},
+    {"case": "browser-008", "status": "succeeded", "steps": 8, "note": "稼先 4 附件"},
+    {"case": "browser-009", "status": "succeeded", "steps": 6, "note": "DBox 单文档，修复 UTF-8 输出"},
+    {"case": "browser-010", "status": "succeeded", "steps": 20, "note": "DBox 多文档，步数偏多"},
+    {"case": "browser-011", "status": "succeeded", "steps": 12, "note": "CloudTest 导出"},
+    {"case": "browser-012", "status": "failed", "steps": 13, "note": "样例期望 26.5.0，页面最新 27.2.0，数据过期"},
+    {"case": "browser-013", "status": "succeeded", "steps": 14, "note": "iBuy PO 单"},
+    {"case": "browser-014", "status": "succeeded", "steps": 12, "note": "iBuy PO 多"},
+    {"case": "browser-015", "status": "failed", "steps": 16, "note": "验收单查询/附件链路，artifact_missing"},
+    {"case": "browser-016", "status": "failed", "steps": 16, "note": "验收单查询/附件链路，artifact_missing"},
+    {"case": "browser-017", "status": "succeeded", "steps": 15, "note": "iBuy 验收报告单 PO"},
+    {"case": "browser-018", "status": "succeeded", "steps": 11, "note": "iBuy 验收报告多 PO"},
+    {"case": "browser-019", "status": "permission_skipped", "steps": 0, "note": "eISDP 无权限"},
+    {"case": "browser-020", "status": "permission_skipped", "steps": 0, "note": "eISDP 无权限"},
+    {"case": "browser-021", "status": "permission_skipped", "steps": 5, "note": "eISDP 无权限"},
+    {"case": "browser-022", "status": "permission_skipped", "steps": 13, "note": "ePlus 无权限"},
+    {"case": "browser-023", "status": "succeeded", "steps": 13, "note": "ePlus 单行，跳过前已跑通"},
+    {"case": "browser-024", "status": "permission_skipped", "steps": 15, "note": "ePlus/eCARE 无权限"},
+    {"case": "browser-025", "status": "timeout", "steps": 9, "note": "ESDP 菜单 hover 循环，420s 截断"},
+    {"case": "browser-026", "status": "timeout", "steps": 10, "note": "ESDP 菜单 hover 循环，420s 截断"},
+    {"case": "browser-027", "status": "permission_skipped", "steps": 2, "note": "MetaERP 零信任/观察失败"},
+    {"case": "browser-028", "status": "permission_skipped", "steps": 12, "note": "MetaERP 零信任登录"}
+  ]
+}

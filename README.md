@@ -815,6 +815,7 @@ wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 - 日志服务接口/部署：[`log_server/README.md`](log_server/README.md)
 - 样例跑批：[`samples/README.md`](samples/README.md)
 - 倒序验证问题记录：[`samples/reverse-run-notes.md`](samples/reverse-run-notes.md)
+- 夜间跑批汇总：[`samples/overnight-summary.json`](samples/overnight-summary.json)
 
 ---
 
