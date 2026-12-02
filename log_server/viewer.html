@@ -44,13 +44,14 @@
   .badge.local { background:#2f2347; color:#c9a8ff; }
   .badge.production { background:#1d3340; color:#7fd4e8; }
   main { flex:1; display:flex; flex-direction:column; min-width:0; }
-  #detailHead { padding:12px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
+  #detailHead { padding:12px 16px; border-bottom:1px solid var(--line); background:var(--panel);
+                max-height:220px; overflow:auto; flex-shrink:0; }
   #detailHead h2 { margin:0 0 6px; font-size:15px; }
   #detailHead .meta { color:var(--muted); font-size:12px; display:flex; gap:14px; flex-wrap:wrap; }
-  #detailHead .ins { margin-top:6px; color:#b9c6da; }
+  #detailHead .ins { margin-top:6px; color:#b9c6da; white-space:pre-wrap; }
   #toolbar { padding:8px 16px; display:flex; gap:8px; align-items:center; border-bottom:1px solid var(--line); }
   #toolbar .count { color:var(--muted); margin-left:auto; }
-  #events { flex:1; overflow:auto; }
+  #events { flex:1; min-height:180px; overflow:auto; }
   table { width:100%; border-collapse:collapse; table-layout:fixed; }
   th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
   th:nth-child(1), td:nth-child(1) { width:46px; }
