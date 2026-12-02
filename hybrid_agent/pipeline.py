@@ -561,8 +561,8 @@ class Pipeline:
                 # 截图/AX 偶发采集失败：重试几次再放弃，避免 2 步就中止整条任务。
                 messages = None
                 last_exc = first_exc
-                for attempt in range(4):
-                    time.sleep(0.8 * (attempt + 1))
+                for attempt in range(6):
+                    time.sleep(1.0 * (attempt + 1))
                     state.obs = self._observe()
                     state.screenshot_history[-1] = state.obs.screenshot
                     try:

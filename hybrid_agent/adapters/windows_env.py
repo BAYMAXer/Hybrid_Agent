@@ -193,7 +193,7 @@ class WindowsEnvironment(Environment):
         if self._observation_surface == "browser":
             # 页面仍在导航/渲染时截图会瞬时失败，重试几次再放弃。
             import time as _time
-            for _ in range(4):
+            for _ in range(8):
                 try:
                     session = self._get_browser_session()
                     if session is not None:
@@ -203,7 +203,7 @@ class WindowsEnvironment(Environment):
                     error = str(exc)
                 if screenshot is not None and metadata.get("screenshot_space") == "css_viewport":
                     break
-                _time.sleep(0.25)
+                _time.sleep(0.5)
         else:
             try:
                 session = self._get_browser_session()
@@ -483,17 +483,23 @@ class WindowsEnvironment(Environment):
             if target and name in {"click", "double_click"}:
                 try:
                     import json
+                    import re
+                    core = re.sub(r"(左侧|右侧)?菜单|右侧|左侧|展开箭头|按钮|[“”\"'「」]", "",
+                                  target).strip()
                     js = (
-                        "(function(){var t=%s;var all=[...document.querySelectorAll('*')];"
+                        "(function(){var t=%s;var c=%s;var all=[...document.querySelectorAll('*')];"
                         "var leaf=all.find(function(e){return e.children.length===0&&e.textContent.trim()===t;});"
                         "var el=leaf||all.find(function(e){return e.textContent.trim()===t;});"
+                        "if(!el&&c&&c.length>=2){var cand=all.filter(function(e){return e.children.length===0&&"
+                        "e.textContent.indexOf(c)>=0;});cand.sort(function(a,b){return a.textContent.length-b.textContent.length;});"
+                        "el=cand[0]||null;}"
                         "if(!el)return JSON.stringify({found:false});"
                         "el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));"
                         "el.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));"
                         "el.click();"
                         "var r=el.getBoundingClientRect();"
                         "return JSON.stringify({found:true,tag:el.tagName,x:r.x+r.width/2,y:r.y+r.height/2});"
-                        "})()" % json.dumps(target, ensure_ascii=False)
+                        "})()" % (json.dumps(target, ensure_ascii=False), json.dumps(core, ensure_ascii=False))
                     )
                     raw = self.evaluate_js(js)
                     parsed = json.loads(raw) if isinstance(raw, str) else raw
