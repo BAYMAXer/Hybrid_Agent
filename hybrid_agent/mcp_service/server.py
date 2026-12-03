@@ -63,6 +63,7 @@ class ServiceBundle:
     manager: TaskManager
     runner: GuiAgentRunner
     settings: RuntimeSettings
+    pool: Optional[Any] = None  # WorkerPool；串行模式为 None
 
     def health(self) -> Dict[str, Any]:
         return {
@@ -77,12 +78,15 @@ class ServiceBundle:
 
     def shutdown(self) -> None:
         self.manager.shutdown()
+        if self.pool is not None:
+            self.pool.shutdown()
         self.runner.shutdown()
 
 
 def build_service(settings: RuntimeSettings,
                   runner: Optional[GuiAgentRunner] = None) -> ServiceBundle:
     runner = runner or GuiAgentRunner(settings)
+    pool = None
     if settings.workers > 1:
         # 并发模式：每任务一个隔离子进程（独立 home/浏览器端口/profile）。
         from .pool import WorkerPool
@@ -115,7 +119,9 @@ def build_service(settings: RuntimeSettings,
             "GUI/desktop agent on this Windows machine. Call run_task with a natural-language "
             "instruction; the agent drives the local Chrome/desktop itself. Use wait_task to "
             "block until the task finishes (max 240s per call) and get_task for polling. "
-            "Tasks run one at a time. Do not ask the agent to expose credentials."
+            "Tasks may run concurrently depending on service configuration; pass distinct "
+            "output_dir/expected_files per task (overlapping expected files are rejected). "
+            "Do not ask the agent to expose credentials."
         ))
 
     @server.tool(name="run_task")
@@ -157,11 +163,17 @@ def build_service(settings: RuntimeSettings,
 
     @server.tool(name="cancel_task")
     def cancel_task(task_id: str = "") -> Dict[str, Any]:
-        """Request cancellation. Empty task_id cancels the currently running task."""
+        """Request cancellation. Empty task_id cancels the running task (single-worker only)."""
         target = task_id
         if not target:
-            running = manager.status().get("running_task") or {}
-            target = running.get("task_id", "")
+            running = manager.status().get("running_tasks") or []
+            if len(running) > 1:
+                # 多 worker 并发时“当前任务”有歧义：明确要求带 task_id，
+                # 好过悄悄取消一个调用方没打算取消的任务。
+                return {"cancelled": False, "reason": "ambiguous_multiple_running",
+                        "running_tasks": [item.get("task_id") for item in running],
+                        "message": "多个任务正在运行，请指定 task_id"}
+            target = (running[0].get("task_id") if running else "")
         if not target:
             return {"cancelled": False, "reason": "no_running_task"}
         return {"cancelled": True, **manager.cancel(target)}
@@ -231,4 +243,5 @@ def build_service(settings: RuntimeSettings,
             "queue": manager.status(),
         }
 
-    return ServiceBundle(server=server, manager=manager, runner=runner, settings=settings)
+    return ServiceBundle(server=server, manager=manager, runner=runner,
+                         settings=settings, pool=pool)

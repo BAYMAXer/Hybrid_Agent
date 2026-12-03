@@ -1,10 +1,18 @@
-"""MCP 任务队列：单任务串行执行，避免同一个 Agent / 浏览器会话被并发重入。
+"""MCP 任务队列：worker_count=1 串行，>1 时并发执行（每任务隔离子进程）。
 
 任务状态：queued → running → succeeded / failed / cancelled。
-取消是协作式的：运行中的任务在下一个决策步前检查事件，已执行的动作不会被回滚。
+取消是协作式的：运行中的任务在下一个决策步前检查事件，已执行的动作不会被回滚；
+并发模式下由 WorkerPool 直接结束 worker 子进程树。
+
+并发防护（外部 agent 可能同时发多个任务）：
+- 队列深度上限：排队任务过多时快速报错，而不是排几个小时让调用方全部超时；
+- 验收文件重叠拒绝：两个任务写同一批 expected_files 会互相污染基线/验收
+  （A 建的文件让 B 假成功 files_verified；同名下载被浏览器加 "(1)" 后缀）；
+- 相同 output_dir 警告：目录共享但文件不重叠时放行，同时给出显式警告。
 """
 from __future__ import annotations
 
+import os
 import queue
 import threading
 import time
@@ -16,7 +24,13 @@ from typing import Any, Callable, Dict, List, Optional
 from ..artifact_contract import infer_artifact_contract
 
 MAX_INSTRUCTION_CHARS = 8000
+MAX_QUEUE_DEPTH = 32
 TERMINAL = {"succeeded", "failed", "cancelled"}
+
+
+def _norm_path(value: str) -> str:
+    """Windows 路径大小写/分隔符归一，用于冲突比较。"""
+    return os.path.normcase(os.path.abspath(os.path.expanduser(value)))
 
 
 class TaskCancelled(RuntimeError):
@@ -39,6 +53,7 @@ class TaskRecord:
     expected_files: List[str] = field(default_factory=list)
     output_dir: str = ""
     run_mode: str = "production"
+    warnings: List[str] = field(default_factory=list)
 
     @property
     def terminal(self) -> bool:
@@ -62,6 +77,7 @@ class TaskRecord:
             "expected_files": list(self.expected_files),
             "output_dir": self.output_dir,
             "run_mode": self.run_mode,
+            "warnings": list(self.warnings),
         }
 
 
@@ -70,9 +86,10 @@ class TaskManager:
 
     def __init__(self, run_fn: Callable[[TaskRecord, threading.Event, Callable[[Dict[str, Any]], None]], Dict[str, Any]],
                  *, max_records: int = 100, name: str = "gui-agent",
-                 worker_count: int = 1):
+                 worker_count: int = 1, max_queue: int = MAX_QUEUE_DEPTH):
         self._run = run_fn
         self._max_records = max(100, int(max_records))
+        self._max_queue = max(1, int(max_queue))
         self._lock = threading.Lock()
         self._records: "OrderedDict[str, TaskRecord]" = OrderedDict()
         self._cancel: Dict[str, threading.Event] = {}
@@ -114,12 +131,45 @@ class TaskManager:
                             max_steps=max_steps, expected_files=expected,
                             output_dir=(output_dir or "").strip(), run_mode=run_mode)
         with self._lock:
+            self._check_admission(record)
+            record.warnings = self._dir_warnings(record)
             self._records[record.task_id] = record
             self._cancel[record.task_id] = threading.Event()
             self._done[record.task_id] = threading.Event()
             self._trim()
         self._queue.put(record.task_id)
         return record
+
+    # ---- 准入检查 -------------------------------------------------------
+    def _check_admission(self, record: TaskRecord) -> None:
+        """队列深度与验收文件重叠检查；冲突时快速报错，好过静默互踩。"""
+        active = [rec for rec in self._records.values() if not rec.terminal]
+        queued = sum(1 for rec in active if rec.status == "queued")
+        if queued >= self._max_queue:
+            raise ValueError(
+                f"任务队列已满（{queued} 个排队中，上限 {self._max_queue}）。"
+                "请用 list_tasks 查看进度、等任务完成或 cancel_task 后再提交。")
+        new_files = {_norm_path(path) for path in record.expected_files}
+        if new_files:
+            for rec in active:
+                overlap = new_files & {_norm_path(path) for path in rec.expected_files}
+                if overlap:
+                    raise ValueError(
+                        "验收文件与正在排队/运行的任务重叠（task_id="
+                        + ", ".join([rec.task_id]) + "）：并发写同一批文件会互相污染"
+                        "基线与验收结果，请等其结束（终态）后再提交。")
+
+    def _dir_warnings(self, record: TaskRecord) -> List[str]:
+        """相同 output_dir 且文件不重叠时放行，但给出显式警告。"""
+        if not record.output_dir:
+            return []
+        target = _norm_path(record.output_dir)
+        return [
+            f"任务 {rec.task_id} 正在使用相同 output_dir；并发下载同名文件可能互相覆盖"
+            for rec in self._records.values()
+            if not rec.terminal and rec is not record and rec.output_dir
+            and _norm_path(rec.output_dir) == target
+        ]
 
     def get(self, task_id: str) -> Optional[TaskRecord]:
         with self._lock:
@@ -244,8 +294,10 @@ class TaskManager:
                     if record.finished_at is None:
                         record.finished_at = time.time()
                     self._running.pop(task_id, None)
+                    # 先通知等待者再裁剪历史：trim 可能把本条从 _done 里删掉，
+                    # 之后再 set 会 KeyError 直接杀死 worker 线程。
+                    self._done[task_id].set()
                     self._trim()
-                self._done[task_id].set()
 
     def _trim(self) -> None:
         terminal = [tid for tid, rec in self._records.items() if rec.terminal]

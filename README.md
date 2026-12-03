@@ -180,7 +180,12 @@ queued
 
 - **默认单 worker 串行**（`GUI_AGENT_WORKERS=1`）；设置 `GUI_AGENT_WORKERS=N>1` 启用并发：
   N 个 worker 线程共享同一队列，每个任务在**隔离子进程**中执行（见 3.7 并发执行）。
-- 取消是协作式的：在下一个决策步前检查，已发出的动作不回滚。
+- **队列深度上限 32**：排队任务过多时 `run_task` 直接报错（fail-fast），
+  而不是排几个小时让调用方全部超时。
+- **验收文件冲突防护**：新任务的 `expected_files` 与排队/运行中任务重叠会被拒绝
+  （并发写同一批文件会互相污染基线与验收）；相同 `output_dir` 放行但返回显式 `warnings`。
+- 取消：串行模式协作式（下一个决策步前检查）；并发模式直接结束 worker 进程树
+  （含其 Chrome）。已发出的动作不回滚。
 - 任务状态与结果通过 `get_task` / `wait_task` / `list_tasks` 查询。
 
 ### 3.3 执行流水线
@@ -283,7 +288,10 @@ MCP 服务（常驻 exe）
   覆盖式同步可纠正旧版本残留的错误身份）、
   播种 `chrome-profile`（保留 W3 登录态；被锁文件跳过，SSO 自动登录兜底）。
 - **进度/取消**：子进程 stdout 输出 JSON 行（`{"progress":...}` / `{"result":...}`），
-  父进程转发给 TaskManager；取消时 terminate 子进程。
+  父进程转发给 TaskManager；取消时**结束 worker 进程树**（`taskkill /T /F`，
+  连同其 Chrome；只杀主进程会留下孤儿浏览器）。服务退出时 `pool.shutdown()`
+  结束仍在运行的 worker 并回收各 slot 的常驻 Chrome（启动 worker 早已退出，
+  只有池能按端口/配置归属代为关闭）。
 - **实测**：2 任务 0.1 秒内同时启动、各自独立 Chrome 执行、2/2 通过
   （`samples/mcp_concurrent_probe.py` 可复测）。
 
@@ -626,7 +634,7 @@ powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData
 | `wait_task` | `task_id, timeout_seconds=240` | 等终态 |
 | `get_task` | `task_id` | 查状态/进度 |
 | `list_tasks` | `limit=10` | 最近任务 + 队列 |
-| `cancel_task` | `task_id=""` | 空 id 取消当前任务（协作式） |
+| `cancel_task` | `task_id=""` | 空 id 取消当前任务；多任务并发运行时返回 `ambiguous_multiple_running` 要求带 id |
 | `agent_status` | — | 就绪、模型端点、浏览器、队列 |
 | `start_browser_flow` | `raw_user_message, wait_seconds=0` | 兼容旧 browser-agent/v1 |
 | `wait_browser_flow` | `task_id, wait_seconds=240` | 兼容 |
@@ -981,6 +989,11 @@ systemctl start gui-agent-logs
 | 看板报“状态与结果不一致” | episode 结局与文件验收对齐（success/termination/verification） |
 | 看板出现重复机器 | worker/job home 复制 `machine.json`，共享物理机身份 |
 | 并发后看板仍出现重复机器（w1/w2/job 各自新 ID） | `machine_identity` 回退规范位置 `%LOCALAPPDATA%\GuiAgent\machine.json` + 并发先到先得；pool/run_cases 改为强制同步（自愈旧错数据）；服务端已合并历史重复行 |
+| 并发模式取消失效（只盯 5 秒） | cancel_watcher 全程盯取消事件，超时即结束 worker 进程树（taskkill /T） |
+| 杀 worker 留下孤儿 Chrome（锁 profile/DLL） | 进程树击杀；服务退出 `pool.shutdown()` 回收 slot 常驻 Chrome |
+| 外部 agent 并发写同一批验收文件互相污染 | `expected_files` 与排队/运行任务重叠直接拒绝；相同 `output_dir` 返回 warnings |
+| 任务灌满队列无 backpressure | 队列深度上限 32，超出 fail-fast 报错 |
+| 100+ 活跃任务时 worker 线程 KeyError 死亡 | done 事件先 set 再 trim（同锁内） |
 | worker 子进程连不上决策模型（SSL） | worker_main 启动时注入企业 CA（与主进程一致） |
 | `--task` 模式嵌套派发 | run_cases 子进程强制 `GUI_AGENT_WORKERS=1`，并行只在 runner 层 |
 
@@ -988,7 +1001,8 @@ systemctl start gui-agent-logs
 
 - **默认单任务串行**：`GUI_AGENT_WORKERS=1` 时一次一个任务；启用并发见 3.7。
 - **persistent profile 独占**：测试必须用独立 home/端口，否则报端口/profile 占用。
-- **取消是协作式**：已发出的动作不回滚。
+- **取消语义**：串行模式协作式（下一步前检查）；并发模式杀进程树，进行中的动作立即中断，不回滚。
+- **硬停（Stop-Process）不走清理路径**：slot 常驻 Chrome 会存活（下次启动按端口+profile 复用，不会重复堆积）；要彻底干净用 `Get-Process gui-agent | Stop-Process` 后手动关掉 GuiAgent 的 Chrome 窗口或重启服务再停。
 - **MCP 无内置鉴权**：只监听回环；跨机必须加 `GUI_AGENT_ALLOW_REMOTE=1` 并自行加防护。
 - **日志网关 413**：单批事件过大时网关拒绝；上传器已拆批，超大截图仍可能触发。
 - **跨域 iframe 截图**：OOPIF 内容在主页面截图中可能空白；此类操作走 frame DOM（`click_frame`），不依赖截图。

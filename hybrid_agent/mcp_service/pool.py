@@ -6,6 +6,12 @@
 
 slot 在池初始化时准备：独立 home、复制 settings.json、播种 chrome-profile
 （保留 W3 登录态；被 Chrome 锁定的文件跳过，SSO 仍可自动登录）。
+
+进程生命周期：
+- 取消 = 结束 worker 进程树（taskkill /T）；子进程内没有跨进程的取消事件，
+  只杀主进程会留下孤儿 Chrome；
+- 服务退出 = shutdown() 结束仍在运行的 worker，并回收各 slot 的常驻 Chrome
+  （Chrome 的启动者 worker 早已退出，只有池能按端口/配置归属代为关闭）。
 """
 from __future__ import annotations
 
@@ -43,6 +49,62 @@ def _seed_profile(src: Path, dst: Path) -> None:
         LOG.warning("profile 播种部分失败（SSO 自动登录兜底）：%s", exc)
 
 
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    """结束 worker 及其全部子进程（Chrome 等）；只杀主进程会留下孤儿浏览器。"""
+    if proc.poll() is not None:
+        return
+    try:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           capture_output=True, timeout=15)
+        else:
+            proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+    except (OSError, subprocess.SubprocessError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _close_slot_browser(port: int, profile: Path, log) -> None:
+    """回收 slot 常驻 Chrome：先 CDP Browser.close（干净落盘），失败再按配置强杀。"""
+    import socket
+    with socket.socket() as probe:
+        probe.settimeout(0.3)
+        if probe.connect_ex(("127.0.0.1", int(port))) != 0:
+            return  # 端口没开，本来就没有浏览器
+    try:
+        from playwright.sync_api import sync_playwright
+        from ..utils import cdp_websocket_endpoint
+        with sync_playwright() as runtime:
+            browser = runtime.chromium.connect_over_cdp(
+                cdp_websocket_endpoint("localhost", int(port)), timeout=3000)
+            try:
+                browser.new_browser_cdp_session().send("Browser.close")
+            finally:
+                try:
+                    browser.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        time.sleep(1.0)
+        return
+    except Exception as exc:  # noqa: BLE001
+        log.info("slot 浏览器 CDP 关闭失败（回退强杀）：%s", exc)
+    try:
+        from ..run_windows_local import _chrome_processes, _profile_processes
+        rows = _chrome_processes() or []
+        pids = {row["pid"] for row in _profile_processes(str(profile), rows)}
+        for pid in pids:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, timeout=10)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("slot 浏览器强杀失败（端口 %s）：%s", port, exc)
+
+
 class WorkerSlot:
     def __init__(self, index: int, home: Path, port: int):
         self.index = index
@@ -59,6 +121,9 @@ class WorkerPool:
         self.count = max(1, int(getattr(settings, "workers", 1)))
         self.base_port = int(getattr(settings, "worker_base_port", 9500))
         self._slots: "queue.Queue[WorkerSlot]" = queue.Queue()
+        self._active: "set[subprocess.Popen]" = set()
+        self._active_lock = threading.Lock()
+        self._closed = False
         self._prepare_slots()
 
     # ---- slot 准备 -------------------------------------------------------
@@ -121,18 +186,20 @@ class WorkerPool:
         proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8", errors="replace",
                                 env=env, cwd=str(package_root))
+        with self._active_lock:
+            self._active.add(proc)
         result: Dict[str, Any] = {"success": False, "steps": 0, "answer": "",
                                   "termination_reason": "task_error", "error": "worker 无输出"}
 
         def cancel_watcher():
-            if not cancel.wait(timeout=5):
-                return
-            for do in (proc.terminate, proc.kill):
-                try:
-                    do()
-                    return
-                except OSError:
-                    continue
+            # 全程盯取消：早期实现只等 5 秒，分钟级任务发出 cancel 时
+            # watcher 早已退出，子进程根本停不下来（worker 内也没有
+            # 跨进程取消事件，取消只能靠杀进程树）。
+            while proc.poll() is None and not cancel.wait(0.5):
+                pass
+            if cancel.is_set():
+                self.log.info("任务 %s 收到取消，结束 worker 进程树", record.task_id)
+                _kill_process_tree(proc)
 
         watcher = threading.Thread(target=cancel_watcher, daemon=True)
         watcher.start()
@@ -163,12 +230,17 @@ class WorkerPool:
                         pass
                 if isinstance(message.get("result"), dict):
                     result = message["result"]
-            proc.wait(timeout=60)
+            try:
+                proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                self.log.warning("任务 %s worker 输出结束后 60s 未退出，结束进程树",
+                                 record.task_id)
         finally:
-            if proc.poll() is None:
-                proc.kill()
-            watcher.join(timeout=1)
+            _kill_process_tree(proc)
+            watcher.join(timeout=5)
             err_thread.join(timeout=2)
+            with self._active_lock:
+                self._active.discard(proc)
             if stderr_lines:
                 tail = "".join(stderr_lines[-20:])
                 self.log.info("任务 %s worker stderr 尾部：\n%s", record.task_id, tail[-2000:])
@@ -179,3 +251,22 @@ class WorkerPool:
         if cancel.is_set() and not result.get("success"):
             result["termination_reason"] = "cancelled"
         return result
+
+    def shutdown(self) -> None:
+        """服务退出时清理：结束仍在运行的 worker，回收各 slot 的常驻 Chrome。
+
+        worker 由 daemon 线程派生，主进程退出不会带走它们；slot Chrome 的
+        启动者（首个 worker）也早已退出，只有池能按端口/配置归属代为关闭。
+        """
+        if self._closed:
+            return
+        self._closed = True
+        with self._active_lock:
+            procs = list(self._active)
+        for proc in procs:
+            self.log.info("服务退出：结束仍在运行的 worker 子进程 pid=%s", proc.pid)
+            _kill_process_tree(proc)
+        root = self.settings.data_dir / "workers"
+        for index in range(self.count):
+            home = root / f"w{index + 1}"
+            _close_slot_browser(self.base_port + index, home / "chrome-profile", self.log)
