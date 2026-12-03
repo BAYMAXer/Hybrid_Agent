@@ -109,21 +109,26 @@ NO_PROXY=127.0.0.1,localhost
 
 ### 2.5 跑一条任务
 
-MCP 工具调用（Python 示例，已实测）：
+MCP 工具调用（Python 示例，与 `samples/mcp_answer_probe.py` 一致，已实测）：
 
 ```python
-import asyncio
-from mcp import Client
+import asyncio, os
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
 async def main():
-    async with Client("http://127.0.0.1:8791/mcp", read_timeout_seconds=30) as client:
-        result = await client.call_tool("run_task", {
-            "instruction": "打开 https://example.com，读出页面标题",
-            "max_steps": 12,
-            "output_dir": r"D:\work\out",
-            "expected_files": [r"D:\work\out\result.txt"],
-        })
-        print(result.content[0].text)
+    os.environ["NO_PROXY"] = "127.0.0.1,localhost"
+    async with streamable_http_client("http://127.0.0.1:8791/mcp") as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            result = await session.call_tool("run_task", {
+                "instruction": "打开 https://example.com，读出页面标题",
+                "max_steps": 12,
+                "wait_seconds": 240,
+                "output_dir": r"D:\work\out",
+                "expected_files": [r"D:\work\out\result.txt"],
+            })
+            print(result.structured_content["result"])
 
 asyncio.run(main())
 ```
@@ -214,6 +219,15 @@ queued
 - 旧文件没变化 → `artifact_stale`，不会把历史产物算成本次成果；
 - 缺文件 → `artifact_missing`；
 - 通过 → `files_verified`。
+
+两条加强（2026-12）：
+
+- **自动结束**：任务开始时快照“初始缺失”的验收文件；每步执行后检查，
+  全部补齐 → 立即 `files_verified` 结束，不再拖满步数预算（旧文件不会误触发）。
+- **权威书面结果**：文件验收通过时，结果文案由框架生成——
+  `任务完成。验收文件已存入：xxx（N 字节），保存目录：...，共 N 个文件，全部核实存在。`
+  模型 answer 为空或与文件事实矛盾（“未成功/不存在”等）时以框架结果为准；
+  正常时框架结果在前、模型补充在后。MCP 返回与看板展示一致。
 
 常见终止原因：
 
@@ -484,16 +498,19 @@ powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData
 | `GUI_AGENT_BROWSER_MODE` | `persistent` | `persistent` / `isolated` |
 | `GUI_AGENT_BROWSER_PORT` | `9333` | CDP 端口 |
 | `GUI_AGENT_CHROME_PATH` | 自动探测 | Chrome/Edge |
-| `GUI_AGENT_LOG_URL` | `http://10.170.31.148:8003` | 日志服务 |
+| `GUI_AGENT_LOG_URL` | `https://apigw-dgg-b0.huawei.com/api/GUIAgent` | 日志网关（ingest/images） |
 | `GUI_AGENT_LOG_DISABLED` | `0` | 1 关闭上传 |
-| `GUI_AGENT_LOG_TOKEN` | 空 | 日志服务 token |
+| `GUI_AGENT_LOG_TOKEN` | 内置 | 网关 `X-Log-Token` |
+| `GUI_AGENT_LOG_HW_APPKEY` / `_HW_ID` | 内置 | 网关 `X-HW-APPKEY` / `X-HW-ID` |
+| `GUI_AGENT_LOG_REQUESTER` | 内置 | 申请人工单信息（仅记录，不发送） |
 | `GUI_AGENT_ALLOW_REMOTE` | 未设置 | 设 `1` 才允许非回环监听（无鉴权，慎用） |
 
 ### 6.4 安全
 
-- 不要把真实 key 提交到仓库；仓库只放占位符。
+- 模型密钥（`BAGENT_*`）不要提交到仓库；仓库只放占位符。
+- 日志网关凭证（`GUI_AGENT_LOG_*`）按业务需求已内置为代码默认值，可用 settings 覆盖。
 - MCP 默认只监听 `127.0.0.1`。
-- 日志 8003 当前内网开放；需要时加 `--token` 和客户端 `GUI_AGENT_LOG_TOKEN`。
+- 日志服务 8003 当前内网开放；需要时加 `--token` 和客户端 `GUI_AGENT_LOG_TOKEN`。
 - Agent 任务不应要求输入/回显密码；需要登录时依赖已保存 profile。
 
 ---
@@ -604,7 +621,9 @@ wait_task(task_id, timeout_seconds=240)
 
 - `status=succeeded` 等价 `success=true`；
 - `status=failed` 时看 `termination_reason` / `error` / `verification`；
-- 文件任务优先看 `resolved_files`，不要只看 `answer`。
+- 文件任务优先看 `resolved_files`，不要只看 `answer`；
+- `answer` 是权威书面结果（文件验收通过时由框架生成，格式固定：
+  “任务完成。验收文件已存入：xxx（N 字节），保存目录：...”），可直接展示给用户。
 
 ---
 
@@ -613,18 +632,22 @@ wait_task(task_id, timeout_seconds=240)
 ### 8.1 直接用源码跑（最快，不打包）
 
 ```powershell
-python samples\run_cases.py browser-008 --runner python --max-steps 18 --wait 420
+# 简单用例（附件/导出类）
+python samples\run_cases.py browser-008 --runner python --max-steps 25 --wait 600
+# 长流程用例（015 GDEMate / 016 CloudTest）
+python samples\run_cases.py browser-015 --runner python --max-steps 70 --wait 1300
 ```
 
 - `--runner python`：`python -m hybrid_agent.exe_main`，改代码立即生效；
 - `--runner exe`：用 `dist\gui-agent\gui-agent.exe`，验证打包产物；
-- `--wait`：单条任务硬超时，到点结束并记录结果。
+- `--wait`：单条任务硬超时，到点结束并记录结果；
+- 预算参考：简单用例 25 步/600s，015/016 用 70 步/1300s。
 
-### 8.2 倒序跑批
+### 8.2 跑批
 
 ```powershell
-$ids = 16..1 | ForEach-Object { "browser-{0:D3}" -f $_ }
-python samples\run_cases.py $ids --runner python --max-steps 18 --wait 420
+# 全量（推荐预算）
+python samples\run_cases.py --all --runner python --max-steps 70 --wait 1300
 ```
 
 结果：
@@ -654,8 +677,7 @@ wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 # 3) 测试用独立 home/端口
 $env:GUI_AGENT_HOME="D:\gui_agent_test_home"
 $env:GUI_AGENT_BROWSER_PORT="9340"
-$ids = 16..1 | ForEach-Object { "browser-{0:D3}" -f $_ }
-python samples\run_cases.py $ids --runner python --max-steps 18 --wait 420
+python samples\run_cases.py --all --runner python --max-steps 70 --wait 1300
 ```
 
 这样生产 MCP 用 9333，测试用 9340，互不抢 profile。
@@ -695,7 +717,7 @@ python samples\make_report.py
 1. 在仓库根目录 `cases.json` 增加：用例编号、名称、`prompt.txt`、`expected_files`；
 2. 运行：
    ```powershell
-   python samples\run_cases.py browser-0xx --runner python --max-steps 18 --wait 420
+   python samples\run_cases.py browser-0xx --runner python --max-steps 70 --wait 1300
    ```
 3. 看 `samples\browser-0xx\summary.json` 和中央日志。
 
@@ -705,7 +727,8 @@ python samples\make_report.py
 python -m pytest tests -q
 ```
 
-当前 48 项通过。覆盖：全端点请求、日志服务、上传器、CLI shell、产物验收、导出浮层、MCP 任务、契约推断等。
+当前 57 项通过。覆盖：全端点请求、日志服务、上传器（含网关路径）、CLI shell、
+产物验收、导出浮层、MCP 任务、契约推断、frame 点击等。
 
 ---
 
@@ -717,17 +740,29 @@ python -m pytest tests -q
 gui-agent（每台机器）
   ├─ events.jsonl（本地完整轨迹）
   └─ RemoteLogUploader
-        ├─ POST /api/v1/ingest                 机器 + 任务 + 事件批量
-        └─ POST /api/v1/images                 截图原始字节（头参数）
-                     │
+        ├─ POST /api/GUIAgent/ingest            机器 + 任务 + 事件批量（网关）
+        └─ POST /api/GUIAgent/images            截图原始字节（网关）
+                     │  X-Log-Token / X-HW-APPKEY / X-HW-ID
+                     ▼
+        API 网关 https://apigw-dgg-b0.huawei.com/api/GUIAgent
+                     │  转发
                      ▼
         10.170.31.148:8003（EulerOS + systemd）
         ├─ SQLite /data/gui_agent_logs/data/logs.db
         ├─ 图片   /data/gui_agent_logs/data/images/<machine>/<task>/
-        └─ 看板   http://10.170.31.148:8003/
+        └─ 看板   http://10.170.31.148:8003/dashboard
 ```
 
+- 生产 exe 默认走**网关**（`GUI_AGENT_LOG_URL=https://apigw-dgg-b0.huawei.com/api/GUIAgent`），
+  网关凭证已内置，也可用 `GUI_AGENT_LOG_*` 覆盖；
+- 日志服务本身仍接受直连 `/api/v1/ingest`、`/api/v1/images`（服务器本机调试用）；
+- 网关对超大请求返回 413，上传器已按批拆分事件。
+
 ### 9.2 上传接口（只有两个）
+
+生产 exe 走网关：`https://apigw-dgg-b0.huawei.com/api/GUIAgent/ingest|images`，
+必须带 `X-Log-Token` + `X-HW-APPKEY` + `X-HW-ID`（已内置默认值）。
+日志服务本机直连用 `/api/v1/ingest|images`（下述格式，网关转发时路径前缀不同、body 相同）。
 
 **事件批量**
 
@@ -882,16 +917,22 @@ systemctl start gui-agent-logs
 | `browser_status()` 空 id 返回 idle | 返回最近任务 |
 | `continue_browser_flow()` 无 id 新建空白任务 | 恢复最近任务或返回 no_running_task |
 | 日志详情大任务卡顿 | 默认不返回 raw，按需取单事件 |
+| iframe 元素点不到/点偏 | `inspect_frames` + `click_frame`（trusted click + DOM 兜底 + 点击后状态校验 + 防重复） |
+| 同一 iframe 按钮反复点击转圈 | found+clicked+无变化 → 拒绝重复并引导下一步 |
+| 批量附件同步连点只下一个 | `setTimeout` 延时分批点击全部下载图标 |
+| 文件已齐任务不结束（拖满预算） | 初始缺失全部补齐 → 立即 `files_verified` 自动结束 |
+| 结果文案为空/与事实矛盾 | 文件验收生成权威书面结果，MCP 与看板一致 |
+| 看板报“状态与结果不一致” | episode 结局与文件验收对齐（success/termination/verification） |
 
 ### 10.2 当前阻塞/限制
 
-- **权限/零信任**：MetaERP 028/027、ePlus 024/022、eISDP 021/020/019；iBuy 验收单 016/015 的附件返回 `EDM-E100` 文档权限不足。按要求跳过或快速失败。
-- **ESDP 025/026**：不是权限，是导出链路超过 420s，需要更长预算或专用轮询。
 - **一次一个任务**：Agent 和浏览器会话不可重入；并发会排队。
 - **persistent profile 独占**：测试必须用独立 home/端口，否则报端口/profile 占用。
 - **取消是协作式**：已发出的动作不回滚。
 - **MCP 无内置鉴权**：只监听回环；跨机必须加 `GUI_AGENT_ALLOW_REMOTE=1` 并自行加防护。
-- **日志 8003 内网开放**：按需加 token。
+- **日志网关 413**：单批事件过大时网关拒绝；上传器已拆批，超大截图仍可能触发。
+- **跨域 iframe 截图**：OOPIF 内容在主页面截图中可能空白；此类操作走 frame DOM（`click_frame`），不依赖截图。
+- **复杂用例步数波动**：015/016 偶发多绕几步（如误点下拉后自我纠正），预算 70 步内可收敛。
 
 ### 10.3 常见排障
 
@@ -952,10 +993,10 @@ wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 2. `/health` 是否 `ok=true`，`version=1.0.0`；
 3. `settings.json` 的 `BAGENT_*` 是否齐全（不要打印 key 到日志）；
 4. `agent_status` 的 decision/grounding/verification 是否 ready；
-5. 跑一条最小任务验证 MCP；
-6. 跑一条文件任务验证 `expected_files`；
-7. 看日志看板是否有本次任务、截图、模型 IO；
-8. 再跑倒序样例，记录权限/失败/拖沓。
+5. 跑一条最小任务验证 MCP（`samples/mcp_answer_probe.py`）；
+6. 跑一条文件任务验证 `expected_files` 与权威书面结果；
+7. 看日志看板是否有本次任务、截图、模型 IO，且 `issues` 为空；
+8. 全量回归 16 条（`run_cases.py --all` 或 `mcp_run_cases.py`）并生成效率报告（`make_report.py`）。
 
 ---
 
@@ -967,6 +1008,8 @@ wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 - 样例跑批：[`samples/README.md`](samples/README.md)
 - 倒序验证问题记录：[`samples/reverse-run-notes.md`](samples/reverse-run-notes.md)
 - 夜间跑批汇总：[`samples/overnight-summary.json`](samples/overnight-summary.json)
+- 16 条最终结果：[`samples/final-results-20261203.md`](samples/final-results-20261203.md)
+- 效率报告生成器：[`samples/make_report.py`](samples/make_report.py)（产物 `browser用户用例效率报告.xlsx`）
 
 ---
 
