@@ -30,6 +30,9 @@
   全部落盘立即自动结束（不拖预算），结局/状态/书面结果三处一致；
 - **权威书面结果**：每个任务返回“任务完成。验收文件已存入：xxx（N 字节），保存目录：...”，
   MCP 返回与看板展示一致，不依赖模型散文；
+- **并发执行**（2026-12-03 实测通过）：MCP 服务 `GUI_AGENT_WORKERS=N` 启用 worker 池，
+  每任务一个隔离子进程（独立 home/浏览器端口/profile），多 Chrome 实例并行互不干扰；
+  Python 直跑 `run_cases.py --jobs N` 同构并行；
 - **效率报告**：`samples/make_report.py` 一键生成 Excel（步数/耗时/输入输出 tokens/基线对比）。
 
 ### 当前运行形态（本机）
@@ -38,12 +41,13 @@
 MCP 客户端（其他 Agent）
         │  HTTP 127.0.0.1:8791/mcp
         ▼
-gui-agent.exe --serve（常驻，单任务串行）
+gui-agent.exe --serve（常驻；GUI_AGENT_WORKERS=1 串行 / >1 并发 worker 池）
         ├─ hybrid_agent 引擎
         │    ├─ 规划 → 决策（/v1/messages）→ 定位（UI-Venus-2-9B）→ 执行 → Jev 核查
         │    └─ inspect_frames / click_frame / run_browser_js / cli …
         ├─ Chrome persistent profile（1920×1200 全屏，--start-maximized）
         │    %LOCALAPPDATA%\GuiAgent\chrome-profile
+        │    （并发时每 worker 独立 home/profile/端口，见 3.7）
         └─ 云模型：决策 / 定位 / Jev 核查
                  │
                  ▼
@@ -141,7 +145,8 @@ asyncio.run(main())
 
 ### 2.6 看日志
 
-- 中央看板：<http://10.170.31.148:8003/dashboard>（新版轨迹视图）；旧版 <http://10.170.31.148:8003/>
+- 中央看板：<http://10.170.31.148:8003/dashboard>（任务列表/轨迹/最终结果卡片；
+  旧 `/` 已 302 重定向到 /dashboard）
 - 本机完整轨迹：`%LOCALAPPDATA%\GuiAgent\runs\<run_id>\events.jsonl`
 - 本机运行日志：`%LOCALAPPDATA%\GuiAgent\logs\gui-agent.log`
 
@@ -154,7 +159,8 @@ asyncio.run(main())
 | 层 | 代码 | 职责 |
 |---|---|---|
 | MCP 服务 | `hybrid_agent/mcp_service/server.py` | 工具定义、参数校验、HTTP/stdio 绑定 |
-| 任务队列 | `hybrid_agent/mcp_service/tasks.py` | 单 worker 串行、状态机、取消、最近任务、产物契约推断 |
+| 任务队列 | `hybrid_agent/mcp_service/tasks.py` | N worker 队列、状态机、取消、最近任务、产物契约推断 |
+| 并发池 | `hybrid_agent/mcp_service/pool.py` | `GUI_AGENT_WORKERS>1` 时每任务一个隔离子进程（见 3.7） |
 | 任务执行器 | `hybrid_agent/mcp_service/runner.py` | 拉起浏览器、构建模型、执行 Agent、等待下载、文件验收、日志上传 |
 | 智能体引擎 | `hybrid_agent/pipeline.py`、`agent.py` | 规划 → 决策 → 执行 → 逐步核查 → 完成判定 |
 | 浏览器/环境 | `hybrid_agent/browser_session.py`、`adapters/windows_env.py` | CDP、Playwright、截图、DOM/AX、下载、CLI |
@@ -172,7 +178,8 @@ queued
       → cancelled
 ```
 
-- **一次只跑一个任务**；其余在队列里排队。
+- **默认单 worker 串行**（`GUI_AGENT_WORKERS=1`）；设置 `GUI_AGENT_WORKERS=N>1` 启用并发：
+  N 个 worker 线程共享同一队列，每个任务在**隔离子进程**中执行（见 3.7 并发执行）。
 - 取消是协作式的：在下一个决策步前检查，已发出的动作不回滚。
 - 任务状态与结果通过 `get_task` / `wait_task` / `list_tasks` 查询。
 
@@ -251,6 +258,40 @@ queued
 
 本机 CDP 端口默认 `9333`。多个进程同时用同一个 persistent profile 会冲突，报“固定浏览器端口/配置被占用”。
 
+### 3.7 并发执行（worker 池，2026-12-03 实测）
+
+`GUI_AGENT_WORKERS=N`（settings.json 或环境变量，默认 1=串行）启用后：
+
+```text
+MCP 服务（常驻 exe）
+  ├─ TaskManager：N 个 worker 线程，共享同一任务队列
+  └─ WorkerPool：每个任务派发到一个隔离子进程
+       ├─ GUI_AGENT_HOME=<data>/workers/w<k>     独立 settings/runs/Chrome profile
+       ├─ GUI_AGENT_BROWSER_PORT=<base+k>          独立 CDP 端口（默认 base 9500）
+       ├─ exe --worker --spec <task.json>          子进程入口
+       └─ 复用 GuiAgentRunner：文件验收+权威结果+日志上报全保留
+```
+
+关键设计：
+
+- **隔离边界是环境变量**：`GUI_AGENT_HOME` 决定 settings/runs/profile，
+  `GUI_AGENT_BROWSER_PORT` 决定浏览器端口；子进程间零共享。
+- **浏览器动作全走 CDP**（Input.dispatchMouseEvent），不占用物理鼠标/键盘，
+  多个 Chrome 实例并行互不干扰（窗口重叠不影响，截图是每页独立 CDP 捕获）。
+- **slot 预热**：服务启动时为每个 worker 准备 home——复制 `settings.json`、
+  `machine.json`（共享物理机身份，看板不会出现重复机器）、
+  播种 `chrome-profile`（保留 W3 登录态；被锁文件跳过，SSO 自动登录兜底）。
+- **进度/取消**：子进程 stdout 输出 JSON 行（`{"progress":...}` / `{"result":...}`），
+  父进程转发给 TaskManager；取消时 terminate 子进程。
+- **实测**：2 任务 0.1 秒内同时启动、各自独立 Chrome 执行、2/2 通过
+  （`samples/mcp_concurrent_probe.py` 可复测）。
+
+Python 直跑同构：`run_cases.py --jobs N`，每 slot 独立 home/端口
+（`<测试home>/job<k>`、`9340+k`），ThreadPoolExecutor 并行。
+
+并发数建议：单机 2–3 为宜；更高会抢 CPU，异步导出类任务（wiki/CloudTest）变慢，
+失败可重跑。改 `GUI_AGENT_WORKERS` 后重启服务生效。
+
 ### 3.6 run_mode：本地测试 vs 用户任务
 
 - MCP `--serve` 默认 `production`；
@@ -272,14 +313,16 @@ queued
 ```text
 gui_agent/
 ├─ hybrid_agent/                 # 引擎 + MCP 服务
-│  ├─ exe_main.py                # exe 入口（serve/stdio/task/status/install）
+│  ├─ exe_main.py                # exe 入口（serve/stdio/task/status/install/--worker）
 │  ├─ mcp_service/
 │  │  ├─ server.py               # MCP 工具
-│  │  ├─ tasks.py                # 任务队列/状态/契约推断
-│  │  └─ runner.py               # 任务执行、浏览器、验收、日志
+│  │  ├─ tasks.py                # 任务队列/状态/契约推断（N worker 线程）
+│  │  ├─ runner.py               # 任务执行、浏览器、验收、权威结果、日志
+│  │  ├─ pool.py                 # 并发 WorkerPool（子进程隔离，见 3.7）
+│  │  └─ worker_main.py          # worker 子进程入口（--worker --spec）
 │  ├─ pipeline.py                # 主流程
 │  ├─ decision_context.py        # 决策提示与动作范围
-│  ├─ browser_session.py         # 浏览器会话
+│  ├─ browser_session.py         # 浏览器会话（inspect_frames/click_frame 等）
 │  ├─ adapters/windows_env.py    # Windows 环境
 │  ├─ cli_executor.py            # CLI 动作（含 Windows cmd 兼容）
 │  ├─ remote_logs.py             # 日志上传
@@ -287,7 +330,7 @@ gui_agent/
 │  └─ README.md                  # 引擎细节（很长）
 ├─ log_server/
 │  ├─ agent_log_server.py        # 中央日志服务
-│  ├─ viewer.html                # 看板
+│  ├─ dashboard.html             # 看板（唯一前端，/ 重定向到 /dashboard）
 │  └─ README.md
 ├─ packaging/
 │  ├─ gui_agent.spec             # PyInstaller
@@ -295,7 +338,10 @@ gui_agent/
 │  ├─ settings.example.json      # 配置模板
 │  └─ README.md
 ├─ samples/
-│  ├─ run_cases.py               # 样例跑批
+│  ├─ run_cases.py               # 样例跑批（--jobs N 并行）
+│  ├─ mcp_run_cases.py           # MCP 全量回归（模拟用户）
+│  ├─ mcp_concurrent_probe.py    # 并发验证探针
+│  ├─ make_report.py             # 效率 Excel 报告生成器
 │  ├─ cases.json                 # 用例定义
 │  └─ README.md
 ├─ tests/                        # pytest
@@ -497,6 +543,8 @@ powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData
 | `GUI_AGENT_TASK_TIMEOUT_S` | `1800` | 单任务墙钟 |
 | `GUI_AGENT_BROWSER_MODE` | `persistent` | `persistent` / `isolated` |
 | `GUI_AGENT_BROWSER_PORT` | `9333` | CDP 端口 |
+| `GUI_AGENT_WORKERS` | `1` | 并发 worker 数；>1 启用任务级隔离子进程（见 3.7） |
+| `GUI_AGENT_WORKER_BASE_PORT` | `9500` | 并发 worker 的浏览器端口基数（w1=9500, w2=9501…） |
 | `GUI_AGENT_CHROME_PATH` | 自动探测 | Chrome/Edge |
 | `GUI_AGENT_LOG_URL` | `https://apigw-dgg-b0.huawei.com/api/GUIAgent` | 日志网关（ingest/images） |
 | `GUI_AGENT_LOG_DISABLED` | `0` | 1 关闭上传 |
@@ -643,12 +691,19 @@ python samples\run_cases.py browser-015 --runner python --max-steps 70 --wait 13
 - `--wait`：单条任务硬超时，到点结束并记录结果；
 - 预算参考：简单用例 25 步/600s，015/016 用 70 步/1300s。
 
-### 8.2 跑批
+### 8.2 跑批（支持并行）
 
 ```powershell
-# 全量（推荐预算）
+# 全量串行（推荐预算）
 python samples\run_cases.py --all --runner python --max-steps 70 --wait 1300
+
+# 全量并行 3 路（每任务独立 home/浏览器端口，与 MCP worker 池同构）
+python samples\run_cases.py --all --runner python --max-steps 70 --wait 1300 --jobs 3
 ```
+
+`--jobs N`：N>1 时每 slot 独立 `GUI_AGENT_HOME`（`<测试home>/job<k>`）和
+`GUI_AGENT_BROWSER_PORT`（`9340+k`），并行执行互不干扰；
+子进程内部强制单 worker（`GUI_AGENT_WORKERS=1`），不会嵌套池。
 
 结果：
 
@@ -819,8 +874,8 @@ X-Log-Token: <可选>
 | GET | `/api/v1/overview?days=7` | 总览：成功率、趋势、失败原因、模型用量 |
 | GET | `/api/v1/issues?days=30&limit=100` | 失败 / 取消 / “假成功”任务清单 |
 | GET | `/api/v1/images/...` | 截图 |
-| GET | `/dashboard` | 新版日志中心（推荐） |
-| GET | `/` | 旧版看板（保留） |
+| GET | `/dashboard` | 日志中心（唯一入口） |
+| GET | `/` | 302 重定向到 `/dashboard`（旧 viewer 已下线） |
 
 ### 9.4 看板能力
 
@@ -846,7 +901,7 @@ HTTP/1.1 长连接、ETag/304、服务端短缓存；原始 JSON 与完整 io �
 
 ```bash
 mkdir -p /data/gui_agent_logs/server /data/gui_agent_logs/data
-# 上传 agent_log_server.py、viewer.html 到 server/
+# 上传 agent_log_server.py、dashboard.html 到 server/
 systemctl daemon-reload
 systemctl enable --now gui-agent-logs
 systemctl status gui-agent-logs
@@ -871,7 +926,7 @@ RestartSec=3
 WantedBy=multi-user.target
 ```
 
-部署脚本 `log_server/deploy.py`（本机开发用，SFTP 上传 `agent_log_server.py` + `dashboard.html` + `viewer.html`，
+部署脚本 `log_server/deploy.py`（本机开发用，SFTP 上传 `agent_log_server.py` + `dashboard.html`，
 自动备份远端旧文件、重启 `gui-agent-logs` 并做健康检查）：
 
 ```bash
@@ -923,10 +978,13 @@ systemctl start gui-agent-logs
 | 文件已齐任务不结束（拖满预算） | 初始缺失全部补齐 → 立即 `files_verified` 自动结束 |
 | 结果文案为空/与事实矛盾 | 文件验收生成权威书面结果，MCP 与看板一致 |
 | 看板报“状态与结果不一致” | episode 结局与文件验收对齐（success/termination/verification） |
+| 看板出现重复机器 | worker/job home 复制 `machine.json`，共享物理机身份 |
+| worker 子进程连不上决策模型（SSL） | worker_main 启动时注入企业 CA（与主进程一致） |
+| `--task` 模式嵌套派发 | run_cases 子进程强制 `GUI_AGENT_WORKERS=1`，并行只在 runner 层 |
 
 ### 10.2 当前阻塞/限制
 
-- **一次一个任务**：Agent 和浏览器会话不可重入；并发会排队。
+- **默认单任务串行**：`GUI_AGENT_WORKERS=1` 时一次一个任务；启用并发见 3.7。
 - **persistent profile 独占**：测试必须用独立 home/端口，否则报端口/profile 占用。
 - **取消是协作式**：已发出的动作不回滚。
 - **MCP 无内置鉴权**：只监听回环；跨机必须加 `GUI_AGENT_ALLOW_REMOTE=1` 并自行加防护。
@@ -996,7 +1054,9 @@ wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 5. 跑一条最小任务验证 MCP（`samples/mcp_answer_probe.py`）；
 6. 跑一条文件任务验证 `expected_files` 与权威书面结果；
 7. 看日志看板是否有本次任务、截图、模型 IO，且 `issues` 为空；
-8. 全量回归 16 条（`run_cases.py --all` 或 `mcp_run_cases.py`）并生成效率报告（`make_report.py`）。
+8. 全量回归 16 条（`run_cases.py --all` 或 `mcp_run_cases.py`）并生成效率报告（`make_report.py`）；
+9. 需要并发时：`settings.json` 设 `GUI_AGENT_WORKERS=N`，重启后用
+   `samples/mcp_concurrent_probe.py` 验证两任务同时执行。
 
 ---
 
@@ -1016,7 +1076,8 @@ wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 ## 14. 设计取舍（为什么这样）
 
 - **MCP 只做入口，不把模型密钥放协议里**：密钥在服务端配置，客户端只连本地回环。
-- **单任务串行**：浏览器会话、CDP、persistent profile 都不是并发安全的；串行比“看起来快”更重要。
+- **并发靠子进程隔离，不改引擎**：`GUI_AGENT_HOME`/`GUI_AGENT_BROWSER_PORT` 是现成的
+  隔离边界；worker 池只是把“每任务一个干净环境”工程化，引擎代码零改动。
 - **文件验收优先于模型自述**：模型说完成不算，文件存在且是本次新产物才算。
 - **契约可显式传，也可从指令推断**：降低调用方负担，但推断只覆盖“目录 + 最终文件名”明确的场景。
 - **日志上传 best-effort**：服务不可达不阻塞任务，本地 events.jsonl 始终完整。
