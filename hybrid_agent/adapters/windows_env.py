@@ -11,6 +11,7 @@ execute_routed 走 CDP。差异点：CDP host 是 localhost，桌面使用物理
 """
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -500,8 +501,6 @@ class WindowsEnvironment(Environment):
             # 覆盖菜单项/弹窗“确定”这类图标字体或非直接节点。
             if target and name in {"click", "double_click"}:
                 try:
-                    import json
-                    import re
                     if "导出" in target and "WORD" in target.upper():
                         # 富文本编辑器里的导出 Word 是纯图标：
                         # <img id="tree_export" title="导出Word">，要按 title/id 找，
@@ -593,6 +592,52 @@ class WindowsEnvironment(Environment):
                 result = {"status": "rejected", "dispatched": False,
                           "channel": "browser_cdp", "error": "browser session unavailable"}
             else:
+                target = str(action.args.get("target") or "").strip()
+                # 目标若实际位于 iframe，优先按 frame 内文字点击；只匹配子 frame，
+                # 避免把 iframe 内的目标误点到主页面同名导航。下载类目标不接管，
+                # 交给正常路径以保留下载事件捕获。
+                core = re.sub(r"(卡片标题|卡片|按钮|页签|图标|链接|菜单项|区域)$", "", target).strip()
+                # “在线阅览文档”是 matetest iframe 里的 tooltip 按钮（无可见文字），
+                # 坐标点击必然点偏到主页面头部；必须强制走 frame 文字路由。
+                if name in {"click", "double_click"} and "在线阅览" in target:
+                    routed = session.click_frame_robust(text="在线阅览文档", timeout_s=15)
+                    try:
+                        routed_info = json.loads(routed)
+                    except Exception:
+                        routed_info = {}
+                    if routed_info.get("found"):
+                        obs = self.observe()
+                        if routed_info.get("changed"):
+                            return StepResult(observation=obs, info={
+                                "status": "executed", "dispatched": True,
+                                "channel": "browser_frame_text", "resolved": "iframe_online_view",
+                                "target": target, "artifacts": obs.info.get("artifacts", [])})
+                        return StepResult(observation=obs, info={
+                            "status": "rejected", "dispatched": False,
+                            "channel": "browser_frame_text",
+                            "error": "在线阅览文档已点击但无新 frame；若 IDP 编辑器已打开，"
+                                     "请 click_frame selector=#tree_export 导出；否则重新 inspect_frames。",
+                            "target": target, "artifacts": obs.info.get("artifacts", [])})
+                if (name in {"click", "double_click"} and len(core) >= 6
+                        and "下载" not in core and "导出" not in core):
+                    routed = session.click_frame_robust(
+                        text=core, contains=True, timeout_s=3)
+                    try:
+                        routed_info = json.loads(routed)
+                    except Exception:
+                        routed_info = {}
+                    if routed_info.get("found"):
+                        obs = self.observe()
+                        if routed_info.get("changed"):
+                            return StepResult(observation=obs, info={
+                                "status": "executed", "dispatched": True,
+                                "channel": "browser_frame_text", "resolved": "iframe_text",
+                                "target": core, "artifacts": obs.info.get("artifacts", [])})
+                        return StepResult(observation=obs, info={
+                            "status": "rejected", "dispatched": False,
+                            "channel": "browser_frame_text",
+                            "error": "iframe 目标已点击但页面无状态变化；请重新 observe/inspect，不要重复点击",
+                            "target": core, "artifacts": obs.info.get("artifacts", [])})
                 result = session.execute_viewport_action(
                     action, metadata=action.args.get("observation_metadata") or self._last_observation_info)
             obs = self.observe()
@@ -705,8 +750,32 @@ class WindowsEnvironment(Environment):
             session = self._get_browser_session()
             if session is None:
                 return "浏览器会话不可用，请重新观察。"
-            return session.click_selector(str(args.get("selector") or ""),
-                                          frame_url=str(args.get("frame_url") or "*"))
+            key = (str(args.get("selector") or ""), str(args.get("text") or ""),
+                   str(args.get("frame_url") or ""))
+            # 只有“确实找到并点击了、但页面无变化”才阻止重复；
+            # found:false（元素尚未渲染）必须允许重试，否则会把模型堵死。
+            if (getattr(self, "_last_frame_click_key", None) == key
+                    and getattr(self, "_last_frame_click_found", False)
+                    and getattr(self, "_last_frame_click_changed", True) is False):
+                return json.dumps({
+                    "found": True, "clicked": False, "changed": False,
+                    "error": "同一 iframe 目标刚点过且无状态变化，已停止重复。"
+                             "如果 IDP 编辑器已打开，请 click_frame selector=#tree_export 直接导出；"
+                             "否则重新 inspect_frames 找真实入口。",
+                }, ensure_ascii=False)
+            result = session.click_frame_robust(
+                selector=str(args.get("selector") or ""),
+                text=str(args.get("text") or ""),
+                frame_url=str(args.get("frame_url") or ""),
+                timeout_s=int(args.get("timeout_s") or 15))
+            try:
+                info = json.loads(result)
+            except Exception:
+                info = {}
+            self._last_frame_click_key = key
+            self._last_frame_click_found = bool(info.get("found"))
+            self._last_frame_click_changed = bool(info.get("changed"))
+            return result
         return f"未知浏览器动作 {action_name}"
 
     def get_page_source(self, target_ref=None, max_chars=20000) -> str:

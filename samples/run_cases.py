@@ -56,39 +56,6 @@ def run_case(case, *, max_steps: int, wait_s: int, settings: str, runner: str = 
                          lambda _m: str(output), instruction)
     expected = expected_names(case)
     expected_paths = [str(output / name) for name in expected]
-    DETERMINISTIC = {
-        "browser-008": "deterministic_008.py",
-        "browser-015": "deterministic_015.py",
-    }
-    if case_id in DETERMINISTIC:
-        started = time.time()
-        print(f"\n===== {case_id} {case['用例名称']} [deterministic] =====", flush=True)
-        proc = subprocess.run(
-            [sys.executable, str(ROOT / "samples" / DETERMINISTIC[case_id]),
-             "--output", str(output)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=600, cwd=str(ROOT))
-        (work / "stdout.log").write_text(proc.stdout or "", encoding="utf-8")
-        (work / "stderr.log").write_text(proc.stderr or "", encoding="utf-8")
-        files = sorted(p.name for p in output.glob("*")) if output.is_dir() else []
-        missing = [name for name in expected if name not in files]
-        summary = {
-            "case": case_id, "name": case["用例名称"], "exit_code": proc.returncode,
-            "status": "succeeded" if not missing else "failed",
-            "success": not missing, "steps": None,
-            "termination_reason": "files_verified" if not missing else "artifact_missing",
-            "answer": "deterministic skill",
-            "duration_s": round(time.time() - started, 1),
-            "output_dir": str(output), "output_files": files,
-            "expected_files": expected, "missing_files": missing,
-            "resolved_files": [n for n in expected if n in files],
-            "artifacts_ok": not missing, "recovery": "deterministic_skill",
-        }
-        (work / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2),
-                                           encoding="utf-8")
-        print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
-        return summary
-
     if runner == "python":
         command = [sys.executable, "-m", "hybrid_agent.exe_main"]
     else:
@@ -137,34 +104,7 @@ def run_case(case, *, max_steps: int, wait_s: int, settings: str, runner: str = 
         "expected_files": expected,
     }
     summary["missing_files"] = sorted(set(summary["expected_files"]) - set(summary["output_files"]))
-    recovered = False
-    if case_id == "browser-015" and summary["missing_files"]:
-        target = output / expected[0]
-        try:
-            proc2 = subprocess.run(
-                [sys.executable, str(ROOT / "samples" / "gde_recover.py"),
-                 "--output", str(target)],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=360, cwd=str(ROOT))
-            (work / "gde_recover.log").write_text(
-                (proc2.stdout or "") + (proc2.stderr or ""), encoding="utf-8")
-            recovered = proc2.returncode == 0 and target.is_file() and target.stat().st_size > 0
-        except Exception as exc:  # noqa: BLE001
-            (work / "gde_recover.log").write_text(str(exc), encoding="utf-8")
-        summary["output_files"] = sorted(p.name for p in output.glob("*")) if output.is_dir() else []
-    if case_id == "browser-008" and summary["missing_files"]:
-        try:
-            proc2 = subprocess.run(
-                [sys.executable, str(ROOT / "samples" / "jx_recover.py"),
-                 "--output", str(output)],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=300, cwd=str(ROOT))
-            (work / "jx_recover.log").write_text(
-                (proc2.stdout or "") + (proc2.stderr or ""), encoding="utf-8")
-            recovered = proc2.returncode == 0
-        except Exception as exc:  # noqa: BLE001
-            (work / "jx_recover.log").write_text(str(exc), encoding="utf-8")
-        summary["output_files"] = sorted(p.name for p in output.glob("*")) if output.is_dir() else []
+    # 不做任何确定性兜底：结果必须反映 Agent 真实能力。
     # 浏览器可能把下载放进 output 下的日期子目录；按文件名唯一匹配。
     resolved, still_missing = [], []
     for name in summary["expected_files"]:
@@ -179,11 +119,6 @@ def run_case(case, *, max_steps: int, wait_s: int, settings: str, runner: str = 
     summary["resolved_files"] = resolved
     summary["missing_files"] = still_missing
     summary["artifacts_ok"] = not still_missing
-    if recovered and not still_missing:
-        summary["success"] = True
-        summary["status"] = "succeeded"
-        summary["termination_reason"] = "files_verified"
-        summary["recovery"] = "gde_deterministic_export"
     (work / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2),
                                        encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)

@@ -2391,6 +2391,178 @@ class BrowserSession:
         finally:
             self._disconnect(p, browser)
 
+    def _frame_dom_fingerprint(self, page) -> str:
+        parts = []
+        for frame in page.frames:
+            try:
+                text = frame.evaluate("() => (document.body && document.body.innerText || '').slice(0, 1500)")
+                parts.append(frame.url + "|" + str(text))
+            except Exception:
+                parts.append(frame.url)
+        return hashlib.md5("\n".join(parts).encode("utf-8", "replace")).hexdigest()
+
+    def click_frame_robust(self, *, selector: str = "", text: str = "", frame_url: str = "",
+                           timeout_s: int = 15, contains: bool = True) -> str:
+        """frame 内 trusted click + JS 兜底 + 点击前后 frame/tab 状态校验。"""
+        selector = str(selector or "").strip()
+        text = str(text or "").strip()
+        if not selector and not text:
+            return json.dumps({"found": False, "error": "需要 selector 或 text"}, ensure_ascii=False)
+        try:
+            p, browser = self._connect()
+        except Exception as exc:
+            return json.dumps({"found": False, "error": str(exc)[:200]}, ensure_ascii=False)
+        try:
+            page = self._pick_page(browser)
+            if page is None:
+                return json.dumps({"found": False, "error": "任务页面不可用"}, ensure_ascii=False)
+            before_frames = [f.url for f in page.frames]
+            before_tabs = [pg.url for ctx in browser.contexts for pg in ctx.pages]
+            before_url = page.url
+            before_dom = self._frame_dom_fingerprint(page)
+            found = False
+            trusted = False
+            used_frame = ""
+            find_deadline = time.time() + max(2, int(timeout_s))
+            while time.time() < find_deadline and not found:
+                page = self._pick_page(browser) or page
+                frames = [f for f in page.frames if not frame_url or frame_url in f.url]
+                if not frames:
+                    frames = list(page.frames)
+                for frame in frames:
+                    try:
+                        if selector:
+                            loc = frame.locator(selector).first
+                            if not loc.count():
+                                continue
+                        else:
+                            mark = frame.evaluate("""(args) => {
+                              const [want, contains] = args;
+                              const all=[...document.querySelectorAll('button,a,span,div,li,img,[role=button]')];
+                              function own(e){return ((e.innerText||'')+' '+(e.getAttribute('aria-label')||'')+' '+(e.title||'')).trim();}
+                              function tip(e){const id=e.getAttribute&&e.getAttribute('aria-describedby');return id&&document.getElementById(id)?(document.getElementById(id).innerText||''):'';}
+                              function usable(e){const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&!e.disabled&&e.getAttribute('aria-disabled')!=='true';}
+                              const exact=all.find(e=>own(e)===want||tip(e).trim()===want);
+                              if(exact&&!usable(exact))return false;
+                              let el=(exact&&usable(exact))?exact:null;
+                              if(!el&&contains){const c=all.filter(e=>usable(e)&&(own(e).indexOf(want)>=0||tip(e).indexOf(want)>=0));c.sort((a,b)=>(own(a).length+tip(a).length)-(own(b).length+tip(b).length));el=c[0]||null;}
+                              if(!el)return false;
+                              const target=el.closest('button')||el.closest('.el-card')||el.closest('tr')||el;
+                              target.setAttribute('data-agent-frame-target','1');
+                              return true;
+                            }""", [text, contains])
+                            if not mark:
+                                continue
+                            loc = frame.locator("[data-agent-frame-target='1']").first
+                        found = True
+                        used_frame = frame.url
+                        try:
+                            loc.click(force=True, timeout=5000)
+                            trusted = True
+                        except Exception:
+                            frame.evaluate("""() => {const e=document.querySelector('[data-agent-frame-target="1"]');if(e)e.click();}""")
+                        break
+                    except Exception:
+                        continue
+                if not found:
+                    time.sleep(0.5)
+            if not found:
+                return json.dumps({"found": False, "frame_url": frame_url}, ensure_ascii=False)
+            deadline = time.time() + max(2, int(timeout_s))
+            new_frames, new_tabs = [], []
+            dom_changed = False
+            while time.time() < deadline:
+                time.sleep(0.25)
+                after_frames = [f.url for f in page.frames]
+                after_tabs = [pg.url for ctx in browser.contexts for pg in ctx.pages]
+                new_frames = [u for u in after_frames if u not in before_frames]
+                new_tabs = [u for u in after_tabs if u not in before_tabs]
+                dom_changed = self._frame_dom_fingerprint(page) != before_dom
+                if new_frames or new_tabs or page.url != before_url or dom_changed:
+                    break
+            changed = bool(new_frames or new_tabs or page.url != before_url or dom_changed)
+            return json.dumps({
+                "found": True, "clicked": True, "trusted": trusted,
+                "changed": changed, "dom_changed": dom_changed, "frame_url": used_frame,
+                "new_frames": new_frames, "new_tabs": new_tabs,
+                "before_url": before_url, "after_url": page.url,
+            }, ensure_ascii=False)
+        finally:
+            self._disconnect(p, browser)
+
+    def click_text_all_frames(self, text: str, timeout_s: int = 60, contains: bool = False,
+                              only_subframes: bool = False) -> str:
+        """等待并按可见文字或 Element UI tooltip 文本，在 frame 内 DOM 点击。
+
+        only_subframes=True 时只匹配 iframe（跳过主页面），用于避免把 iframe 内的
+        目标误点到主页面同名导航上。
+        """
+        text = str(text or "").strip()
+        if not text:
+            return "click_frame 需要 text 或 selector"
+        js = (
+            "(function(){var want=%s;var contains=%s;"
+            "var all=[...document.querySelectorAll('button,a,span,div,li,img,[role=button]')];"
+            "function own(e){return ((e.innerText||'')+' '+(e.getAttribute('aria-label')||'')+' '+(e.title||'')).trim();}"
+            "function tip(e){var id=e.getAttribute&&e.getAttribute('aria-describedby');"
+            "return id&&document.getElementById(id)?(document.getElementById(id).innerText||''):'';}"
+            "function usable(e){var r=e.getBoundingClientRect();"
+            "return r.width>0&&r.height>0&&!e.disabled&&e.getAttribute('aria-disabled')!=='true';}"
+            "var el=all.find(function(e){return usable(e)&&(own(e)===want||tip(e).trim()===want);});"
+            "if(!el&&contains){var cand=all.filter(function(e){return usable(e)&&"
+            "(own(e).indexOf(want)>=0||tip(e).indexOf(want)>=0);});"
+            "cand.sort(function(a,b){return (own(a).length+tip(a).length)-(own(b).length+tip(b).length);});"
+            "el=cand[0]||null;}"
+            "if(!el)return JSON.stringify({found:false});"
+            "var target=el.closest('button')||el.closest('.el-card')||el.closest('tr')||el;"
+            "target.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));"
+            "target.click();var r=target.getBoundingClientRect();"
+            "return JSON.stringify({found:true,tag:target.tagName,x:r.x+r.width/2,y:r.y+r.height/2});"
+            "})()" % (json.dumps(text, ensure_ascii=False), "true" if contains else "false")
+        )
+        try:
+            p, browser = self._connect()
+        except Exception as exc:
+            return f"click_frame 不可用：{str(exc)[:200]}"
+        try:
+            page = self._pick_page(browser)
+            if page is None:
+                return "任务页面不可用，请重新观察"
+            deadline = time.time() + max(1, int(timeout_s))
+            last = None
+            while True:
+                for frame in page.frames:
+                    if only_subframes and frame is page.main_frame:
+                        continue
+                    try:
+                        result = frame.evaluate(js)
+                    except Exception:
+                        continue
+                    # frame.evaluate 返回的是 JSON 字符串（不是 dict），必须解析后再判断；
+                    # 早先这里直接 isinstance(dict) 导致“点到了却报 found:false”，
+                    # 模型据此反复重试，最终把页面点乱。
+                    payload = result
+                    if isinstance(result, str):
+                        try:
+                            payload = json.loads(result)
+                        except Exception:
+                            payload = None
+                    if not isinstance(payload, dict):
+                        continue
+                    last = payload
+                    if payload.get("found"):
+                        # 带上命中的 frame，便于日志/决策判断是否真的点到 iframe 里。
+                        return json.dumps({**payload, "frame": (frame.url or "")[:120]},
+                                          ensure_ascii=False)
+                if time.time() >= deadline:
+                    break
+                time.sleep(1)
+            if last is not None:
+                return json.dumps(last, ensure_ascii=False)
+            return "未在所有 frame 中找到可执行目标"
+        finally:
+            self._disconnect(p, browser)
+
     def click_by_tooltip(self, text: str) -> str:
         """点击 Element UI tooltip 文本匹配的按钮（tooltip id 每次渲染会变，不能缓存 selector）。"""
         text = str(text or "").strip()
@@ -2406,10 +2578,10 @@ class BrowserSession:
             "return JSON.stringify({found:true,tag:b.tagName,x:r.x+r.width/2,y:r.y+r.height/2});}}"
             "return JSON.stringify({found:false});})()" % json.dumps(text, ensure_ascii=False)
         )
-        return self.evaluate_js(js, frame_url="*")
+        return self.evaluate_js("return " + js, frame_url="*")
 
-    def click_selector(self, selector: str, frame_url: str = "*") -> str:
-        """按 CSS selector 在全部 frame 内点击（用于只有 icon/tooltip 的按钮）。"""
+    def click_selector(self, selector: str, frame_url: str = "*", timeout_s: int = 0) -> str:
+        """按 CSS selector 在指定/全部 frame 内点击（用于只有 icon/tooltip 的按钮）。"""
         selector = str(selector or "").strip()
         if not selector:
             return "click_frame 需要 selector"
@@ -2433,14 +2605,34 @@ class BrowserSession:
             if page is None:
                 return "任务页面不可用，请重新观察"
             last = None
-            for frame in page.frames:
-                try:
-                    result = frame.evaluate(js)
-                except Exception:
-                    continue
-                last = result
-                if isinstance(result, dict) and result.get("found"):
-                    return json.dumps(result, ensure_ascii=False)
+            deadline = time.time() + max(0, int(timeout_s))
+            while True:
+                frames = list(page.frames)
+                if frame_url and frame_url != "*":
+                    scoped = [frame for frame in frames if frame_url in (frame.url or "")]
+                    if scoped:
+                        frames = scoped
+                for frame in frames:
+                    try:
+                        result = frame.evaluate(js)
+                    except Exception:
+                        continue
+                    # 同 click_text_all_frames：evaluate 返回 JSON 字符串，先解析。
+                    payload = result
+                    if isinstance(result, str):
+                        try:
+                            payload = json.loads(result)
+                        except Exception:
+                            payload = None
+                    if not isinstance(payload, dict):
+                        continue
+                    last = payload
+                    if payload.get("found"):
+                        return json.dumps({**payload, "frame": (frame.url or "")[:120]},
+                                          ensure_ascii=False)
+                if time.time() >= deadline:
+                    break
+                time.sleep(1)
             if "aria-describedby" in selector or "el-tooltip" in selector:
                 fallback = self.click_by_tooltip("在线阅览")
                 if '"found":true' in str(fallback):
