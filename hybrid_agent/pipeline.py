@@ -528,6 +528,9 @@ class Pipeline:
             self.completion.observe(state.obs)
 
     def _run_steps(self, task, state, result):
+        # 任务开始时快照缺失的验收文件；只有“初始缺失被本次任务补齐”
+        # 才允许自动结束，避免旧文件误触发（008/010 文件已齐仍拖满预算）。
+        initial_missing = missing_expected_files(self.expected_files) if self.expected_files else []
         for step_no in range(1, self.max_steps + 1):
             if self.cancel_event is not None and self.cancel_event.is_set():
                 result.termination_reason = "cancelled"
@@ -684,6 +687,19 @@ class Pipeline:
                     pass
             execute_ms = (time.perf_counter() - execute_started) * 1000
             state, should_break = self.postprocess(step_no, decision, execution, state, result)
+            # 验收文件全部落盘：立即结束，不再消耗决策步。
+            if (not should_break and initial_missing
+                    and not missing_expected_files(self.expected_files)):
+                result.success = True
+                result.termination_reason = "files_verified"
+                result.final_answer = result.final_answer or (
+                    "验收文件已全部生成（" +
+                    "、".join(Path(str(p)).name for p in self.expected_files) +
+                    "），自动结束任务。")
+                self._publish_diagnostic("auto_finish_files_verified",
+                                         step=step_no,
+                                         files=[Path(str(p)).name for p in self.expected_files])
+                should_break = True
             self._emit("verification", report=state.verification)
             result.steps = step_no
             entry = next((t for t in reversed(result.trajectory)
