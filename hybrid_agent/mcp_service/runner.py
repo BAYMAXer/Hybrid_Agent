@@ -62,6 +62,29 @@ def expected_baseline(expected) -> dict:
             for path in expected or []}
 
 
+def compose_files_answer(resolved: list, missing: list, output_dir: str = "") -> str:
+    """按文件验收事实生成权威书面结果；不依赖模型散文。
+
+    成功：任务完成。验收文件已存入：a（大小）、b（大小），保存目录：...，全部核实存在。
+    失败：任务未完成：缺少验收文件 a、b。
+    """
+    if missing:
+        return "任务未完成：缺少验收文件 " + "、".join(
+            os.path.basename(str(path)) for path in missing) + "。"
+    if not resolved:
+        return ""
+    parts = []
+    for path in resolved:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        parts.append(f"{os.path.basename(str(path))}（{size:,} 字节）")
+    location = output_dir or os.path.dirname(str(resolved[0]))
+    return ("任务完成。验收文件已存入：" + "；".join(parts) +
+            f"，保存目录：{location}，共 {len(parts)} 个文件，全部核实存在。")
+
+
 def apply_expected_files(payload: Dict[str, Any], expected: list[str],
                          baseline: Optional[dict] = None) -> Dict[str, Any]:
     """调用方声明了验收文件时，文件存在性覆盖模型判定（缺文件即失败）。
@@ -213,7 +236,9 @@ class GuiAgentRunner:
                 event_path=event_path)
             uploader.start()
         try:
-            skill_result = self._run_deterministic_skill(instruction, record)
+            # 定向技能只作为回归 oracle，不参与生产任务分派；
+            # 生产任务统一交给 Agent，用通用 frame/role/selector 动作完成。
+            skill_result = None
             if skill_result is not None:
                 result = skill_result
             else:
@@ -248,6 +273,21 @@ class GuiAgentRunner:
             expected = [os.path.expanduser(path) for path in record.expected_files]
             if expected:
                 apply_expected_files(payload, expected, baseline)
+                # 文件验收是权威事实：结果文案必须与之一致。
+                # 模型 answer 为空、或与文件事实矛盾（负向表述）时以框架结果为准；
+                # 否则框架结果在前、模型补充在后，看板/MCP 都有书面结论。
+                if payload.get("resolved_files") or payload.get("missing_files"):
+                    framework_answer = compose_files_answer(
+                        payload.get("resolved_files") or [],
+                        payload.get("missing_files") or [],
+                        record.output_dir or "")
+                    model_answer = (payload.get("answer") or "").strip()
+                    negative = any(word in model_answer for word in
+                                   ("未成功", "未通过", "未完成", "不存在", "失败", "已失效"))
+                    if not model_answer or negative or not payload.get("success"):
+                        payload["answer"] = framework_answer
+                    else:
+                        payload["answer"] = framework_answer + "\n\n" + model_answer
             if not result.success and not expected:
                 payload.setdefault("error", result.termination_reason or "task_failed")
             final_status = ("succeeded" if payload.get("success") else
