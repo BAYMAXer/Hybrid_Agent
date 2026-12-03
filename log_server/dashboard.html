@@ -218,11 +218,11 @@
   .rail-meta{padding:8px 13px;font-size:11px;color:var(--faint);display:flex;justify-content:space-between}
   .task-list{flex:1;overflow:auto;padding:4px 8px 24px}
   .task-item{
-    position:relative;padding:10px 11px 10px 13px;border-radius:10px;cursor:pointer;margin:3px 0;
-    border:1px solid transparent;transition:.12s;
+    position:relative;padding:11px 12px 11px 14px;border-radius:11px;cursor:pointer;margin:4px 0;
+    border:1px solid transparent;transition:.13s;
   }
   .task-item::before{content:"";position:absolute;left:3px;top:12px;bottom:12px;width:2.5px;border-radius:2px;background:#2a3a55}
-  .task-item:hover{background:var(--panel)}
+  .task-item:hover{background:var(--panel);border-color:var(--line)}
   .task-item.on{background:#152238;border-color:#28446b}
   .task-item.on::before{background:var(--accent)}
   .task-item.st-succeeded::before{background:var(--ok)}
@@ -263,15 +263,24 @@
   @keyframes pulse{50%{opacity:.45}}
   .task-id{font-size:13px;color:#dbe5f5;letter-spacing:.3px}
   .th-actions{margin-left:auto;display:flex;gap:8px;align-items:center}
-  .th-ins{font-size:13.5px;line-height:1.6;color:#cfdcef;margin-top:10px;white-space:pre-wrap;
+  .th-ins{font-size:13.5px;line-height:1.65;color:#d4e1f2;margin-top:10px;white-space:pre-wrap;
           word-break:break-word;max-height:86px;overflow:hidden;position:relative;cursor:pointer;
-          padding-right:76px}
-  .th-ins.open{max-height:none;padding-right:0}
-  .th-ins .more{position:absolute;right:0;bottom:0;display:inline-flex;align-items:center;gap:4px;
+          padding:10px 76px 10px 12px;background:rgba(15,21,34,.55);border:1px solid var(--line);
+          border-radius:10px}
+  .th-ins.open{max-height:none;padding-right:12px}
+  .th-ins .more{position:absolute;right:8px;bottom:8px;display:inline-flex;align-items:center;gap:4px;
     padding:1px 9px;font-size:11px;color:#9fc6ff;background:#16243a;border:1px solid #2f4f78;
     border-radius:6px;cursor:pointer}
   .th-ins .more:hover{background:#1b3355;color:#d8e9ff}
-  .th-meta{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px;padding-bottom:12px}
+  /* 主指标：大数字一排，扫一眼就知道任务规模 */
+  .th-stats{display:flex;gap:26px;flex-wrap:wrap;margin-top:12px}
+  .th-stats .stat{display:flex;flex-direction:column;gap:2px;min-width:44px}
+  .th-stats .stat b{font:600 15px/1.15 var(--mono);color:#eaf1fb;letter-spacing:.2px}
+  .th-stats .stat span{font-size:10.5px;color:var(--faint);letter-spacing:.5px}
+  /* 次要信息：弱化成一行小字，不再和主指标抢视觉 */
+  .th-sub{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-bottom:12px}
+  .th-sub .chip{height:20px;font-size:11px;color:var(--dim)}
+  .th-sub .chip b{color:#c3d2e8;font-weight:500}
   .tabs{display:flex;gap:4px;margin-top:2px}
   .tabs button{position:relative;padding:8px 13px;font-size:12.5px;color:var(--dim);border-bottom:2px solid transparent;
     display:flex;align-items:center;gap:6px}
@@ -288,19 +297,21 @@
   .banner .svg{margin-top:2px}
 
   /* 最终结果卡片：框架按文件验收生成的权威书面结论 */
-  .result-card{margin:12px 0 4px;padding:14px 16px;border-radius:12px;
-    background:rgba(53,201,145,.06);border:1px solid rgba(53,201,145,.25)}
+  .result-card{margin:12px 20px 4px;padding:15px 18px;border-radius:12px;
+    background:linear-gradient(180deg,rgba(23,33,52,.78),rgba(15,22,36,.88));
+    border:1px solid var(--line);border-left:3px solid var(--accent);
+    box-shadow:0 10px 28px rgba(0,0,0,.28)}
   .result-card .rc-head{display:flex;align-items:center;gap:8px;
-    font-size:12.5px;color:#b7e9d3;margin-bottom:8px}
-  .result-card .rc-head b{color:#fff;font-weight:600}
+    font-size:12.5px;color:#9fc6ff;margin-bottom:8px}
+  .result-card .rc-head b{color:#fff;font-weight:600;letter-spacing:.3px}
   .result-card .rc-head .btn{margin-left:auto}
-  .result-card .rc-body{font-size:13.5px;line-height:1.7;color:#e8eef8;
+  .result-card .rc-body{font-size:14px;line-height:1.75;color:#eef3fb;
     white-space:pre-wrap;word-break:break-word}
-  .result-card .rc-files{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .result-card .rc-files{display:flex;flex-wrap:wrap;gap:6px;margin-top:11px}
   .result-card .rc-files .chip{font-size:11.5px}
-  .ti-answer{margin:6px 0 2px;padding:6px 10px;border-radius:8px;font-size:12px;
-    line-height:1.5;color:#b7e9d3;background:rgba(53,201,145,.06);
-    border:1px solid rgba(53,201,145,.18);display:-webkit-box;
+  .ti-answer{margin:6px 0 2px;padding:5px 10px;border-radius:8px;font-size:11.5px;
+    line-height:1.5;color:#9fd8bd;background:rgba(53,201,145,.05);
+    border-left:2px solid rgba(53,201,145,.4);display:-webkit-box;
     -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 
   .tab-body{padding:16px 20px 60px}
@@ -317,16 +328,16 @@
   .step.ok .node{background:rgba(53,201,145,.16);border-color:rgba(53,201,145,.5);color:#6ee7b7}
   .step.bad .node{background:rgba(240,100,92,.16);border-color:rgba(240,100,92,.5);color:#ff9b95}
   .step.warn .node{background:rgba(232,176,75,.14);border-color:rgba(232,176,75,.45);color:#f3c96b}
-  .step-wrap{border:1px solid var(--line);border-radius:11px;background:linear-gradient(180deg,rgba(22,30,47,.72),rgba(16,23,37,.72));
-    overflow:hidden;transition:.15s}
-  .step:hover .step-wrap{border-color:var(--line2)}
+  .step-wrap{border:1px solid var(--line);border-radius:12px;background:linear-gradient(180deg,rgba(22,30,47,.72),rgba(16,23,37,.72));
+    overflow:hidden;transition:.16s}
+  .step:hover .step-wrap{border-color:var(--line2);box-shadow:0 4px 18px rgba(0,0,0,.22)}
   .step.open .step-wrap{border-color:#2f4a70;background:linear-gradient(180deg,rgba(25,35,55,.9),rgba(16,23,37,.9))}
   .step.bad .step-wrap{border-left:2px solid rgba(240,100,92,.65)}
   .step.warn .step-wrap{border-left:2px solid rgba(232,176,75,.6)}
   .step.ok .step-wrap{border-left:2px solid rgba(53,201,145,.45)}
-  .step-head{display:flex;align-items:center;gap:9px;padding:10px 12px;cursor:pointer;flex-wrap:wrap}
+  .step-head{display:flex;align-items:center;gap:9px;padding:11px 14px;cursor:pointer;flex-wrap:wrap}
   .step-no{font:11px var(--mono);color:var(--faint);min-width:38px}
-  .act{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:5px;
+  .act{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:6px;
        font:11px var(--mono);background:rgba(74,158,255,.12);color:#8cc3ff;white-space:nowrap}
   .act.cli{background:rgba(177,140,255,.14);color:#c9b0ff}
   .act.finish{background:rgba(53,201,145,.13);color:#6ee7b7}
@@ -338,16 +349,17 @@
     text-overflow:ellipsis;white-space:nowrap}
   .step-head .spacer{flex:1}
   .step-dur{font:11px var(--mono);color:var(--faint);white-space:nowrap}
-  .thumb{width:96px;height:58px;object-fit:cover;border-radius:6px;border:1px solid var(--line2);
-    cursor:zoom-in;background:#0a0f18;flex:none}
-  .step-body{padding:0 12px 9px 12px;display:flex;flex-direction:column;gap:6px}
-  .intent{display:flex;gap:8px;font-size:12.5px;line-height:1.6;color:#b9c8de}
+  .thumb{width:104px;height:60px;object-fit:cover;border-radius:8px;border:1px solid var(--line2);
+    cursor:zoom-in;background:#0a0f18;flex:none;transition:.15s}
+  .thumb:hover{border-color:#3b5c8f}
+  .step-body{padding:0 14px 10px 14px;display:flex;flex-direction:column;gap:7px}
+  .intent{display:flex;gap:8px;font-size:12.5px;line-height:1.65;color:#b9c8de}
   .intent .k{flex:none;font-size:10.5px;color:#7f92b0;border:1px solid var(--line2);border-radius:5px;
     height:18px;display:inline-flex;align-items:center;padding:0 5px;margin-top:1px}
   .verify{font-size:11.5px;color:var(--dim);display:flex;gap:6px;align-items:baseline}
   .verify .st{font-family:var(--mono);font-size:11px}
   .verify.bad .st{color:#ff9b95} .verify.ok .st{color:#6ee7b7} .verify.warn .st{color:#f3c96b}
-  .step-foot{display:flex;gap:14px;align-items:center;padding:7px 12px;border-top:1px solid rgba(34,46,68,.6);
+  .step-foot{display:flex;gap:14px;align-items:center;padding:8px 14px;border-top:1px solid rgba(34,46,68,.6);
     font:10.5px var(--mono);color:var(--faint)}
   .step-foot .spacer{flex:1}
   .step-foot button{color:#8fb6e8;font-size:10.5px}
@@ -1124,7 +1136,7 @@ function renderPane(loading) {
         <div class="th-row"><span class="skeleton" style="width:80px;height:24px;border-radius:7px"></span>
           <span class="skeleton" style="width:120px;height:14px"></span></div>
         <div class="th-ins" style="height:44px;margin-top:12px"><div class="skeleton sk-line" style="width:80%"></div></div>
-        <div class="th-meta">${t ? `<span class="chip">${esc(t.instruction || "")}</span>` : ""}</div>
+        <div class="th-sub">${t ? `<span class="chip">${esc(t.instruction || "")}</span>` : ""}</div>
       </div>
       <div class="tab-body">${skeletonList()}</div>`);
     return;
@@ -1157,17 +1169,19 @@ function renderPane(loading) {
         ${esc(t.instruction || "(无指令)")}
         <span class="more">${state.expandInstruction ? "收起" : "展开全文"}</span>
       </div>
-      <div class="th-meta">
+      <div class="th-stats">
+        <div class="stat"><b>${fmtDur(d.stats.duration_s)}</b><span>耗时</span></div>
+        <div class="stat"><b>${d.stats.steps}</b><span>步骤</span></div>
+        <div class="stat"><b>${fmtNum(d.stats.model_calls)}</b><span>模型调用</span></div>
+        <div class="stat"><b>${fmtNum(d.stats.tokens)}</b><span>Token</span></div>
+        <div class="stat"><b>${fmtNum(d.stats.events)}</b><span>事件</span></div>
+        ${d.stats.retries ? `<div class="stat"><b style="color:#f3c96b">${d.stats.retries}</b><span>重试</span></div>` : ""}
+        ${d.stats.verifier_errors ? `<div class="stat"><b style="color:#ff9b95">${d.stats.verifier_errors}</b><span>验证器错误</span></div>` : ""}
+      </div>
+      <div class="th-sub">
         <span class="chip">${icon("machine", "sm")}${esc(t.machine_name || t.machine_id)}</span>
         <span class="chip">用户 <b>${esc(t.machine_user || "-")}</b></span>
-        <span class="chip">耗时 <b>${fmtDur(d.stats.duration_s)}</b></span>
-        <span class="chip">步骤 <b>${d.stats.steps}</b></span>
-        <span class="chip">事件 <b>${fmtNum(d.stats.events)}</b></span>
-        <span class="chip">模型 <b>${d.stats.model_calls}</b></span>
-        <span class="chip">Token <b>${fmtNum(d.stats.tokens)}</b></span>
         <span class="chip">截图 <b>${d.stats.screenshots}</b></span>
-        ${d.stats.retries ? `<span class="chip" style="border-color:rgba(232,176,75,.35)">重试 <b>${d.stats.retries}</b></span>` : ""}
-        ${d.stats.verifier_errors ? `<span class="chip" style="border-color:rgba(240,100,92,.3)">验证器错误 <b>${d.stats.verifier_errors}</b></span>` : ""}
         ${t.run_id ? `<span class="chip">run <b class="mono">${esc(t.run_id)}</b></span>` : ""}
         <span class="chip">开始 <b>${fmtDate(t.started_at)}</b></span>
       </div>
