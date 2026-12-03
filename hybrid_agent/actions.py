@@ -123,6 +123,32 @@ def parse_decision(text: str) -> Optional[Dict[str, Any]]:
     return _extract_json(text)
 
 
+def parse_decision_error(text: str) -> str:
+    """解析失败的具体位置（行列/原因），供纠错反馈使用。
+
+    模型重复输出同一种坏 JSON（缺冒号、js 字段内未转义的双引号）时，
+    只说“不是合法 JSON”模型找不到错在哪，会原样再错；带上位置能一次改对。
+    """
+    import json as _json
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return "输出为空"
+    cleaned = re.sub(r"^```(?:json)?|```$", "", cleaned, flags=re.IGNORECASE).strip()
+    candidates = [cleaned]
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        candidates.append(cleaned[start:end + 1])
+    last_error = "未找到 JSON 对象"
+    for cand in candidates:
+        try:
+            _json.loads(cand)
+            return ""  # 实际可解析（调用方不应在此时调用本函数）
+        except _json.JSONDecodeError as exc:
+            last_error = f"{exc.msg}（第 {exc.lineno} 行第 {exc.colno} 列附近）"
+    return last_error
+
+
 def action_from_decision(obj: Dict[str, Any]) -> Optional[Action]:
     """从决策 JSON 里提取动作：优先 next_action.type，回退旧的 action 字段。"""
     if not isinstance(obj, dict):

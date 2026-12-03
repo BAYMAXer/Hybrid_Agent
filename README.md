@@ -791,8 +791,36 @@ python samples\make_report.py
 python -m pytest tests -q
 ```
 
-当前 57 项通过。覆盖：全端点请求、日志服务、上传器（含网关路径）、CLI shell、
-产物验收、导出浮层、MCP 任务、契约推断、frame 点击等。
+当前 81 项通过。覆盖：全端点请求、日志服务、上传器（含网关路径）、CLI shell、
+产物验收、导出浮层、MCP 任务、契约推断、frame 点击、并发防护、机器身份、
+决策效率守卫（frame 提示/视觉目标/JSON 反馈/压缩包删除顺序）等。
+
+### 8.7 效率基线与瓶颈（2026-12-03 实测，16 条 MCP 全量）
+
+模型调用占任务墙钟时间的 **74–90%**，是第一瓶颈。分解（以 browser-012 为例，631s）：
+
+| 环节 | 次数 | 平均延迟 | 占比 |
+|---|---|---|---|
+| 决策（含格式重试） | 36 | ~10s | 57% |
+| Jev 核查（每步固定 3 次） | 73 | ~2.5s | 29% |
+| 规划 | 2 | ~14s | 4% |
+
+Jev 每步 3 次调用：`mode_selection`（~0.6s）+ `action_transition`（~3.9s）+ `step_review`（~3.1s）。
+grounding（UI-Venus）按需触发，单次 4–12s（端点侧延迟，重试 3 次）。
+
+**最大的浪费是决策格式重试**（16 条共 42 次 ≈ 456s + ~190K tokens），三类已修复：
+
+| 浪费类型 | 实测 | 修复 |
+|---|---|---|
+| `click_frame_required` | 015 连续 8 次：模型每次先提 inspect_frames 被拒再重试 | 决策上下文动态提示“inspect_frames 已完成，直接 click_frame”（`current_brief`）+ CORE_PROMPT 措辞收紧 |
+| `missing_dom_reference` | 012/013 共 13 次：模型按指引写视觉 target（如“行左侧复选框方框”，AX 未暴露该元素），守卫却因“AX 有其他元素”反复拒绝 | 守卫只在 target 与已暴露元素名**完全一致**（懒惰缺 ref）时才要求补 ref；目标不在 AX 时按提示词指引走视觉定位 |
+| `invalid_json` | 012 共 5 次：缺冒号/JS 双引号未转义，重试反馈太笼统导致原样重错 | 反馈带 JSON 解析错误行列位置 + 常见坏法提示（键值对冒号、js 字段用单引号） |
+| 过早删除下载压缩包 | 002 实测：下载慢先报 no_signal、随后完成，模型没解压就删了唯一来源，之后 12 步空转 | `premature_archive_delete` 守卫：验收文件未生成时拒绝删除本次下载的压缩包，引导先解压 |
+
+分析工具（对着中央日志的 events 流）：
+`samples/analyze_efficiency.py`（用例级）、`analyze_time.py`（角色/耗时分解）、
+`analyze_retries.py`（格式重试分布）、`trace_steps.py`（逐步轨迹）、
+`compare_runs.py`（优化前后对比）。
 
 ---
 

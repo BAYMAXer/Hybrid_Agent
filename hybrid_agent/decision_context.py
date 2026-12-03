@@ -36,9 +36,9 @@ CloudTest 导出测试用例的固定路径：顶部第二个下拉框默认显�
 这个弹窗没有“确定”，不要点“确定”。
 表格/结果行选择时，优先使用该行 `role=checkbox` 的 ref；同一文本行只点一次。没有直接复选框 ref 时，用一次 `run_browser_js`：遍历 `tr`，找到 `textContent` 含目标文本的行，点击 `row.querySelector('input[type=checkbox]')`，不要用多步 JS 反复试探所有元素。
 GDE Mate 导出 Word（任务描述可能写“第三个导出WORD/离线任务”，但当前 UI 不一定有这些文字）：
-先调用 `inspect_frames` 查看所有 frame 的元素（tag/id/title/aria/class/rect），确认工具栏第三个图标是
-`matetest` frame 里包含 `i.el-icon-search` 的按钮；用 `inspect_frames` 确认后，直接
-`click_frame` 并传 `text:"在线阅览文档"`（或 selector `i.el-icon-search`），不要靠坐标或 contentDocument。
+`inspect_frames` 只需调用一次，查看所有 frame 的元素（tag/id/title/aria/class/rect），确认工具栏第三个图标是
+`matetest` frame 里包含 `i.el-icon-search` 的按钮；确认目标后直接
+`click_frame` 并传 `text:"在线阅览文档"`（或 selector `i.el-icon-search`），不要靠坐标或 contentDocument，也不要重复 inspect_frames。
 打开 IDP 查看器后，`inspect_frames` 找到 `#tree_export`（title=导出Word），用 `click_frame` 点击。
 如果 `click_frame` 提示“在线阅览文档已点过但页面无变化”，说明 IDP 编辑器可能已经打开，
 不要再点在线阅览；直接 `inspect_frames` 检查 `editor.html` 并点 `#tree_export`。
@@ -524,6 +524,11 @@ def current_brief(state, public_checks=(), operation_facts=(), *, knowledge=None
         lines.append('恢复提示：先处理当前截图/AX中的遮挡，再重新定位原目标。')
     if state.step_progress.get('status') == 'stalled':
         lines.append('恢复提示：当前路径没有新的可核实进展，请换路径。')
+    if getattr(state, 'gde_inspected', False):
+        # 已 inspect_frames 过还反复提 inspect_frames 会被守卫拒绝，
+        # 每次拒绝都浪费一整个决策调用；提前告知结果已在历史里。
+        lines.append('frame 提示：inspect_frames 已完成，各 frame 的元素清单在近期观察里；'
+                     'frame 内目标直接用 click_frame（selector/text 任选其一），不要重复 inspect_frames。')
     surface = state.routing_hint.get('surface', {}).get('label')
     if surface in {'browser_chrome', 'desktop'}:
         lines.append('环境建议：可能需要桌面观察；以当前截图和环境元数据为准。')

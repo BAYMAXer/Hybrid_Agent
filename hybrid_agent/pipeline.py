@@ -35,7 +35,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .actions import (
     Action, validate_action, action_signature, get_action_spec, ACTION_REGISTRY,
-    parse_decision, action_from_decision,
+    parse_decision, parse_decision_error, action_from_decision,
 )
 from .env import Environment, Observation
 from .model import ChatModel, Grounding, resolve_coords, mark_coordinate
@@ -141,6 +141,43 @@ def missing_expected_files(expected):
         if not [item for item in found if item.is_file()]:
             missing.append(target.name)
     return missing
+
+
+_ARCHIVE_EXT = re.compile(r"\.(zip|rar|7z|tar|gz|tgz)$", re.I)
+_DELETE_CMD = re.compile(r"(?<![\w.-])(del|erase|rd|rmdir|rm|remove-item)(?![\w.-])", re.I)
+
+
+def premature_archive_delete_feedback(action, state, expected_files):
+    """验收文件还没生成时，拒绝删除本次任务刚下载的压缩包。
+
+    browser-002 实测：下载慢导致等待窗口先报 no_signal，随后下载完成；
+    模型看到“压缩包已下载”+ 指令“解压完成后删除压缩包”，没解压就直接
+    删除了唯一来源，之后 12 步被动等待不可能出现的文件。压缩包是验收
+    文件的唯一来源，删除前必须先确认验收文件已生成。
+    """
+    if action.action != 'cli':
+        return None
+    args = action.args or {}
+    text = ' '.join(str(args.get(key) or '') for key in ('command', 'path', 'destination'))
+    if not text or not _DELETE_CMD.search(text):
+        return None
+    missing = missing_expected_files(expected_files)
+    if not missing:
+        return None  # 验收文件已齐，删除压缩包是任务允许的收尾
+    info = getattr(state.obs, 'info', None) or {}
+    artifacts = list(info.get('artifacts') or []) + list(info.get('download_events') or [])
+    downloaded = {os.path.normcase(os.path.abspath(str(item.get('path') or '')))
+                  for item in artifacts if isinstance(item, dict) and item.get('path')}
+    if not downloaded:
+        return None
+    quoted = re.findall(r'"([^"]+)"', text) + re.findall(r"'([^']+)'", text)
+    hit = any(os.path.normcase(os.path.abspath(path)) in downloaded and _ARCHIVE_EXT.search(path)
+              for path in quoted)
+    if not hit:
+        return None
+    names = '、'.join(missing[:4])
+    return ('该压缩包是本任务刚下载的产物，而验收文件尚未生成（缺少 ' + names +
+            '）：先解压压缩包得到验收文件，全部存在后再删除压缩包。此候选动作尚未执行。')
 
 
 def is_attachment_target(target: str, expected_files=None) -> bool:
@@ -1072,6 +1109,10 @@ class Pipeline:
                         err = ('框架已在时间预算内按秒等待并核查页面加载，继续 wait 不会推进任务。'
                                '请根据新观察换入口/恢复页面，或如实报告加载失败；不要再消耗决策步等待。')
                         error_type = 'redundant_loading_wait'
+                if err is None and state is not None:
+                    err = premature_archive_delete_feedback(action, state, self.expected_files)
+                    if err:
+                        error_type = 'premature_archive_delete'
                 if err is None and state is not None and not dom_repair_used and attempt + 1 < attempts:
                     err = self._dom_reference_feedback(action, state)
                     if err:
@@ -1124,7 +1165,9 @@ class Pipeline:
                                     calls=calls)
             else:
                 if obj is None:
-                    err, error_type = '输出不是合法 JSON 对象', 'invalid_json'
+                    detail = parse_decision_error(raw)
+                    err = '输出不是合法 JSON 对象' + (f'：{detail}' if detail else '')
+                    error_type = 'invalid_json'
                 elif 'next_action' not in obj:
                     err, error_type = '缺少 next_action 对象，需要 type 和本轮列出的必填参数', 'missing_action'
                 else:
@@ -1178,10 +1221,20 @@ class Pipeline:
             nodes = [n for n in nodes if n.get('role', '').lower() in {'textbox', 'searchbox', 'combobox'}]
         if not nodes:
             return None
+
+        def _norm(value):
+            return ' '.join(str(value or '').casefold().split())
+
+        target_norm = _norm(action.args.get('target'))
+        # 目标与任何已暴露元素名都不一致（如行内复选框未进 AX）：模型按 DOM_PROMPT
+        # 的指引写视觉 target 是正确意图，交给 grounding 定位；旧逻辑“AX 里存在
+        # 其他可操作元素就拒绝”与提示词自相矛盾，曾让同一个正确动作被拒 8 次。
+        if target_norm and not any(_norm(n.get('name')) == target_norm for n in nodes):
+            return None
         try:
             route = self.env.route_action(copy.deepcopy(action), state.obs)
         except Exception:
-            return None
+            route = None
         if route and route.get('channel') == 'browser_dom':
             return None
         return ('当前 AX 有可操作元素，但此动作没有可确定的 DOM 引用。请从本轮 AX 中选择正确的 '
