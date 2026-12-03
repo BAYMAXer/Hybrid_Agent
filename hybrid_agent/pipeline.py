@@ -201,10 +201,11 @@ def repeated_click_feedback(state, action) -> Optional[str]:
     ref = str(action.args.get('target_ref') or '')
     if not ref or str(getattr(state, 'last_action', '')) != action.action:
         return None
-    if str(getattr(state, 'last_target_ref', '')) != ref:
+    history = [str(item) for item in getattr(state, 'click_history', [])]
+    if str(getattr(state, 'last_target_ref', '')) != ref and history.count(ref) < 2:
         return None
-    return ('同一个 target_ref 已经连续点击过且页面没有推进；不要继续点它。'
-            '请重新观察，改用结果行/复选框/页签内真实入口，或用 run_browser_js 读取实际 DOM。')
+    return ('同一个 target_ref 近期已经点击过两次且页面没有推进；不要继续点它。'
+            '请重新观察，改用可见坐标/页签文字/真实入口，或用 run_browser_js 读取实际 DOM。')
 
 
 def permission_error_text(obs) -> str:
@@ -1047,7 +1048,33 @@ class Pipeline:
                 if not isinstance(patch, dict) or not isinstance(patch.get('known_fact_add', {}), dict):
                     call['ignored_fields'] = ['state_update']
                     patch = {}
+                if err is None and state is not None:
+                    url = str(((state.obs.info if state.obs else {}) or {}).get("url") or "")
+                    if (action.action == "run_browser_js" and
+                            ("gdemate" in url or "idp.huawei" in url) and
+                            not getattr(state, "gde_inspected", False)):
+                        err = ("GDE Mate 的按钮在 iframe 里；先调用 inspect_frames 查看所有 frame 的 "
+                               "tag/id/title/aria/class/rect，再用 run_browser_js + frame_url 点击，"
+                               "不要直接在主页面写 contentDocument。")
+                        error_type = "inspect_frames_required"
+                    elif action.action == "inspect_frames":
+                        if getattr(state, "gde_inspected", False):
+                            selector = getattr(self.env, "_gde_selector", "")
+                            frame = getattr(self.env, "_gde_frame", "")
+                            hint = ('请执行 {"type":"click_frame","selector":%s,"frame_url":%s}。'
+                                    % (repr(selector), repr(frame))) if selector else \
+                                   "请用 click_frame 点击上一步返回的 selector。"
+                            err = ("已经 inspect_frames 过；不要再重复 inspect_frames。" + hint)
+                            error_type = "click_frame_required"
+                        else:
+                            state.gde_inspected = True
                 if err is None:
+                    if action.action == "run_browser_js":
+                        url = str(((state.obs.info if state and state.obs else {}) or {}).get("url") or "")
+                        if ("gdemate" in url or "idp.huawei" in url) and not action.args.get("frame_url"):
+                            # GDE Mate / IDP 的主要内容都在 iframe；默认跨 frame 执行，
+                            # 模型写 document.querySelector 也能命中 matetest/idp。
+                            action.args["frame_url"] = "*"
                     call["valid_action"] = True
                     def field(name):
                         value = obj.get(name)
@@ -2582,6 +2609,10 @@ class Pipeline:
         state.last_action = action.action
         state.last_target = self._target_of(action)
         state.last_target_ref = str(action.args.get('target_ref') or '')
+        if action.action in {'click', 'double_click', 'right_click'} and state.last_target_ref:
+            history = list(getattr(state, 'click_history', []))
+            history.append(state.last_target_ref)
+            state.click_history = history[-6:]
         if execution.kind == "finish_request":
             state.execution_status = "request_finish"
         elif execution.kind == "terminal":

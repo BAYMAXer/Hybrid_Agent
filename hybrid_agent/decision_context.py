@@ -27,12 +27,27 @@ iBuy 验收单查询要在“工程采购接收&验收 → 查询 → 验收单�
 附件弹窗里用 `#checkAll` 全选，点 `a.uploadbut`（批量下载），关闭按钮是 `.jalor-dialog-button`（值“关闭”）；
 这个弹窗没有“确定”，不要点“确定”。
 表格/结果行选择时，优先使用该行 `role=checkbox` 的 ref；同一文本行只点一次。没有直接复选框 ref 时，用一次 `run_browser_js`：遍历 `tr`，找到 `textContent` 含目标文本的行，点击 `row.querySelector('input[type=checkbox]')`，不要用多步 JS 反复试探所有元素。
+GDE Mate 导出 Word（任务描述可能写“第三个导出WORD/离线任务”，但当前 UI 不一定有这些文字）：
+先调用 `inspect_frames` 查看所有 frame 的元素（tag/id/title/aria/class/rect），确认工具栏第三个图标是
+`matetest` frame 里包含 `i.el-icon-search` 的按钮；用 `inspect_frames` 返回的 `selector`
+（如 `button[aria-describedby="el-tooltip-4332"]`）直接 `click_frame`，不要靠坐标或 contentDocument。
+打开 IDP 查看器后，`inspect_frames` 找到 `#tree_export`（title=导出Word），用 `click_frame` 点击。
+版本选列表里**最高/最后一个**版本（当前 27.2.0），不要因为目标文件名写 26.5.0 就选旧版本；文件名只是重命名。
+测试策略 → 总体测试策略 → 出现“同步确认”点“取消”。工具栏第三个图标“在线阅览文档”
+在 iframe（URL 含 matetest）里，不要按坐标点（会打开 12345 帮助页）；用
+`run_browser_js` 加 `frame_url:"matetest"`，在该 frame 内查找 aria-label/title/文本含“在线阅览”的按钮并 click。
+打开 IDP 查看器后，用 `run_browser_js` 加 `frame_url:"idp.huawei.com"` 点击“导出Word”，
+导出弹窗再点“导出Word”，等待“下载Xml”“Xml转Word”都完成，再点“下载”。
+不要找看不见的“离线任务”；没有“第三个导出WORD”时按这个实际路径适配。
+图标按钮没有文本时，必须看 `title`/`aria-label`/`id`/`src` 属性再点；导出 Word 的真实元素是
+`<img id="tree_export" title="导出Word">`（富文本编辑器内），直接按 `#tree_export` 或 `[title*="导出Word"]` 点击，
+不要用可见文字或坐标猜。
 需要 hover 才展开的左侧/顶部菜单：优先对菜单文字元素用 `run_browser_js` 派发
 `mouseover`/`mouseenter`（`bubbles:true`），等子菜单出现后再点具体菜单项；不要反复点展开箭头的坐标，
 也不要连续点击同一菜单文字。例：`el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}))`。
 弹窗里的“确定/下载”如果只是 StaticText，优先点它所在 `button/menuitem` 的 ref；只能视觉点击时点按钮中心。点一次后没有下载事实，先检查是否已全选/文件列表是否正确，不要重复点“批量下载”。
 进入目标区域、定位具体文件或详情附件、完成下载是不同结果。已进入区域后继续查找内容，不要因尚未找到文件而反复点击已选导航。当前视口或列表页没有 PPT 不能证明全库没有；优先实际可用的站内搜索、类型筛选或卡片详情附件。点击同一入口或滚动连续无新内容时换策略，不盲目重复。
-论坛/帖子类页面的附件往往在正文靠下或折叠区：附件在很下面时可以一次 scroll 100~500 格快速到底，再向上找附件区；看到附件区后先**连续点击每个附件的下载图标**（不要每点一个就 list/stat 验证），全部点完后再统一核对下载事实/文件数，缺少的再补点。不能只下载当前可见的一两个就结束。
+论坛/帖子类页面的附件往往在正文靠下或折叠区：附件在很下面时可以一次 scroll 100~500 格快速到底，再向上找附件区；看到附件区后先用一次 `run_browser_js` 点击**所有** `.download-icon`（`document.querySelectorAll('.download-icon').forEach(e=>e.click())`），不要逐个视觉点、也不要漏掉最后一条；全部点完后再统一核对下载事实/文件数，缺少的再补点。不能只下载当前可见的一两个就结束。
 被遮挡时结合新截图与AX处理弹窗或滚动；失败时重新观察、换路径，不重复使用失效引用。本轮观察和模式优先于历史建议；只有request_finish可以请求整项任务验收。
 """
 

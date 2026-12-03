@@ -29,9 +29,11 @@ RECOVERY_ACTIONS = frozenset({"observe_desktop", "observe_browser", "wait", "req
 MODE_ACTIONS = {
     "cli": frozenset({"cli", "observe_browser", "observe_desktop"}),
     "dom": frozenset({"click", "type", "press", "hotkey", "scroll", "goto", "select",
-                      "list_tabs", "get_page_source", "run_browser_js", "double_click", "right_click"}),
+                      "list_tabs", "get_page_source", "run_browser_js", "inspect_frames",
+                      "click_frame", "double_click", "right_click"}),
     "gui": frozenset({"click", "double_click", "right_click", "type", "press", "hotkey",
-                      "scroll", "select", "drag_and_drop", "switch_applications", "run_browser_js"}),
+                      "scroll", "select", "drag_and_drop", "switch_applications",
+                      "run_browser_js", "inspect_frames", "click_frame"}),
     "observe": frozenset(),
     "dialog": frozenset({"handle_dialog", "list_tabs", "observe_desktop", "observe_browser", "fail"}),
 }

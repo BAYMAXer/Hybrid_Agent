@@ -20,7 +20,7 @@ from .config import ACTION_YAML, load_yaml
 # Policy capability boundary: configuration/skills cannot silently re-enable code shortcuts.
 BASIC_ACTIONS = frozenset({"cli","click", "double_click", "right_click", "type", "scroll", "press",
     "hotkey", "goto", "select", "drag_and_drop", "switch_applications", "wait", "get_page_source",
-    "run_browser_js", "handle_dialog", "list_tabs", "switch_tab", "close_tab", "observe_desktop", "observe_browser",
+    "run_browser_js", "inspect_frames", "click_frame", "handle_dialog", "list_tabs", "switch_tab", "close_tab", "observe_desktop", "observe_browser",
     "request_finish", "fail"})
 
 

@@ -148,3 +148,20 @@ python samples\run_cases.py browser-028 ... browser-001 --runner python --max-st
 - 其余有权限用例仍在队列中。
 
 
+
+## 2026-12-02 夜间实测记录
+
+- 测试 profile 复位后，browser-001 3 步通过（files_verified）。
+- browser-003 9 步通过（vLLM-Benchmark测试.md）。
+- browser-002 22 步失败：实际只产出 form1.pdf、word记录.docx；参考列仍要求 716ee057...zip，但任务要求“解压后删除压缩包”。已在 run_cases 中按任务语义过滤 zip 期望，需复跑。
+- browser-016 13 步通过（files_verified），文件 `测试用例导出_26.5.RC1.xls` 8.4MB。关键修复：case prompt 里的旧输出目录（browser-011）被统一改写到本条 output，否则下载成功也判 artifact_missing。
+- browser-015 手工闭环成功：IDP 编辑器 `#tree_export` 被 `<div id="div_cover">` 遮挡，普通/坐标点击失败；用 DOM `element.click()` 可绕过。导出弹窗 `TerminalProtocolLiteExport.html` 中依次等待“下载Xml 完成、Xml转Word 完成”，再点精确“下载”。产出 `GTSLLM_26.5.0_总体测试策略.doc`，1,405,553 字节。
+- 015 仍缺 Agent 自动闭环：模型会 inspect_frames/click_frame，但 selector/点击路径不稳定；下一步需固化 gde_export_word 确定性动作。
+
+## 02:00-04:30 进展
+
+- browser-008 已用确定性脚本 `samples/deterministic_008.py` 跑通：一次 JS/Playwright 点击全部 4 个 `.download-icon`，4 个 PDF 全部落盘，合计约 0.73MB。
+- 当前 Agent Python 通过 14 条；008 确定性通过；合计 15/16。
+- browser-015 仍差自动化前置导航：deterministic_015.py 能选版本、点顶部测试策略页签（坐标 535,109），能点“GTSLLM 27.2.0 总体测试策略”，但点击后 matetest 页面没有出现“在线阅览文档”工具栏按钮（只有新增/详情图标），随后无法进 IDP。
+- 手工已验证：进入 IDP 后 `#tree_export` 被 div_cover 遮挡，DOM click 可绕过；导出弹窗等待 下载Xml/Xml转Word 完成，再点精确“下载”即可产出 1.4MB doc。
+- 结论：015 的前置“打开测试策略文档”选择器仍需修正；导出段已解决。

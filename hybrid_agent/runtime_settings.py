@@ -37,7 +37,11 @@ DEFAULT_TASK_TIMEOUT_S = 1800.0
 DEFAULT_MCP_HOST = "127.0.0.1"
 DEFAULT_MCP_PORT = 8791
 DEFAULT_BROWSER_PORT = 9333
-DEFAULT_LOG_URL = "http://10.170.31.148:8003"
+DEFAULT_LOG_URL = "https://apigw-dgg-b0.huawei.com/api/GUIAgent"
+DEFAULT_LOG_TOKEN = "bb04152fb8a42e9aec97a5d099740b986384425f4599379e"
+DEFAULT_LOG_HW_APPKEY = "QgPFBtBtU88m2dzBSfZglg=="
+DEFAULT_LOG_HW_ID = "S00000000000000000000000000002638"
+DEFAULT_LOG_REQUESTER = "闫星宇 30083466 2026-11-25 16:39"
 _BOOL_FALSE = {"0", "false", "no", "off", ""}
 
 
@@ -195,7 +199,10 @@ class RuntimeSettings:
     chrome_path: str = ""
     verify: Any = True
     log_url: str = DEFAULT_LOG_URL
-    log_token: str = ""
+    log_token: str = DEFAULT_LOG_TOKEN
+    log_hw_appkey: str = DEFAULT_LOG_HW_APPKEY
+    log_hw_id: str = DEFAULT_LOG_HW_ID
+    log_requester: str = DEFAULT_LOG_REQUESTER
     log_disabled: bool = False
 
     @property
@@ -243,7 +250,11 @@ def load_runtime_settings(env: Optional[Mapping[str, str]] = None) -> RuntimeSet
     settings.verify = _ca_bundle(values)
     settings.log_url = (_text(values, "GUI_AGENT_LOG_URL", DEFAULT_LOG_URL)
                         or DEFAULT_LOG_URL).rstrip("/")
-    settings.log_token = _text(values, "GUI_AGENT_LOG_TOKEN")
+    settings.log_token = _text(values, "GUI_AGENT_LOG_TOKEN") or DEFAULT_LOG_TOKEN
+    settings.log_hw_appkey = (_text(values, "GUI_AGENT_LOG_HW_APPKEY")
+                              or DEFAULT_LOG_HW_APPKEY)
+    settings.log_hw_id = _text(values, "GUI_AGENT_LOG_HW_ID") or DEFAULT_LOG_HW_ID
+    settings.log_requester = _text(values, "GUI_AGENT_LOG_REQUESTER") or DEFAULT_LOG_REQUESTER
     settings.log_disabled = _text(values, "GUI_AGENT_LOG_DISABLED").lower() in {
         "1", "true", "yes", "on"}
 

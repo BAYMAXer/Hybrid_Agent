@@ -26,8 +26,19 @@ import httpx
 from .config import CONFIG_DIR
 
 LOG = logging.getLogger("gui_agent.remote_logs")
-DEFAULT_LOG_URL = "http://10.170.31.148:8003"
+DEFAULT_LOG_URL = "https://apigw-dgg-b0.huawei.com/api/GUIAgent"
+DEFAULT_LOG_TOKEN = "bb04152fb8a42e9aec97a5d099740b986384425f4599379e"
+DEFAULT_LOG_HW_APPKEY = "QgPFBtBtU88m2dzBSfZglg=="
+DEFAULT_LOG_HW_ID = "S00000000000000000000000000002638"
 ASSET_PREFIX = "assets/"
+
+
+def log_endpoints(url: str) -> tuple[str, str]:
+    """兼容本地 /api/v1 与网关 /api/GUIAgent 两种日志服务路径。"""
+    base = str(url or "").rstrip("/")
+    if base.endswith("/api/GUIAgent"):
+        return base + "/ingest", base + "/images"
+    return base + "/api/v1/ingest", base + "/api/v1/images"
 
 
 @dataclass
@@ -79,9 +90,14 @@ def machine_identity(data_dir: Path) -> MachineIdentity:
 class RemoteLogUploader:
     def __init__(self, *, url: str, token: str, machine: MachineIdentity,
                  task: Dict[str, Any], event_path: Path,
+                 hw_appkey: str = "", hw_id: str = "", requester: str = "",
                  interval: float = 2.0, batch_size: int = 30):
         self.url = url.rstrip("/")
         self.token = token
+        self.hw_appkey = hw_appkey
+        self.hw_id = hw_id
+        self.requester = requester
+        self.ingest_url, self.images_url = log_endpoints(self.url)
         self.machine = machine
         self.task = dict(task)
         self.event_path = Path(event_path)
@@ -203,13 +219,17 @@ class RemoteLogUploader:
         headers = {"Content-Type": "application/json"}
         if self.token:
             headers["X-Log-Token"] = self.token
+        if self.hw_appkey:
+            headers["X-HW-APPKEY"] = self.hw_appkey
+        if self.hw_id:
+            headers["X-HW-ID"] = self.hw_id
         return headers
 
     def _post(self, events: List[Dict[str, Any]], final: bool = False) -> bool:
         payload = {"machine": asdict(self.machine), "task": self.task, "events": events}
         for attempt in range(2 if final else 1):
             try:
-                response = self._client.post(self.url + "/api/v1/ingest", json=payload,
+                response = self._client.post(self.ingest_url, json=payload,
                                              headers=self._headers())
                 if response.status_code < 300:
                     self._warned = False
@@ -234,15 +254,14 @@ class RemoteLogUploader:
             if not path.is_file():
                 failed.append(name)
                 continue
-            endpoint = self.url + "/api/v1/images"
+            endpoint = self.images_url
             try:
                 data = path.read_bytes()
-                headers = {"Content-Type": "application/octet-stream",
-                           "X-Machine-Id": self.machine.machine_id,
-                           "X-Task-Id": self.task["task_id"],
-                           "X-Image-Id": name}
-                if self.token:
-                    headers["X-Log-Token"] = self.token
+                headers = dict(self._headers())
+                headers.update({"Content-Type": "application/octet-stream",
+                                "X-Machine-Id": self.machine.machine_id,
+                                "X-Task-Id": self.task["task_id"],
+                                "X-Image-Id": name})
                 response = self._client.post(endpoint, content=data, headers=headers)
                 if response.status_code < 300:
                     self._sent_images.add(name)

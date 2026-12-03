@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import argparse
+import gzip
+import hashlib
 import json
 import mimetypes
 import os
@@ -29,9 +31,24 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 MAX_EVENT_BODY = 32 * 1024 * 1024
 MAX_IMAGE_BODY = 16 * 1024 * 1024
-SERVICE_VERSION = "1.0.0"
+SERVICE_VERSION = "2.0.0"
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,160}$")
 ASSET_REF = re.compile(r"assets/([A-Za-z0-9_.-]{1,160})")
+TERMINATION = re.compile(r"原因=([A-Za-z0-9_]+)")
+
+# 模型调用类事件：看板“看模型”的主对象。
+MODEL_EVENT_TYPES = ("model_call", "jev_call", "grounding")
+# 高频过程事件：默认折叠，避免把人类阅读轨迹淹没在噪声里。
+NOISE_EVENT_TYPES = {
+    "phase_timing", "step_progress", "execution_queue", "action_context", "route",
+    "decision_mode", "parallel_action_review", "parallel_preparation",
+    "environment_initialized", "workbench_start", "workspace_ready", "control_mode",
+    "replan_context", "replan_strategy", "framework_wait",
+}
+ROLE_LABELS = {
+    "decision": "决策", "planner": "规划", "verifier": "核查", "grounding": "定位",
+    "grounder": "定位", "verification": "验收", "jev": "Jev",
+}
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -330,6 +347,103 @@ def describe_event(event: Dict[str, Any], summary: Dict[str, Any]) -> Tuple[str,
     return title, detail.strip(" ·")
 
 
+# ---- 看板用的轻量视图 ---------------------------------------------------
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, (dict, list)):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _strip_fence(text: str) -> str:
+    """模型输出偶尔带 ```json 围栏，剥掉后再解析。"""
+    text = (text or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    return text.strip()
+
+
+def decision_view(text: str) -> Dict[str, str]:
+    """从决策模型输出里抽出“模型想干什么”的一句话。"""
+    data = _json_value(_strip_fence(_text(text, 60000)))
+    if not isinstance(data, dict):
+        return {}
+    action = data.get("next_action")
+    if isinstance(action, str):
+        action = _json_value(_strip_fence(action)) or {"type": action}
+    action = action if isinstance(action, dict) else {}
+    summary = data.get("summary") or data.get("reasoning") or data.get("thought") or ""
+    target = action.get("target") or action.get("url") or action.get("answer") or ""
+    return {
+        "summary": _text(summary, 400),
+        "action": _text(action.get("type"), 60),
+        "target": _text(target, 200),
+    }
+
+
+def io_tokens(io: Optional[Dict[str, Any]]) -> Tuple[int, int]:
+    tokens = io.get("tokens") if isinstance(io, dict) and isinstance(io.get("tokens"), dict) else {}
+    raw_in = tokens.get("prompt_tokens") or tokens.get("input_tokens") or 0
+    raw_out = tokens.get("completion_tokens") or tokens.get("output_tokens") or 0
+    try:
+        return int(raw_in), int(raw_out)
+    except (TypeError, ValueError):
+        return 0, 0
+
+
+def io_excerpt(io: Optional[Dict[str, Any]]) -> str:
+    """模型调用一行的摘要：决策看“想干什么”，核查看结论，定位看目标。"""
+    if not isinstance(io, dict):
+        return ""
+    role = (io.get("role") or "").lower()
+    text = io.get("output_text") or ""
+    if role in ("decision", "planner"):
+        view = decision_view(text)
+        if view.get("summary"):
+            return view["summary"][:200]
+    data = _json_value(_strip_fence(_text(text, 60000)))
+    if isinstance(data, dict):
+        status = data.get("status") or ""
+        answers = data.get("answers") if isinstance(data.get("answers"), dict) else {}
+        labels = []
+        for key, value in list(answers.items())[:3]:
+            if isinstance(value, dict):
+                label = value.get("label") or value.get("choice") or ""
+                if label:
+                    labels.append("%s=%s" % (key, label))
+        if status or labels:
+            return ("%s%s" % (status, (" · " + " ".join(labels)) if labels else ""))[:200]
+    return _text(text, 200)
+
+
+def event_brief(row: Dict[str, Any], io: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """事件列表里一行的紧凑表示（不含 raw / 完整 io）。"""
+    role = (io or {}).get("role") or ""
+    item = {
+        "id": row.get("event_id"),
+        "seq": row.get("seq"),
+        "ts": row.get("ts"),
+        "type": row.get("type"),
+        "step": row.get("step"),
+        "status": row.get("status") or "",
+        "action": row.get("action") or "",
+        "error": row.get("error") or "",
+        "summary": row.get("summary") or "",
+        "shot": row.get("screenshot") or "",
+        "role": role,
+    }
+    if row.get("screenshot"):
+        item["shot_url"] = "/api/v1/images/%s/%s/%s" % (
+            row.get("machine_id", ""), row.get("task_id", ""), row["screenshot"])
+    return item
+
+
 class Store:
     def __init__(self, data_dir: str):
         self.data = Path(data_dir)
@@ -338,6 +452,8 @@ class Store:
         self.db = sqlite3.connect(str(self.data / "logs.db"), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.Lock()
+        self.cache_lock = threading.Lock()
+        self._cache: Dict[Any, Tuple[float, Any]] = {}
         with self.lock:
             self.db.executescript(SCHEMA)
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(events)")}
@@ -491,7 +607,8 @@ class Store:
         return [dict(row) for row in rows]
 
     def list_tasks(self, machine_id: str = "", status: str = "", query: str = "",
-                   limit: int = 50, offset: int = 0) -> Dict[str, Any]:
+                   limit: int = 50, offset: int = 0, run_mode: str = "",
+                   brief: bool = False) -> Dict[str, Any]:
         where, args = [], []
         if machine_id:
             where.append("t.machine_id=?")
@@ -499,19 +616,556 @@ class Store:
         if status:
             where.append("t.status=?")
             args.append(status)
+        if run_mode:
+            where.append("t.run_mode=?")
+            args.append(run_mode)
         if query:
-            where.append("(t.instruction LIKE ? OR t.task_id LIKE ?)")
-            args.extend(["%" + query + "%", "%" + query + "%"])
+            where.append("(t.instruction LIKE ? OR t.task_id LIKE ? OR m.name LIKE ?)")
+            args.extend(["%" + query + "%", "%" + query + "%", "%" + query + "%"])
         clause = ("WHERE " + " AND ".join(where)) if where else ""
         with self.lock:
-            total = self.db.execute("SELECT COUNT(*) AS n FROM tasks t " + clause, args).fetchone()["n"]
+            total = self.db.execute(
+                "SELECT COUNT(*) AS n FROM tasks t "
+                "LEFT JOIN machines m ON m.machine_id=t.machine_id " + clause,
+                args).fetchone()["n"]
             rows = self.db.execute(
                 "SELECT t.*, m.name AS machine_name, m.user AS machine_user, "
-                "m.version AS agent_version FROM tasks t "
+                "COALESCE(t.agent_version, m.version) AS agent_version FROM tasks t "
                 "LEFT JOIN machines m ON m.machine_id=t.machine_id " + clause +
                 " ORDER BY t.started_at DESC LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
-        return {"total": total, "limit": limit, "offset": offset,
-                "tasks": [dict(row) for row in rows]}
+        tasks = []
+        usage = self._task_usage() if brief else {}
+        outcomes = self._episode_outcomes() if brief else {}
+        for row in rows:
+            item = dict(row)
+            if brief:
+                item["instruction"] = _text(item.get("instruction"), 240)
+                item.pop("meta", None)
+                item.pop("answer", None)
+                stats = usage.get(item["task_id"]) or {}
+                item["model_calls"] = stats.get("calls", 0)
+                item["tokens"] = stats.get("tokens", 0)
+                episode = outcomes.get(item["task_id"]) or {}
+                item["outcome_failed"] = bool(episode.get("failed"))
+                item["outcome_reason"] = episode.get("reason") or ""
+            item["duration_s"] = round((item.get("updated_at") or 0) - (item.get("started_at") or 0), 1)
+            tasks.append(item)
+        return {"total": total, "limit": limit, "offset": offset, "tasks": tasks}
+
+    # ---- 聚合 / 洞察 -----------------------------------------------------
+    def _cache_get(self, key: Any, ttl: float) -> Any:
+        now = time.time()
+        with self.cache_lock:
+            hit = self._cache.get(key)
+            if hit and hit[0] > now:
+                return hit[1]
+        return None
+
+    def _cache_put(self, key: Any, value: Any, ttl: float) -> Any:
+        with self.cache_lock:
+            if len(self._cache) > 96:
+                now = time.time()
+                for stale in [k for k, v in self._cache.items() if v[0] <= now][:48]:
+                    self._cache.pop(stale, None)
+            self._cache[key] = (time.time() + ttl, value)
+        return value
+
+    def _episode_outcomes(self) -> Dict[str, Dict[str, Any]]:
+        """每个任务的 episode 结论（成功/失败/原因），缓存 45s。
+
+        客户端上报的 status 可能和 episode 真实结论不一致：任务列表显示 succeeded，
+        但结束事件里 success=False。看板要把这种“假成功”单独暴露出来。
+        """
+        cached = self._cache_get("episode_outcomes", 45)
+        if cached is not None:
+            return cached
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT task_id, summary FROM events WHERE type='episode_end'").fetchall()
+        result: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            summary = row["summary"] or ""
+            match = TERMINATION.search(summary)
+            result[row["task_id"]] = {
+                "failed": "成功=False" in summary,
+                "success": "成功=True" in summary,
+                "reason": match.group(1) if match else "",
+            }
+        return self._cache_put("episode_outcomes", result, 45)
+
+    def _task_usage(self) -> Dict[str, Dict[str, int]]:
+        """每个任务累计的模型调用次数与 token（查询结果缓存 60s，用于任务列表）。"""
+        cached = self._cache_get("task_usage", 60)
+        if cached is not None:
+            return cached
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT task_id, COUNT(*) AS calls, "
+                "SUM(COALESCE(json_extract(io,'$.tokens.prompt_tokens'), "
+                "             json_extract(io,'$.tokens.input_tokens'), 0) + "
+                "    COALESCE(json_extract(io,'$.tokens.completion_tokens'), "
+                "             json_extract(io,'$.tokens.output_tokens'), 0)) AS tokens "
+                "FROM events WHERE io IS NOT NULL GROUP BY task_id").fetchall()
+        usage = {row["task_id"]: {"calls": int(row["calls"] or 0),
+                                  "tokens": int(row["tokens"] or 0)} for row in rows}
+        return self._cache_put("task_usage", usage, 60)
+
+    def _model_rollup(self, since: float) -> Dict[str, Any]:
+        """按角色/模型聚合调用量、token、延迟（看板“模型用量”卡片）。"""
+        key = ("model_rollup", int(since // 60))
+        cached = self._cache_get(key, 60)
+        if cached is not None:
+            return cached
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT COALESCE(json_extract(io,'$.role'),'') AS role, "
+                "       COALESCE(json_extract(io,'$.model'),'') AS model, "
+                "       COUNT(*) AS calls, "
+                "       SUM(COALESCE(json_extract(io,'$.tokens.prompt_tokens'), "
+                "                    json_extract(io,'$.tokens.input_tokens'), 0)) AS tin, "
+                "       SUM(COALESCE(json_extract(io,'$.tokens.completion_tokens'), "
+                "                    json_extract(io,'$.tokens.output_tokens'), 0)) AS tout, "
+                "       AVG(json_extract(io,'$.latency_ms')) AS lat "
+                "FROM events WHERE io IS NOT NULL AND ts >= ? "
+                "GROUP BY role, model ORDER BY calls DESC", (since,)).fetchall()
+        models = []
+        for row in rows:
+            calls = int(row["calls"] or 0)
+            latency = row["lat"]
+            models.append({
+                "role": row["role"] or "unknown",
+                "role_label": ROLE_LABELS.get(row["role"], row["role"] or "其他"),
+                "model": row["model"] or "-",
+                "calls": calls,
+                "tokens_in": int(row["tin"] or 0),
+                "tokens_out": int(row["tout"] or 0),
+                "tokens": int((row["tin"] or 0) + (row["tout"] or 0)),
+                "avg_latency_ms": round(float(latency), 0) if latency is not None else None,
+            })
+        return self._cache_put(key, models, 60)
+
+    def overview(self, days: int = 7) -> Dict[str, Any]:
+        """总览：成功/失败、耗时、每日趋势、失败原因、模型用量。"""
+        cached = self._cache_get(("overview", days), 10)
+        if cached is not None:
+            return cached
+        now = time.time()
+        since = now - max(1, days) * 86400
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT task_id, machine_id, status, success, steps, event_count, started_at, "
+                "updated_at, run_mode, instruction FROM tasks WHERE started_at >= ? "
+                "ORDER BY started_at DESC", (since,)).fetchall()
+            machines = self.db.execute("SELECT * FROM machines ORDER BY last_seen DESC").fetchall()
+            screenshots = self.db.execute(
+                "SELECT COUNT(*) AS n FROM events WHERE screenshot != '' AND ts >= ?",
+                (since,)).fetchone()["n"]
+        outcomes = self._episode_outcomes()
+        tasks = [dict(row) for row in rows]
+        counts = {"succeeded": 0, "failed": 0, "running": 0, "cancelled": 0}
+        mismatch = 0
+        finished = 0
+        durations = []
+        steps = []
+        reasons: Dict[str, int] = {}
+        failed_tasks: List[Dict[str, Any]] = []
+        by_day: Dict[str, Dict[str, int]] = {}
+        for task in tasks:
+            status = task.get("status") or "unknown"
+            episode = outcomes.get(task["task_id"]) or {}
+            if status == "succeeded" and episode.get("failed"):
+                mismatch += 1
+                status = "failed"
+            counts[status] = counts.get(status, 0) + 1
+            if status != "running":
+                finished += 1
+            duration = (task.get("updated_at") or 0) - (task.get("started_at") or 0)
+            if status != "running" and duration > 0:
+                durations.append(duration)
+            if task.get("steps"):
+                steps.append(task["steps"])
+            if status == "failed":
+                reason = episode.get("reason") or "failed"
+                reasons[reason] = reasons.get(reason, 0) + 1
+                failed_tasks.append({
+                    "task_id": task["task_id"], "machine_id": task["machine_id"],
+                    "status": task.get("status"), "reason": reason,
+                    "mismatch": task.get("status") == "succeeded",
+                    "steps": task.get("steps") or 0,
+                    "updated_at": task.get("updated_at"),
+                    "instruction": _text(task.get("instruction"), 150),
+                })
+            day_key = time.strftime("%Y-%m-%d", time.localtime(task.get("started_at") or now))
+            bucket = by_day.setdefault(day_key, {
+                "date": time.strftime("%m-%d", time.localtime(task.get("started_at") or now)),
+                "total": 0, "succeeded": 0, "failed": 0, "running": 0, "cancelled": 0})
+            bucket["total"] += 1
+            if status in bucket:
+                bucket[status] += 1
+        # 补齐没有任务的日期，趋势图不会出现“跳天”。
+        for offset in range(days + 1):
+            stamp = since + offset * 86400
+            key = time.strftime("%Y-%m-%d", time.localtime(stamp))
+            by_day.setdefault(key, {"date": time.strftime("%m-%d", time.localtime(stamp)),
+                                    "total": 0, "succeeded": 0, "failed": 0,
+                                    "running": 0, "cancelled": 0})
+        usage = self._task_usage()
+        model_calls = sum(int(item["calls"]) for item in usage.values())
+        tokens = sum(int(item["tokens"]) for item in usage.values())
+        series = [by_day[key] for key in sorted(by_day)][-days:]
+        stale = [{"task_id": t["task_id"], "machine_id": t["machine_id"],
+                  "instruction": _text(t.get("instruction"), 160),
+                  "updated_at": t.get("updated_at"), "steps": t.get("steps") or 0}
+                 for t in tasks
+                 if t.get("status") == "running" and (now - (t.get("updated_at") or 0)) > 600]
+        reason_list = [{"reason": key, "count": value} for key, value in
+                       sorted(reasons.items(), key=lambda kv: -kv[1])]
+        total_finished = max(finished, 1)
+        result = {
+            "window_days": days,
+            "generated_at": now,
+            "totals": {
+                "tasks": len(tasks),
+                "succeeded": counts.get("succeeded", 0),
+                "failed": counts.get("failed", 0),
+                "running": counts.get("running", 0),
+                "cancelled": counts.get("cancelled", 0),
+                "mismatch": mismatch,
+                "success_rate": round(counts.get("succeeded", 0) / total_finished, 4),
+                "avg_duration_s": round(sum(durations) / len(durations), 1) if durations else 0,
+                "avg_steps": round(sum(steps) / len(steps), 1) if steps else 0,
+                "model_calls": model_calls,
+                "tokens": tokens,
+                "screenshots": int(screenshots or 0),
+                "machines": len(machines),
+                "events": sum(int(t.get("event_count") or 0) for t in tasks),
+            },
+            "by_day": series,
+            "reasons": reason_list,
+            "models": self._model_rollup(since),
+            "machines": [{"machine_id": m["machine_id"], "name": m["name"], "user": m["user"],
+                          "version": m["version"], "last_seen": m["last_seen"],
+                          "tasks": sum(1 for t in tasks if t["machine_id"] == m["machine_id"])}
+                         for m in machines],
+            "recent": [{"task_id": t["task_id"], "machine_id": t["machine_id"],
+                        "status": t.get("status"), "steps": t.get("steps") or 0,
+                        "started_at": t.get("started_at"), "duration_s": round(
+                            (t.get("updated_at") or 0) - (t.get("started_at") or 0), 1),
+                        "instruction": _text(t.get("instruction"), 150)}
+                       for t in tasks[:8]],
+            "attention": stale[:8],
+            "failures": failed_tasks[:6],
+        }
+        return self._cache_put(("overview", days), result, 10)
+
+    def list_issues(self, days: int = 30, limit: int = 100) -> Dict[str, Any]:
+        """问题任务列表：失败 / 取消 / 客户端标成功但 episode 未成功。"""
+        now = time.time()
+        since = now - max(1, days) * 86400
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT t.task_id, t.machine_id, t.status, t.success, t.steps, t.event_count, "
+                "t.instruction, t.started_at, t.updated_at, m.name AS machine_name "
+                "FROM tasks t LEFT JOIN machines m ON m.machine_id=t.machine_id "
+                "WHERE t.started_at >= ? ORDER BY t.started_at DESC LIMIT 800", (since,)).fetchall()
+        outcomes = self._episode_outcomes()
+        items = []
+        for row in rows:
+            episode = outcomes.get(row["task_id"]) or {}
+            reason = episode.get("reason") or ("未结束" if row["status"] == "running" else "")
+            outcome_failed = bool(episode.get("failed"))
+            if row["status"] not in ("failed", "cancelled") and not outcome_failed:
+                continue
+            items.append({
+                "task_id": row["task_id"],
+                "machine_id": row["machine_id"],
+                "machine_name": row["machine_name"] or row["machine_id"],
+                "status": row["status"],
+                "reason": reason or row["status"],
+                "mismatch": row["status"] == "succeeded" and outcome_failed,
+                "steps": row["steps"] or 0,
+                "events": row["event_count"] or 0,
+                "started_at": row["started_at"],
+                "duration_s": round((row["updated_at"] or 0) - (row["started_at"] or 0), 1),
+                "instruction": _text(row["instruction"], 220),
+            })
+        grouped: Dict[str, int] = {}
+        for item in items:
+            grouped[item["reason"]] = grouped.get(item["reason"], 0) + 1
+        return {"total": len(items), "groups": [{"reason": k, "count": v} for k, v in
+                                                sorted(grouped.items(), key=lambda kv: -kv[1])],
+                "issues": items[:limit]}
+
+    def list_events(self, task_id: str, step: Optional[int] = None,
+                    limit: int = 300, offset: int = 0) -> Dict[str, Any]:
+        clause = "task_id=?"
+        args: List[Any] = [task_id]
+        if step is not None:
+            clause += " AND step=?"
+            args.append(step)
+        with self.lock:
+            total = self.db.execute("SELECT COUNT(*) AS n FROM events WHERE " + clause,
+                                    args).fetchone()["n"]
+            rows = self.db.execute(
+                "SELECT event_id,task_id,machine_id,seq,ts,type,step,status,action,error,"
+                "screenshot,summary,io FROM events WHERE " + clause +
+                " ORDER BY seq LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
+        events = []
+        for row in rows:
+            item = dict(row)
+            io = _json_value(item.pop("io", None))
+            events.append(event_brief(item, io))
+        return {"total": total, "limit": limit, "offset": offset, "events": events}
+
+    def insight(self, task_id: str) -> Dict[str, Any]:
+        """任务阅读视图：按步骤聚合的轨迹 + 模型调用 + 自动发现的问题。"""
+        cached = self._cache_get(("insight", task_id), 8)
+        if cached is not None:
+            return cached
+        with self.lock:
+            row = self.db.execute(
+                "SELECT t.*, m.name AS machine_name, m.user AS machine_user, m.os AS machine_os, "
+                "m.last_seen AS machine_last_seen FROM tasks t "
+                "LEFT JOIN machines m ON m.machine_id=t.machine_id WHERE t.task_id=?",
+                (task_id,)).fetchone()
+            if row is None:
+                raise KeyError(task_id)
+            events = self.db.execute(
+                "SELECT event_id,seq,ts,type,step,actor_role,status,action,error,screenshot,"
+                "title,summary,io,parent_decision_id FROM events WHERE task_id=? ORDER BY seq",
+                (task_id,)).fetchall()
+            end_raw = self.db.execute(
+                "SELECT raw FROM events WHERE task_id=? AND type='episode_end' "
+                "ORDER BY seq DESC LIMIT 1", (task_id,)).fetchone()
+            detail_rows = self.db.execute(
+                "SELECT event_id, raw FROM events WHERE task_id=? AND type IN "
+                "('framework_recovery','decision_format_error')", (task_id,)).fetchall()
+        recovery_detail: Dict[str, str] = {}
+        for detail in detail_rows:
+            raw = _json_value(detail["raw"]) or {}
+            failure_class = raw.get("failure_class") or raw.get("error_type") or ""
+            if failure_class:
+                count = raw.get("failure_count")
+                text = failure_class + (" ×%s" % count if count else "")
+                reason = raw.get("reason") or raw.get("failure_reason") or ""
+                if reason:
+                    text += " · " + _text(reason, 220)
+                recovery_detail[detail["event_id"]] = text
+        task = dict(row)
+        outcome = {}
+        if end_raw is not None:
+            raw = _json_value(end_raw["raw"]) or {}
+            outcome = raw.get("outcome") if isinstance(raw.get("outcome"), dict) else {}
+        steps: Dict[Any, Dict[str, Any]] = {}
+        models: List[Dict[str, Any]] = []
+        issues: List[Dict[str, Any]] = []
+        screenshot_count = 0
+        retries = 0
+        verifier_errors = 0
+        tokens_total = 0
+
+        def bucket(step: Any, ts: float) -> Dict[str, Any]:
+            item = steps.get(step)
+            if item is None:
+                item = steps[step] = {
+                    "step": step, "start_ts": ts, "end_ts": ts, "duration_ms": 0,
+                    "events": [], "models": [], "noise": 0, "decision": None,
+                    "execution": None, "verification": None, "action": "",
+                    "target": "", "shot": "", "status": "",
+                    "flags": [],
+                }
+            item["end_ts"] = max(item["end_ts"], ts)
+            return item
+
+        for record in events:
+            event = dict(record)
+            event["task_id"] = task_id
+            event["machine_id"] = task.get("machine_id")
+            io = _json_value(event.get("io"))
+            kind = event.get("type") or "event"
+            ts = float(event.get("ts") or 0)
+            step = event.get("step")
+            screenshot = event.get("screenshot") or ""
+            if screenshot:
+                screenshot_count += 1
+            box = bucket(step, ts)
+            if screenshot:
+                box["shot"] = screenshot
+            if kind in MODEL_EVENT_TYPES and isinstance(io, dict):
+                role = io.get("role") or event.get("actor_role") or ""
+                tin, tout = io_tokens(io)
+                tokens_total += tin + tout
+                latency = io.get("latency_ms")
+                model_item = {
+                    "id": event.get("event_id"), "seq": event.get("seq"), "step": step,
+                    "ts": ts, "type": kind, "role": role,
+                    "role_label": ROLE_LABELS.get(role, role or "模型"),
+                    "model": io.get("model") or "", "purpose": io.get("purpose") or "",
+                    "tokens_in": tin, "tokens_out": tout, "latency_ms": latency,
+                    "excerpt": io_excerpt(io), "shot": screenshot,
+                }
+                models.append(model_item)
+                if role in ("verifier", "jev") and '"error_type"' in (io.get("output_text") or ""):
+                    verifier_errors += 1
+                box["models"].append({"id": model_item["id"], "role": role,
+                                      "role_label": model_item["role_label"],
+                                      "model": model_item["model"], "tokens": tin + tout,
+                                      "latency_ms": latency})
+                if role == "decision":
+                    view = decision_view(io.get("output_text") or "")
+                    box["decision"] = {
+                        "event_id": event.get("event_id"), "summary": view.get("summary", ""),
+                        "action": view.get("action", ""), "target": view.get("target", ""),
+                        "model": model_item["model"], "tokens": tin + tout,
+                        "latency_ms": latency, "ts": ts,
+                    }
+            if kind in NOISE_EVENT_TYPES:
+                box["noise"] += 1
+                continue
+            brief = event_brief(event, io)
+            box["events"].append(brief)
+            if kind == "execution":
+                action = event.get("action") or ""
+                summary = event.get("summary") or ""
+                target = summary[len(action):].strip(" ·") if action and summary.startswith(action) else summary
+                box["execution"] = {"event_id": event.get("event_id"), "action": action,
+                                    "target": target, "status": event.get("status") or "",
+                                    "ts": ts}
+                box["action"] = action
+                box["target"] = target
+            elif kind == "step_verification":
+                summary = event.get("summary") or ""
+                box["verification"] = {"event_id": event.get("event_id"),
+                                       "status": event.get("status") or "",
+                                       "reason": _text(summary.replace("结果=", ""), 300)}
+                if event.get("status"):
+                    box["status"] = event["status"]
+            elif kind == "verification" and not box["verification"]:
+                # 没有步骤核查时才用任务级验收兜底，避免把已 passed 的步骤覆盖成 unknown。
+                summary = event.get("summary") or ""
+                box["verification"] = {"event_id": event.get("event_id"),
+                                       "status": event.get("status") or "",
+                                       "reason": _text(summary.replace("结果=", ""), 300)}
+                if event.get("status"):
+                    box["status"] = event["status"]
+            elif kind == "transition" and not box["action"]:
+                action = event.get("action") or ""
+                box["action"] = action
+                box["target"] = _text(event.get("summary"), 200)
+            elif kind == "decision_format_error":
+                retries += 1
+                box["flags"].append("retry")
+                issues.append({"level": "warn", "kind": "format_retry", "step": step,
+                               "event_id": event.get("event_id"),
+                               "title": "决策格式不合法，框架重试",
+                               "detail": recovery_detail.get(event.get("event_id"))
+                               or event.get("summary") or ""})
+            elif kind == "framework_recovery":
+                box["flags"].append("stall")
+                issues.append({"level": "bad", "kind": "stalled", "step": step,
+                               "event_id": event.get("event_id"),
+                               "title": "步骤长时间无进展",
+                               "detail": recovery_detail.get(event.get("event_id"))
+                               or event.get("summary") or ""})
+            elif kind in ("episode_error",):
+                box["flags"].append("error")
+                issues.append({"level": "bad", "kind": "error", "step": step,
+                               "event_id": event.get("event_id"),
+                               "title": "任务异常", "detail": event.get("summary") or ""})
+            if event.get("error"):
+                box["flags"].append("error")
+        # 连续相同动作 + 相同目标（尤其是没有目标名的 run_browser_js）常常意味着原地打转。
+        if steps:
+            ordered = [steps[key] for key in sorted(
+                steps, key=lambda k: (k is not None, k if k is not None else 0))]
+            run_key, run_action, run_len, run_start = "", "", 0, None
+            for item in ordered:
+                action = item.get("action") or ""
+                target = item.get("target") or ""
+                key = (action + "|" + target) if action else ""
+                same = key and key == run_key
+                if same:
+                    run_len += 1
+                else:
+                    if run_len >= 4 and run_action:
+                        issues.append({"level": "warn", "kind": "loop", "step": run_start,
+                                       "event_id": None, "title": "疑似原地打转",
+                                       "detail": "连续 %d 步执行 %s%s，未产生新的有效进展" % (
+                                           run_len, run_action,
+                                           (" → " + target) if target else "")})
+                        if run_start in steps:
+                            steps[run_start]["flags"].append("loop")
+                    run_key, run_action, run_len, run_start = key, action, 1, item.get("step")
+            if run_len >= 4 and run_action:
+                issues.append({"level": "warn", "kind": "loop", "step": run_start,
+                               "event_id": None, "title": "疑似原地打转",
+                               "detail": "连续 %d 步执行 %s，未产生新的有效进展" % (run_len, run_action)})
+                if run_start in steps:
+                    steps[run_start]["flags"].append("loop")
+        # 验证器调用失败（例如 System One 500）已在上面的循环里按 error_type 统计。
+        success = outcome.get("success")
+        reason = outcome.get("termination_reason") or ""
+        if success is False:
+            issues.insert(0, {"level": "bad", "kind": "outcome", "step": task.get("steps"),
+                              "event_id": None,
+                              "title": "任务未成功：%s" % (reason or "未知原因"),
+                              "detail": (outcome.get("verification") or {}).get("reason", "")
+                              if isinstance(outcome.get("verification"), dict) else ""})
+            if task.get("status") == "succeeded":
+                issues.insert(0, {"level": "warn", "kind": "mismatch", "step": None,
+                                  "event_id": None, "title": "状态与结果不一致",
+                                  "detail": "任务列表标记为 succeeded，但 episode 未通过验收"})
+        merged_issues: List[Dict[str, Any]] = []
+        seen_issues: Dict[Any, Dict[str, Any]] = {}
+        for issue in issues:
+            key = (issue.get("kind"), issue.get("step"), issue.get("title"))
+            existing = seen_issues.get(key)
+            if existing is None:
+                seen_issues[key] = issue
+                merged_issues.append(issue)
+            elif issue.get("detail") and issue["detail"] not in existing.get("detail", ""):
+                existing["detail"] = (existing.get("detail", "") + " · " + issue["detail"]).strip(" ·")
+        issues = merged_issues
+        ordered_steps = [steps[key] for key in sorted(
+            steps, key=lambda k: (k is not None, k if k is not None else 0))]
+        for item in ordered_steps:
+            item["duration_ms"] = int(max(0, item["end_ts"] - item["start_ts"]) * 1000)
+            item["event_count"] = len(item["events"]) + item["noise"]
+            item.pop("end_ts", None)
+            if item["step"] is None:
+                item["label"] = "准备"
+            else:
+                item["label"] = "步骤 %s" % item["step"]
+            if not item["status"]:
+                item["status"] = "passed" if item["verification"] and \
+                    item["verification"]["status"] == "passed" else ""
+        result = {
+            "task": {key: task.get(key) for key in (
+                "task_id", "machine_id", "machine_name", "machine_user", "machine_os",
+                "run_id", "instruction", "status", "success", "answer", "started_at",
+                "updated_at", "steps", "event_count", "model", "agent_version", "run_mode")},
+            "outcome": {"success": success, "reason": reason,
+                        "elapsed_s": outcome.get("elapsed_s"),
+                        "verification": outcome.get("verification") if isinstance(
+                            outcome.get("verification"), dict) else {},
+                        "final_answer": _text(outcome.get("final_answer"), 2000)},
+            "stats": {
+                "duration_s": round((task.get("updated_at") or 0) - (task.get("started_at") or 0), 1),
+                "steps": len([s for s in ordered_steps if s["step"] is not None]),
+                "model_calls": len(models),
+                "tokens": tokens_total,
+                "screenshots": screenshot_count,
+                "retries": retries,
+                "verifier_errors": verifier_errors,
+                "events": len(events),
+                "issues": len(issues),
+            },
+            "steps": ordered_steps,
+            "models": models,
+            "issues": issues,
+        }
+        return self._cache_put(("insight", task_id), result, 8)
+
 
     def get_task(self, task_id: str, limit: int = 2000, offset: int = 0,
                  step: Optional[int] = None, include_raw: bool = False) -> Dict[str, Any]:
@@ -536,7 +1190,7 @@ class Store:
         task["events"] = [self._event_row(item, include_raw=include_raw) for item in events]
         return task
 
-    def get_event(self, task_id: str, event_id: str) -> Dict[str, Any]:
+    def get_event(self, task_id: str, event_id: str, include_raw: bool = True) -> Dict[str, Any]:
         with self.lock:
             row = self.db.execute(
                 "SELECT event_id,task_id,machine_id,seq,ts,type,step,actor_role,source,"
@@ -544,7 +1198,7 @@ class Store:
                 "FROM events WHERE task_id=? AND event_id=?", (task_id, event_id)).fetchone()
         if row is None:
             raise KeyError(event_id)
-        return self._event_row(row, include_raw=True)
+        return self._event_row(row, include_raw=include_raw)
 
     def _event_row(self, row: sqlite3.Row, *, include_raw: bool = False) -> Dict[str, Any]:
         item = dict(row)
@@ -575,19 +1229,50 @@ class Store:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "gui-agent-logs/1.0"
+    server_version = "gui-agent-logs/2.0"
+    # HTTP/1.1 才能复用连接：每次请求少一次握手，看板轮询更顺。
+    protocol_version = "HTTP/1.1"
+    # 空闲长连接最多占用线程 30 秒，避免浏览器标签页长期挂着不释放。
+    timeout = 30
     store: Store
     token = ""
-    viewer_path: Path
+    # 直接构造 Handler（例如测试）时也有默认页面路径，serve() 会覆盖。
+    viewer_path: Path = Path(__file__).with_name("viewer.html")
+    dashboard_path: Path = Path(__file__).with_name("dashboard.html")
 
     # ---- helpers --------------------------------------------------------
-    def _json(self, status: int, payload: Dict[str, Any]) -> None:
+    def _write(self, body: bytes) -> bool:
+        """写响应体；客户端提前断开（刷新/关页）时不要抛栈。"""
+        try:
+            self.wfile.write(body)
+            return True
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
+            return False
+
+    def _json(self, status: int, payload: Dict[str, Any], max_age: int = 0) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = [("Content-Type", "application/json; charset=utf-8")]
+        if len(body) > 1400 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower():
+            body = gzip.compress(body, 5)
+            headers.append(("Content-Encoding", "gzip"))
+            headers.append(("Vary", "Accept-Encoding"))
+        etag = '"%s"' % hashlib.md5(body).hexdigest()
+        cache = "no-store" if max_age <= 0 else "private, max-age=%d" % max_age
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
+            return
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        for name, value in headers:
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", cache)
         self.end_headers()
-        self.wfile.write(body)
+        self._write(body)
 
     def _auth(self) -> bool:
         if not self.token:
@@ -608,22 +1293,49 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         path, query = unquote(parsed.path), parse_qs(parsed.query)
         try:
+            if path == "/favicon.ico":
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if path == "/api/v1/health":
                 return self._json(200, {"ok": True, "service": "gui-agent-logs",
                                         "version": SERVICE_VERSION,
                                         "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
             if path == "/api/v1/machines":
                 return self._json(200, {"machines": self.store.list_machines()})
+            if path == "/api/v1/overview":
+                return self._json(200, self.store.overview(
+                    days=max(1, min(_int(query.get("days", ["7"])[0]) or 7, 90))), max_age=20)
+            if path == "/api/v1/issues":
+                return self._json(200, self.store.list_issues(
+                    days=max(1, min(_int(query.get("days", ["30"])[0]) or 30, 365)),
+                    limit=max(1, min(_int(query.get("limit", ["100"])[0]) or 100, 500))),
+                    max_age=20)
             if path == "/api/v1/tasks":
                 return self._json(200, self.store.list_tasks(
                     machine_id=query.get("machine_id", [""])[0],
                     status=query.get("status", [""])[0],
+                    run_mode=query.get("run_mode", [""])[0],
                     query=query.get("q", [""])[0],
+                    brief=query.get("brief", ["0"])[0] in {"1", "true", "yes"},
                     limit=max(1, min(_int(query.get("limit", ["50"])[0]) or 50, 500)),
+                    offset=max(0, _int(query.get("offset", ["0"])[0]) or 0)))
+            match = re.fullmatch(
+                r"/api/v1/tasks/([A-Za-z0-9_.@:-]{1,160})/insight", path)
+            if match:
+                return self._json(200, self.store.insight(match.group(1)), max_age=5)
+            match = re.fullmatch(r"/api/v1/tasks/([A-Za-z0-9_.@:-]{1,160})/events", path)
+            if match:
+                return self._json(200, self.store.list_events(
+                    match.group(1), step=_int(query.get("step", [None])[0]),
+                    limit=max(1, min(_int(query.get("limit", ["300"])[0]) or 300, 2000)),
                     offset=max(0, _int(query.get("offset", ["0"])[0]) or 0)))
             match = re.fullmatch(r"/api/v1/tasks/([A-Za-z0-9_.@:-]{1,160})/events/([A-Za-z0-9_.@:-]{1,200})", path)
             if match:
-                return self._json(200, self.store.get_event(match.group(1), match.group(2)))
+                include_raw = query.get("raw", ["1"])[0] not in {"0", "false", "no"}
+                return self._json(200, self.store.get_event(
+                    match.group(1), match.group(2), include_raw=include_raw))
             match = re.fullmatch(r"/api/v1/tasks/([A-Za-z0-9_.@:-]{1,160})", path)
             if match:
                 step = _int(query.get("step", [None])[0])
@@ -644,7 +1356,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "public, max-age=86400")
                 self.end_headers()
-                self.wfile.write(data)
+                self._write(data)
+                return
+            if path in ("/dashboard", "/dashboard/", "/dashboard.html"):
+                if not self.dashboard_path.is_file():
+                    return self._json(404, {"ok": False, "error": "dashboard_not_found"})
+                body = self.dashboard_path.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store, max-age=0")
+                self.end_headers()
+                self._write(body)
                 return
             if path in ("/", "/index.html"):
                 body = self.viewer_path.read_bytes()
@@ -653,7 +1376,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store, max-age=0")
                 self.end_headers()
-                self.wfile.write(body)
+                self._write(body)
                 return
             return self._json(404, {"ok": False, "error": "not_found"})
         except KeyError as exc:
@@ -698,10 +1421,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(host: str, port: int, data_dir: str, token: str = "",
-          viewer: Optional[str] = None) -> None:
+          viewer: Optional[str] = None, dashboard: Optional[str] = None) -> None:
     Handler.store = Store(data_dir)
     Handler.token = token
     Handler.viewer_path = Path(viewer) if viewer else Path(__file__).with_name("viewer.html")
+    Handler.dashboard_path = (Path(dashboard) if dashboard
+                              else Path(__file__).with_name("dashboard.html"))
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     print("gui-agent-logs listening on http://%s:%d (data=%s)" % (host, port, data_dir), flush=True)
@@ -715,8 +1440,10 @@ def main() -> int:
     parser.add_argument("--data", default="/data/gui_agent_logs/data")
     parser.add_argument("--token", default=os.environ.get("GUI_AGENT_LOG_TOKEN", ""))
     parser.add_argument("--viewer", default="")
+    parser.add_argument("--dashboard", default="")
     args = parser.parse_args()
-    serve(args.host, args.port, args.data, args.token, args.viewer or None)
+    serve(args.host, args.port, args.data, args.token, args.viewer or None,
+          args.dashboard or None)
     return 0
 
 

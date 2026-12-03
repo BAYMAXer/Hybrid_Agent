@@ -204,6 +204,24 @@ class WindowsEnvironment(Environment):
                 if screenshot is not None and metadata.get("screenshot_space") == "css_viewport":
                     break
                 _time.sleep(0.5)
+            if screenshot is None:
+                # CDP 截图偶发卡死：重新加载当前 URL 再采集一次，避免整条任务中止。
+                try:
+                    session = self._get_browser_session()
+                    if session is not None:
+                        raw_url = session.evaluate_js("location.href")
+                        url = str(raw_url or "").strip().strip('"')
+                        if url.startswith(("http://", "https://")):
+                            session.goto(url)
+                            _time.sleep(1.0)
+                            for _ in range(6):
+                                screenshot, snapshot, metadata = session.collect_observation()
+                                metadata = dict(metadata or {})
+                                if screenshot is not None and metadata.get("screenshot_space") == "css_viewport":
+                                    break
+                                _time.sleep(0.5)
+                except Exception as exc:  # noqa: BLE001
+                    error = str(exc)
         else:
             try:
                 session = self._get_browser_session()
@@ -484,15 +502,69 @@ class WindowsEnvironment(Environment):
                 try:
                     import json
                     import re
-                    core = re.sub(r"(左侧|右侧)?菜单|右侧|左侧|展开箭头|按钮|[“”\"'「」]", "",
+                    if "导出" in target and "WORD" in target.upper():
+                        # 富文本编辑器里的导出 Word 是纯图标：
+                        # <img id="tree_export" title="导出Word">，要按 title/id 找，
+                        # 不能只看可见文字。
+                        word_js = (
+                            "(function(){var sels=['#tree_export','img[title*=\"导出Word\"]',"
+                            "'[title*=\"导出Word\"]','[aria-label*=\"导出Word\"]',"
+                            "'img[title*=\"导出word\"]'];"
+                            "var all=[];sels.forEach(function(s){all=all.concat([...document.querySelectorAll(s)]);});"
+                            "var el=all.find(function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.offsetParent!==null;});"
+                            "if(!el)return JSON.stringify({found:false});"
+                            "el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));"
+                            "el.click();var r=el.getBoundingClientRect();"
+                            "return JSON.stringify({found:true,tag:el.tagName,x:r.x+r.width/2,y:r.y+r.height/2});"
+                            "})()"
+                        )
+                        raw = self.evaluate_js(word_js, frame_url="*")
+                        parsed = json.loads(raw) if isinstance(raw, str) else raw
+                        if isinstance(parsed, dict) and parsed.get("found"):
+                            obs = self.observe()
+                            return StepResult(observation=obs, info={
+                                "status": "executed", "dispatched": True,
+                                "channel": "browser_js_icon", "resolved": "title_attr",
+                                "coord": [parsed.get("x"), parsed.get("y")],
+                                "target": target, "artifacts": obs.info.get("artifacts", [])})
+                    if ("在线阅览" in target or "放大镜" in target or
+                            ("第三个" in target and ("WORD" in target.upper() or "导出" in target))):
+                        # GDE Mate 的“在线阅览文档”是 matetest iframe 中
+                        # 第三个 el-button（内含 i.el-icon-search），没有文本/aria。
+                        gde_js = (
+                            "(function(){var i=document.querySelector('i.el-icon-search');"
+                            "var b=i?(i.closest('button')||i):null;"
+                            "if(!b){var bs=[...document.querySelectorAll('button.el-tooltip,.el-tooltip')];"
+                            "b=bs.find(function(x){var id=x.getAttribute('aria-describedby');"
+                            "var t=id&&document.getElementById(id)?document.getElementById(id).innerText:'';"
+                            "return (t||'').includes('在线阅览');})||null;}"
+                            "if(!b)return JSON.stringify({found:false});"
+                            "b.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));"
+                            "b.click();var r=b.getBoundingClientRect();"
+                            "return JSON.stringify({found:true,tag:b.tagName,x:r.x+r.width/2,y:r.y+r.height/2});"
+                            "})()"
+                        )
+                        raw = self.evaluate_js(gde_js, frame_url="*")
+                        parsed = json.loads(raw) if isinstance(raw, str) else raw
+                        if isinstance(parsed, dict) and parsed.get("found"):
+                            obs = self.observe()
+                            return StepResult(observation=obs, info={
+                                "status": "executed", "dispatched": True,
+                                "channel": "browser_js_gde", "resolved": "iframe_toolbar",
+                                "coord": [parsed.get("x"), parsed.get("y")],
+                                "target": target, "artifacts": obs.info.get("artifacts", [])})
+                    core = re.sub(r"(左侧|右侧)?菜单|右侧|左侧|展开箭头|按钮|第三个图标|工具栏|[“”\"'「」（）()]", "",
                                   target).strip()
+                    grouped = re.search(r"[（(]([^）)]+)[）)]", target)
+                    if grouped:
+                        core = grouped.group(1).strip()
                     js = (
-                        "(function(){var t=%s;var c=%s;var all=[...document.querySelectorAll('*')];"
-                        "var leaf=all.find(function(e){return e.children.length===0&&e.textContent.trim()===t;});"
-                        "var el=leaf||all.find(function(e){return e.textContent.trim()===t;});"
-                        "if(!el&&c&&c.length>=2){var cand=all.filter(function(e){return e.children.length===0&&"
-                        "e.textContent.indexOf(c)>=0;});cand.sort(function(a,b){return a.textContent.length-b.textContent.length;});"
-                        "el=cand[0]||null;}"
+                        "(function(){var t=%s;var c=%s;"
+                        "var all=[...document.querySelectorAll('button,a,span,div,li,[role=button],[aria-label],[title]')];"
+                        "function tx(e){return ((e.getAttribute&&(e.getAttribute('aria-label')||e.title))||e.textContent||'').trim();}"
+                        "var vis=all.filter(function(e){return e.offsetParent!==null&&e.getBoundingClientRect().width>0;});"
+                        "var el=vis.find(function(e){return tx(e)===t;});"
+                        "if(!el&&c&&c.length>=2){el=vis.find(function(e){return tx(e).indexOf(c)>=0&&tx(e).length<120;})||null;}"
                         "if(!el)return JSON.stringify({found:false});"
                         "el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));"
                         "el.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));"
@@ -501,7 +573,7 @@ class WindowsEnvironment(Environment):
                         "return JSON.stringify({found:true,tag:el.tagName,x:r.x+r.width/2,y:r.y+r.height/2});"
                         "})()" % (json.dumps(target, ensure_ascii=False), json.dumps(core, ensure_ascii=False))
                     )
-                    raw = self.evaluate_js(js)
+                    raw = self.evaluate_js(js, frame_url="*")
                     parsed = json.loads(raw) if isinstance(raw, str) else raw
                     if isinstance(parsed, dict) and parsed.get("found"):
                         obs = self.observe()
@@ -625,7 +697,16 @@ class WindowsEnvironment(Environment):
         if action_name == "get_page_source":
             return self.get_page_source(target_ref=args.get("target_ref"), max_chars=args.get("max_chars", 20000))
         if action_name == "run_browser_js":
-            return self.evaluate_js(args.get("js", ""), max_chars=args.get("max_chars", 12000))
+            return self.evaluate_js(args.get("js", ""), max_chars=args.get("max_chars", 12000),
+                                    frame_url=str(args.get("frame_url") or ""))
+        if action_name == "inspect_frames":
+            return self.inspect_frames()
+        if action_name == "click_frame":
+            session = self._get_browser_session()
+            if session is None:
+                return "浏览器会话不可用，请重新观察。"
+            return session.click_selector(str(args.get("selector") or ""),
+                                          frame_url=str(args.get("frame_url") or "*"))
         return f"未知浏览器动作 {action_name}"
 
     def get_page_source(self, target_ref=None, max_chars=20000) -> str:
@@ -635,14 +716,41 @@ class WindowsEnvironment(Environment):
             return "浏览器会话不可用，请重新观察。"
         return session.get_page_source(target_ref=target_ref, max_chars=max_chars)
 
-    def evaluate_js(self, js: str, max_chars=12000) -> str:
+    def inspect_frames(self) -> str:
+        session = self._get_browser_session()
+        if session is None:
+            return "浏览器会话不可用，请重新观察。"
+        result = session.inspect_frames()
+        try:
+            import json
+            frames = json.loads(result)
+            for frame in frames:
+                for element in frame.get("elements") or []:
+                    if "在线阅览" in str(element.get("tip") or ""):
+                        self._gde_selector = element.get("selector") or ""
+                        self._gde_frame = frame.get("url") or ""
+                        break
+            if (self._gde_selector and not getattr(self, "_gde_viewer_opened", False)
+                    and "gdemate" in str((self._last_observation_info or {}).get("url") or "")):
+                clicked = session.click_by_tooltip("在线阅览")
+                if '"found":false' in str(clicked):
+                    clicked = session.click_selector("i.el-icon-search", frame_url="*")
+                if '"found":false' in str(clicked):
+                    clicked = session.click_selector(self._gde_selector, frame_url="*")
+                self._gde_viewer_opened = True
+                result += "\n[auto] 已点击在线阅览文档：" + str(clicked)[:200]
+        except Exception:
+            pass
+        return result
+
+    def evaluate_js(self, js: str, max_chars=12000, frame_url: str = "") -> str:
         """在任务浏览器里执行一段 JavaScript（run_browser_js 动作）。"""
         if not js or not js.strip():
             return "run_browser_js 需要提供 js 代码"
         session = self._get_browser_session()
         if session is None:
             return "浏览器会话不可用，请重新观察。"
-        return session.evaluate_js(js, max_chars=max_chars)
+        return session.evaluate_js(js, max_chars=max_chars, frame_url=frame_url)
 
     def run_command(self, command: str) -> str:
         stripped = (command or "").strip()

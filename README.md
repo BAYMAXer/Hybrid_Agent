@@ -121,7 +121,7 @@ asyncio.run(main())
 
 ### 2.6 看日志
 
-- 中央看板：<http://10.170.31.148:8003/>
+- 中央看板：<http://10.170.31.148:8003/dashboard>（新版轨迹视图）；旧版 <http://10.170.31.148:8003/>
 - 本机完整轨迹：`%LOCALAPPDATA%\GuiAgent\runs\<run_id>\events.jsonl`
 - 本机运行日志：`%LOCALAPPDATA%\GuiAgent\logs\gui-agent.log`
 
@@ -646,20 +646,36 @@ X-Log-Token: <可选>
 |---|---|---|
 | GET | `/api/v1/health` | 健康 + 版本 |
 | GET | `/api/v1/machines` | 机器列表 |
-| GET | `/api/v1/tasks?machine_id=&status=&q=&limit=&offset=` | 任务列表 |
+| GET | `/api/v1/tasks?machine_id=&status=&run_mode=&q=&brief=&limit=&offset=` | 任务列表（`brief=1` 为看板精简版） |
 | GET | `/api/v1/tasks/{task_id}?step=&limit=&include_raw=0` | 详情 + 事件；默认不带 raw |
-| GET | `/api/v1/tasks/{task_id}/events/{event_id}` | 单条原始事件（展开时按需取） |
+| GET | `/api/v1/tasks/{task_id}/insight` | 新看板：按步骤聚合的轨迹 + 模型调用 + 问题清单 |
+| GET | `/api/v1/tasks/{task_id}/events?step=&limit=&offset=` | 紧凑事件列表（不含 raw） |
+| GET | `/api/v1/tasks/{task_id}/events/{event_id}?raw=0` | 单条事件完整 io；`raw=1` 才带原始 JSON |
+| GET | `/api/v1/overview?days=7` | 总览：成功率、趋势、失败原因、模型用量 |
+| GET | `/api/v1/issues?days=30&limit=100` | 失败 / 取消 / “假成功”任务清单 |
 | GET | `/api/v1/images/...` | 截图 |
-| GET | `/` | 看板 |
+| GET | `/dashboard` | 新版日志中心（推荐） |
+| GET | `/` | 旧版看板（保留） |
 
 ### 9.4 看板能力
 
-- 任务卡片：机器、状态、步数、`exe 1.0.0`、`本地测试`/`用户任务`；
-- 详情：步骤、中文说明、动作/状态、截图、模型输入/输出按钮；
-- 说明列固定宽度、两行截断；
-- 自动刷新保留展开行/滚动位置；事件数不变不重排；
-- 原始 JSON 按需加载，避免大任务卡顿；
-- `/` 返回 `Cache-Control: no-store`，升级后刷新即可看到新版。
+新版看板 `http://10.170.31.148:8003/dashboard`：
+
+- **总览**：成功率（按 episode 结论修正，暴露“客户端标成功但未验收”的假成功）、
+  平均耗时、模型调用/Token、每日趋势、失败原因排行、模型角色用量、机器、
+  需要关注（长时间无更新 + 最近失败）；
+- **任务轨迹**：按步骤聚合，不再平铺几百条事件；每步直接显示“模型意图”（决策输出的
+  `summary`）、动作/目标、核查结论、耗时、截图；
+- **模型**：按角色/模型统计并在表格中查看每次调用的输入输出、token、延迟；
+- **问题**：自动识别格式重试、步骤停滞、疑似原地打转、验证器错误，并一键定位到步骤；
+- **事件**：完整事件流按需加载，单条可展开原始 JSON，全程不把 1.4 GB raw 塞给浏览器；
+- **指令**：展示用户原始指令（可展开全文/复制）；MCP 执行前会移除句尾“关闭浏览器”从句，
+  轨迹里没有关闭动作属预期，详见 [`log_server/README.md`](log_server/README.md)。
+
+旧看板 `/` 保留原有能力（任务卡片、步骤表、截图、模型 IO 按钮），两套页面共用同一套读接口。
+
+传输优化（两台看板都受益）：JSON 自动 gzip（任务 insight 175 KB → 约 20 KB）、
+HTTP/1.1 长连接、ETag/304、服务端短缓存；原始 JSON 与完整 io 一律按需取。
 
 ### 9.5 部署（服务器）
 
@@ -690,7 +706,12 @@ RestartSec=3
 WantedBy=multi-user.target
 ```
 
-部署脚本（本机开发用）通过 SFTP 上传 `agent_log_server.py` + `viewer.html`，重启 `gui-agent-logs`。
+部署脚本 `log_server/deploy.py`（本机开发用，SFTP 上传 `agent_log_server.py` + `dashboard.html` + `viewer.html`，
+自动备份远端旧文件、重启 `gui-agent-logs` 并做健康检查）：
+
+```bash
+python log_server/deploy.py --host 10.170.31.148 --user root --password <pw>
+```
 
 ### 9.6 清空日志
 

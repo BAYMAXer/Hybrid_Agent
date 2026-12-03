@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from hybrid_agent.remote_logs import MachineIdentity, RemoteLogUploader
+from hybrid_agent.remote_logs import MachineIdentity, RemoteLogUploader, log_endpoints
 
 
 class _Sink(BaseHTTPRequestHandler):
@@ -29,6 +29,15 @@ class _Sink(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def test_log_endpoints_support_gateway_and_local():
+    assert log_endpoints("https://apigw-dgg-b0.huawei.com/api/GUIAgent") == (
+        "https://apigw-dgg-b0.huawei.com/api/GUIAgent/ingest",
+        "https://apigw-dgg-b0.huawei.com/api/GUIAgent/images")
+    assert log_endpoints("http://10.170.31.148:8003") == (
+        "http://10.170.31.148:8003/api/v1/ingest",
+        "http://10.170.31.148:8003/api/v1/images")
 
 
 def test_uploader_sends_events_and_images(tmp_path):

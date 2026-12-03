@@ -190,8 +190,12 @@ class GuiAgentRunner:
             machine = machine_identity(settings.data_dir)
             uploader = RemoteLogUploader(
                 url=settings.log_url, token=settings.log_token, machine=machine,
+                hw_appkey=settings.log_hw_appkey, hw_id=settings.log_hw_id,
+                requester=settings.log_requester,
                 task={"task_id": record.task_id, "run_id": run_id,
-                      "instruction": instruction, "status": "running",
+                      # 日志记录用户的原始指令。执行用的 instruction 可能移除了句尾
+                      # “关闭浏览器”从句（见 strip_close_browser），但看板应展示人给的任务。
+                      "instruction": (record.instruction or "").strip(), "status": "running",
                       "started_at": time.time(),
                       "model": settings.decision.name if settings.decision else "",
                       "exe_version": machine.version,
@@ -367,9 +371,9 @@ class GuiAgentRunner:
         agent = Agent(
             decision_model=model, grounding=grounding, env=env,
             max_steps=max_steps, max_retries=3, enable_reflection=False,
-            early_stop_repeat=3, max_replans=1,
+            early_stop_repeat=6, max_replans=1,
             wait_config={"operation_timeout_s": 300, "task_timeout_s": settings.task_timeout_s},
-            progress_config={"no_progress_limit": 5},
+            progress_config={"no_progress_limit": 8},
             decision_judge=judge, event_path=str(event_path),
             cancel_event=cancel, step_callback=on_step,
             expected_files=expected_files,

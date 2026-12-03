@@ -105,7 +105,19 @@ actions:
 
   run_browser_js:
     params: [js]
-    description: "在任务浏览器里执行一段 JavaScript 代码（js 是函数体，可用 return 返回数据，或只做副作用如点击选项/填值/读题）。用于需要注入 JS 的场景，如 ilearning 考试自动读题、自动点选答案、轮询进度。可加可选参数 max_chars 限制返回长度"
+    description: "在任务浏览器里执行一段 JavaScript 代码（js 是函数体，可用 return 返回数据，或只做副作用如点击选项/填值/读题）。用于需要注入 JS 的场景，如 ilearning 考试自动读题、自动点选答案、轮询进度。可加可选参数 frame_url 指定 iframe URL 子串（如 idp.huawei.com），在该 iframe 内执行；可加 max_chars 限制返回长度"
+    kind: browser
+    resolve: none
+
+  inspect_frames:
+    params: []
+    description: "列出任务页面所有 frame（含 iframe URL）及每个 frame 内可见可点击元素的 tag/id/title/aria-label/text/class/rect。纯图标按钮（如 img#tree_export title=导出Word）只有 title/id，必须先用它分析，再用 run_browser_js 的 frame_url 精确点击；不要猜坐标"
+    kind: browser
+    resolve: none
+
+  click_frame:
+    params: [selector]
+    description: "在指定 frame（frame_url，默认 * 全部 frame）内按 CSS selector 点击元素。用于只有 icon/tooltip 的按钮：先用 inspect_frames 拿到 selector，例如 button[aria-describedby=el-tooltip-4332] 或 #tree_export，再 click_frame 精确点击，不要猜坐标"
     kind: browser
     resolve: none
 

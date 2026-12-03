@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -84,7 +85,89 @@ def test_ingest_and_view(tmp_path):
         machines = _get(base + "/api/v1/machines")["machines"]
         assert machines[0]["machine_id"] == "m1"
         assert _get(base + "/api/v1/health")["ok"]
-        assert _get(base + "/api/v1/health")["version"] == "1.0.0"
+        assert _get(base + "/api/v1/health")["version"] == "2.0.0"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_insight_overview_and_issues(tmp_path):
+    """新版看板读接口：步骤聚合、模型摘要、假成功识别。"""
+    httpd, base = _start(tmp_path)
+    try:
+        now = time.time()
+        payload = {
+            "machine": {"machine_id": "m1", "name": "PC-1", "version": "2.0.0"},
+            "task": {"task_id": "t2", "instruction": "点按钮", "status": "succeeded",
+                     "started_at": now - 20, "updated_at": now, "run_mode": "production"},
+            "events": [
+                {"event_id": "a1", "event_type": "model_call", "timestamp": now - 18, "step": 1,
+                 "call": {"actor_role": "decision", "model": "common", "purpose": "decide",
+                          "messages": [{"role": "user", "content": "点按钮"}],
+                          "response": {"next_action": {"type": "click",
+                                                       "target": "按钮"},
+                                       "summary": "点击按钮提交"},
+                          "usage": {"input_tokens": 10, "output_tokens": 5},
+                          "latency_ms": 30}},
+                {"event_id": "a2", "event_type": "execution", "timestamp": now - 17, "step": 1,
+                 "action": '{"action": "click", "args": {"target": "按钮"}}',
+                 "status": "executed", "summary": "click 按钮"},
+                {"event_id": "a3", "event_type": "step_verification", "timestamp": now - 16,
+                 "step": 1, "status": "passed", "summary": "结果=passed · 已满足"},
+                {"event_id": "a4", "event_type": "decision_format_error",
+                 "timestamp": now - 15, "step": 1, "status": "retry",
+                 "error_type": "missing_expected_artifacts",
+                 "summary": "retry · missing_expected_artifacts"},
+                {"event_id": "a5", "event_type": "episode_end", "timestamp": now - 14, "step": 1,
+                 "outcome": {"success": False, "termination_reason": "stalled",
+                             "elapsed_s": 6.0,
+                             "verification": {"status": "unknown", "reason": "证据不足"}}},
+            ],
+        }
+        _post(base + "/api/v1/ingest", payload)
+        insight = _get(base + "/api/v1/tasks/t2/insight")
+        assert insight["task"]["task_id"] == "t2"
+        assert insight["stats"]["model_calls"] == 1
+        assert insight["stats"]["tokens"] == 15
+        assert insight["outcome"]["reason"] == "stalled"
+        step = insight["steps"][-1]
+        assert step["step"] == 1
+        assert step["action"] == "click"
+        assert step["decision"]["summary"] == "点击按钮提交"
+        assert step["verification"]["status"] == "passed"
+        kinds = {issue["kind"] for issue in insight["issues"]}
+        assert "format_retry" in kinds
+        assert "mismatch" in kinds  # 客户端 succeeded，但 episode 未成功
+        models = insight["models"]
+        assert models[0]["role"] == "decision"
+        assert models[0]["tokens_in"] == 10
+
+        events = _get(base + "/api/v1/tasks/t2/events")
+        assert events["total"] == 5
+        assert "raw" not in events["events"][0]
+
+        one = _get(base + "/api/v1/tasks/t2/events/a1?raw=0")
+        assert "raw" not in one
+        assert one["io"]["output_text"].find("点击按钮提交") >= 0
+
+        overview = _get(base + "/api/v1/overview?days=365")
+        assert overview["totals"]["tasks"] == 1
+        assert overview["totals"]["mismatch"] == 1
+        assert overview["totals"]["failed"] == 1
+        assert overview["totals"]["succeeded"] == 0
+        assert overview["reasons"][0]["reason"] == "stalled"
+
+        issues = _get(base + "/api/v1/issues?days=365")
+        assert issues["total"] == 1
+        assert issues["issues"][0]["mismatch"] is True
+
+        listing = _get(base + "/api/v1/tasks?brief=1")
+        assert listing["tasks"][0]["outcome_failed"] is True
+        assert listing["tasks"][0]["model_calls"] == 1
+        # 搜索覆盖指令、任务 ID 与机器名（count 查询必须带 machines join）
+        assert _get(base + "/api/v1/tasks?brief=1&q=%E7%82%B9%E6%8C%89%E9%92%AE")["total"] == 1
+        assert _get(base + "/api/v1/tasks?brief=1&q=PC-1")["total"] == 1
+        assert _get(base + "/api/v1/tasks?brief=1&q=nothing")["total"] == 0
     finally:
         httpd.shutdown()
         httpd.server_close()

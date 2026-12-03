@@ -70,12 +70,8 @@ class _BrowserWorker:
             try:
                 work = self.queue.get(timeout=0.025)
             except queue.Empty:
-                loop = self.owner._loop
-                if loop is not None and not loop.is_closed():
-                    try:
-                        loop.run_until_complete(asyncio.sleep(0))
-                    except Exception:
-                        pass  # The next explicit browser operation reports transport errors.
+                # Keep the worker responsive without creating an un-awaited coroutine.
+                time.sleep(0.005)
                 continue
             if work is None:
                 return
@@ -2345,7 +2341,115 @@ class BrowserSession:
             self._disconnect(p, browser)
 
     @browser_thread
-    def evaluate_js(self, js, max_chars=12000, timeout_ms=30000):
+    def inspect_frames(self, max_per_frame=60):
+        """列出所有 frame 及其可见可点击元素（含纯图标按钮的 id/title）。"""
+        try:
+            p, browser = self._connect()
+        except Exception as exc:
+            return f"frame 检查不可用：{str(exc)[:200]}"
+        try:
+            page = self._pick_page(browser)
+            if page is None:
+                return "任务页面不可用，请重新观察"
+            js = """() => {
+              const out = [];
+              document.querySelectorAll('button,a,input,img,i,[role=button],[title],[aria-label]').forEach(e => {
+                const r = e.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0 || !(e.offsetWidth || e.offsetHeight)) return;
+                const text = (e.innerText || e.value || e.alt || '').trim().slice(0, 60);
+                const title = e.getAttribute('title') || '';
+                const aria = e.getAttribute('aria-label') || '';
+                const id = e.id || '';
+                const cls = String(e.className || '');
+                const describedby = e.getAttribute('aria-describedby') || '';
+                const tip = describedby ? (document.getElementById(describedby) || {}).innerText || '' : '';
+                const interesting = /icon|btn|button|export|download|search|tree|tooltip/i.test(cls);
+                if (!text && !title && !aria && !id && !interesting && !tip) return;
+                const tag = e.tagName.toLowerCase();
+                let selector = '';
+                if (e.querySelector && e.querySelector('i.el-icon-search')) {
+                    selector = 'i.el-icon-search';
+                } else if (id) selector = '#' + id;
+                else if (describedby) selector = tag + '[aria-describedby="' + describedby + '"]';
+                else if (title) selector = tag + '[title="' + title.replace(/"/g, '\\\\"') + '"]';
+                out.push({tag:e.tagName, id, title, aria, text, cls:cls.slice(0, 60), selector,
+                          describedby, tip: tip.trim().slice(0, 60),
+                          rect:[Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)]});
+              });
+              return out.slice(0, %d);
+            }""" % int(max_per_frame)
+            frames = []
+            for frame in page.frames:
+                try:
+                    items = frame.evaluate(js)
+                except Exception:
+                    items = []
+                frames.append({"url": (frame.url or "")[:200], "elements": items})
+            return json.dumps(frames, ensure_ascii=False)[:30000]
+        except Exception as exc:
+            return f"frame 检查失败：{type(exc).__name__}：{str(exc)[:300]}"
+        finally:
+            self._disconnect(p, browser)
+
+    def click_by_tooltip(self, text: str) -> str:
+        """点击 Element UI tooltip 文本匹配的按钮（tooltip id 每次渲染会变，不能缓存 selector）。"""
+        text = str(text or "").strip()
+        if not text:
+            return "click_by_tooltip 需要 text"
+        js = (
+            "(function(){var want=%s;"
+            "var bs=[...document.querySelectorAll('button.el-tooltip,button[aria-describedby]')];"
+            "for(var b of bs){var id=b.getAttribute('aria-describedby');"
+            "var t=id&&document.getElementById(id)?document.getElementById(id).innerText:'';"
+            "if((t||'').indexOf(want)>=0){b.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));"
+            "b.click();var r=b.getBoundingClientRect();"
+            "return JSON.stringify({found:true,tag:b.tagName,x:r.x+r.width/2,y:r.y+r.height/2});}}"
+            "return JSON.stringify({found:false});})()" % json.dumps(text, ensure_ascii=False)
+        )
+        return self.evaluate_js(js, frame_url="*")
+
+    def click_selector(self, selector: str, frame_url: str = "*") -> str:
+        """按 CSS selector 在全部 frame 内点击（用于只有 icon/tooltip 的按钮）。"""
+        selector = str(selector or "").strip()
+        if not selector:
+            return "click_frame 需要 selector"
+        js = (
+            "(function(){var el=document.querySelector(%s);"
+            "if(!el)return JSON.stringify({found:false});"
+            "var target=el.closest('button')||el;"
+            "target.scrollIntoView({block:'center'});"
+            "target.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));"
+            "target.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));"
+            "target.click();var r=target.getBoundingClientRect();"
+            "return JSON.stringify({found:true,tag:target.tagName,x:r.x+r.width/2,y:r.y+r.height/2});"
+            "})()" % json.dumps(selector, ensure_ascii=False)
+        )
+        try:
+            p, browser = self._connect()
+        except Exception as exc:
+            return f"click_frame 不可用：{str(exc)[:200]}"
+        try:
+            page = self._pick_page(browser)
+            if page is None:
+                return "任务页面不可用，请重新观察"
+            last = None
+            for frame in page.frames:
+                try:
+                    result = frame.evaluate(js)
+                except Exception:
+                    continue
+                last = result
+                if isinstance(result, dict) and result.get("found"):
+                    return json.dumps(result, ensure_ascii=False)
+            if "aria-describedby" in selector or "el-tooltip" in selector:
+                fallback = self.click_by_tooltip("在线阅览")
+                if '"found":true' in str(fallback):
+                    return fallback
+            return json.dumps(last or {"found": False}, ensure_ascii=False)
+        finally:
+            self._disconnect(p, browser)
+
+    def evaluate_js(self, js, max_chars=12000, timeout_ms=30000, frame_url=""):
         """在任务浏览器里执行一段 JavaScript（可用 return 返回数据），返回序列化结果。
 
         用于 iLearning 考试自动答题等：读题、注入 JS 点击选项、轮询进度。
@@ -2359,18 +2463,48 @@ class BrowserSession:
             page = self._pick_page(browser)
             if page is None:
                 return "任务页面不可用，请重新观察"
+            frames = [page]
+            if frame_url == "*":
+                frames = list(page.frames)
+            elif frame_url:
+                matched = next((frame for frame in page.frames
+                                if frame_url in (frame.url or "")), None)
+                if matched is None:
+                    return f"未找到包含 {frame_url!r} 的 iframe"
+                frames = [matched]
             cdp = self._cdp(page)
             before = self._identity(page, cdp)
             url = page.url
-            # Playwright 的 Page.evaluate 不接受 timeout 关键字；包装器用
-            # options.timeout_ms 作为 await 超时。这里临时抬高，跑完还原。
             old_timeout = self.options.timeout_ms
             self.options.timeout_ms = max(int(timeout_ms), self.options.timeout_ms)
+            result = None
+            used_page = page
+            fallback = None
             try:
-                result = page.evaluate(f"async () => {{ {js}\n }}")
+                for frame in frames:
+                    try:
+                        candidate = frame.evaluate(f"async () => {{ {js}\n }}")
+                    except Exception:
+                        continue
+                    if frame_url == "*":
+                        marker = str(candidate)
+                        if '"found":true' in marker or candidate is True:
+                            result, used_page = candidate, frame
+                            break
+                        if candidate is not None and not re.search(
+                                r"not\s*found|notfound|no\s+\w+\s+found|undefined",
+                                marker, re.I):
+                            fallback = candidate
+                    else:
+                        result, used_page = candidate, frame
+                        break
+                if result is None:
+                    result = fallback
             finally:
                 self.options.timeout_ms = old_timeout
-            if before != self._identity(page, cdp) or page.url != url:
+            if result is None:
+                return "未在所有 frame 中找到可执行目标"
+            if used_page is page and (before != self._identity(page, cdp) or page.url != url):
                 self.invalidate()
                 return "JS 执行期间页面发生导航，请重新观察"
             if result is None:
