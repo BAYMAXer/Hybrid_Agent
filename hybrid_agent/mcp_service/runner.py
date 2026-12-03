@@ -176,6 +176,12 @@ class GuiAgentRunner:
         event_path = runs_dir() / run_id / "events.jsonl"
         max_steps = record.max_steps or settings.max_steps
         instruction = strip_close_browser(record.instruction)
+        if record.output_dir:
+            # 清单里 011–016 的 prompt 仍指向旧编号 output；按本次任务的
+            # output_dir 统一改写，避免 Agent 下载到旧目录导致验收失败。
+            instruction = re.sub(
+                r"[A-Za-z]:\\[^，。\n]*?samples\\browser-\d+\\output",
+                lambda _m: record.output_dir, instruction)
         if record.expected_files:
             names = [Path(path).name for path in record.expected_files]
             if not all(name in instruction for name in names):
