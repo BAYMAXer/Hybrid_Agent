@@ -43,7 +43,34 @@ def expected_names(case) -> list[str]:
     return names
 
 
-def run_case(case, *, max_steps: int, wait_s: int, settings: str, runner: str = "python") -> dict:
+def prepare_job_home(slot: int, base_home: Path) -> Path:
+    """并发 slot 的隔离 home：复制 settings.json、播种 chrome-profile（登录态）。"""
+    home = base_home / f"job{slot + 1}"
+    home.mkdir(parents=True, exist_ok=True)
+    settings_src = base_home / "settings.json"
+    settings_dst = home / "settings.json"
+    if settings_src.is_file() and not settings_dst.is_file():
+        shutil.copyfile(settings_src, settings_dst)
+    # 共享物理机身份：否则每个 job 生成新 machine_id，看板出现重复机器。
+    machine_src = base_home / "machine.json"
+    if machine_src.is_file() and not (home / "machine.json").is_file():
+        shutil.copyfile(machine_src, home / "machine.json")
+    profile_src = base_home / "chrome-profile"
+    profile_dst = home / "chrome-profile"
+    if profile_src.is_dir() and not profile_dst.is_dir():
+        def ignore(path, names):
+            return {n for n in names if n in {
+                "lockfile", "SingletonLock", "SingletonSocket", "SingletonCookie",
+                "LOCK", "LOG", "LOG.old", "MANIFEST-000001", "000003.log"}}
+        try:
+            shutil.copytree(profile_src, profile_dst, ignore=ignore)
+        except OSError:
+            pass  # SSO 自动登录兜底
+    return home
+
+
+def run_case(case, *, max_steps: int, wait_s: int, settings: str, runner: str = "python",
+             env_extra: dict | None = None) -> dict:
     case_id = case["用例编号"]
     work = OUT_ROOT / case_id
     output = work / "output"
@@ -70,9 +97,15 @@ def run_case(case, *, max_steps: int, wait_s: int, settings: str, runner: str = 
     started = time.time()
     print(f"\n===== {case_id} {case['用例名称']} =====", flush=True)
     print(instruction, flush=True)
+    spawn_env = os.environ.copy()
+    # 并行由 run_cases --jobs 自己管理；子进程内部禁止再套 WorkerPool
+    # （否则 --task 读到生产 settings 的 workers>1 会嵌套派发）。
+    spawn_env["GUI_AGENT_WORKERS"] = "1"
+    if env_extra:
+        spawn_env.update({str(k): str(v) for k, v in env_extra.items()})
     proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace",
-                            cwd=str(ROOT), bufsize=1)
+                            cwd=str(ROOT), bufsize=1, env=spawn_env)
     error_lines: list[str] = []
 
     def pump():
@@ -138,6 +171,8 @@ def main() -> int:
     parser.add_argument("--wait", type=int, default=900)
     parser.add_argument("--runner", choices=("python", "exe"), default="python",
                         help="python=直接用源码跑（快，推荐验证）；exe=用打包后的程序")
+    parser.add_argument("--jobs", type=int, default=1,
+                        help="并发数：>1 时每任务独立 home/浏览器端口并行执行")
     parser.add_argument("--settings", default=os.path.join(
         os.environ.get("LOCALAPPDATA", ""), "GuiAgent", "settings.json"))
     args = parser.parse_args()
@@ -155,17 +190,50 @@ def main() -> int:
 
     summaries = []
     OUT_ROOT.mkdir(exist_ok=True)
-    for case in selected:
-        try:
-            summary = run_case(case, max_steps=args.max_steps, wait_s=args.wait,
-                               settings=args.settings, runner=args.runner)
-        except Exception as exc:  # noqa: BLE001  单条异常不能中断整批
-            summary = {"case": case.get("用例编号"), "name": case.get("用例名称"),
-                       "error": f"{type(exc).__name__}: {exc}"}
-            print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
-        summaries.append(summary)
-        (OUT_ROOT / "summary.json").write_text(
-            json.dumps(summaries, ensure_ascii=False, indent=2), encoding="utf-8")
+    if args.jobs > 1:
+        # 并发：每 slot 独立 home/浏览器端口（与 MCP WorkerPool 同构）。
+        base_home = Path(os.environ.get("GUI_AGENT_HOME") or
+                         os.path.join(os.environ.get("LOCALAPPDATA", ""), "GuiAgent"))
+        base_port = int(os.environ.get("GUI_AGENT_BROWSER_PORT") or 9340)
+        job_homes = [prepare_job_home(i, base_home) for i in range(args.jobs)]
+        slot_lock = threading.Lock()
+        free_slots = list(range(args.jobs))
+        summary_lock = threading.Lock()
+
+        def run_parallel(case):
+            with slot_lock:
+                slot = free_slots.pop(0) if free_slots else 0
+            try:
+                return run_case(case, max_steps=args.max_steps, wait_s=args.wait,
+                                settings=args.settings, runner=args.runner,
+                                env_extra={"GUI_AGENT_HOME": str(job_homes[slot]),
+                                           "GUI_AGENT_BROWSER_PORT": str(base_port + slot)})
+            except Exception as exc:  # noqa: BLE001
+                return {"case": case.get("用例编号"), "name": case.get("用例名称"),
+                        "error": f"{type(exc).__name__}: {exc}"}
+            finally:
+                with slot_lock:
+                    free_slots.append(slot)
+
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            for summary in pool.map(run_parallel, selected):
+                with summary_lock:
+                    summaries.append(summary)
+                    (OUT_ROOT / "summary.json").write_text(
+                        json.dumps(summaries, ensure_ascii=False, indent=2), encoding="utf-8")
+    else:
+        for case in selected:
+            try:
+                summary = run_case(case, max_steps=args.max_steps, wait_s=args.wait,
+                                   settings=args.settings, runner=args.runner)
+            except Exception as exc:  # noqa: BLE001  单条异常不能中断整批
+                summary = {"case": case.get("用例编号"), "name": case.get("用例名称"),
+                           "error": f"{type(exc).__name__}: {exc}"}
+                print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
+            summaries.append(summary)
+            (OUT_ROOT / "summary.json").write_text(
+                json.dumps(summaries, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0 if all(s.get("success") for s in summaries) else 1
 
 

@@ -72,6 +72,10 @@ class WorkerPool:
             target_settings = home / "settings.json"
             if source_settings.is_file() and not target_settings.is_file():
                 shutil.copyfile(source_settings, target_settings)
+            # 共享物理机身份：否则每个 worker 生成新 machine_id，看板出现重复机器。
+            source_machine = self.settings.data_dir / "machine.json"
+            if source_machine.is_file() and not (home / "machine.json").is_file():
+                shutil.copyfile(source_machine, home / "machine.json")
             profile = home / "chrome-profile"
             if source_profile.is_dir() and not profile.is_dir():
                 _seed_profile(source_profile, profile)
