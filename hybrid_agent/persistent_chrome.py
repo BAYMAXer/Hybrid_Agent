@@ -156,7 +156,10 @@ def ensure_persistent_chrome(port, chrome_path, *, profile_dir=None, platform=No
         '--no-default-browser-check',
         '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
         '--disable-background-timer-throttling',
-        '--disable-features=CalculateNativeWinOcclusion'],
+        '--disable-features=CalculateNativeWinOcclusion',
+        '--start-maximized',
+        '--window-size=1920,1200',
+        '--window-position=0,0'],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL, **({'start_new_session': True} if platform != 'windows' else {}))
     _LAUNCHES[(profile, port)] = {'pid': proc.pid, 'owner_id': _marker(profile)['owner_id'], 'platform': platform}
@@ -166,6 +169,11 @@ def ensure_persistent_chrome(port, chrome_path, *, profile_dir=None, platform=No
             if proc.poll() is not None:
                 break
             if _cdp_ready(port) and _endpoint_owned(platform, profile, port):
+                try:
+                    from .window_utils import maximize_process_windows
+                    maximize_process_windows(proc.pid)
+                except Exception:
+                    pass
                 return True, profile
         raise RuntimeError('固定任务浏览器未建立可确认的 CDP 连接')
     except BaseException:

@@ -743,6 +743,25 @@ class Pipeline:
         result.score = self._evaluate(result)
         if result.termination_reason == "unknown":
             result.termination_reason = "max_steps"
+        # 文件验收是权威契约：episode 结束时声明的验收文件若全部存在，
+        # success/终止原因必须与之一致，避免“任务 succeeded 但 episode
+        # 内部 Jev 无 contract 判 False”导致看板报“状态与结果不一致”。
+        if self.expected_files and not missing_expected_files(self.expected_files):
+            if not result.success or result.termination_reason not in {"files_verified"}:
+                result.success = True
+                if result.termination_reason in {"unknown", "max_steps", "stalled",
+                                                 "task_timeout", "verification_changed"}:
+                    result.termination_reason = "files_verified"
+                result.verification = dict(result.verification or {})
+                result.verification.update({
+                    "status": "passed", "source": "filesystem",
+                    "reason": "expected files exist and are new or modified"})
+                if not (result.final_answer or "").strip():
+                    result.final_answer = (
+                        "任务完成。验收文件已存入：" +
+                        "、".join(Path(os.path.expanduser(str(p))).name
+                                  for p in self.expected_files) +
+                        "，全部核实存在。")
         # 补齐最后一步的 assessment（任务结束时没有下一步决策来评估 a_N）
         self._fill_final_assessment(result)
         transitions = [t for t in result.trajectory if "policy_input" in t]

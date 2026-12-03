@@ -21,3 +21,9 @@ cases.json
 samples/browser-*/
 samples/summary*.json
 mcp-stdio.json
+# 参考轨迹与本地调试产物，不入库
+GTS-Network-Agent-logs*/
+GDE Mate.mhtml
+_shots/
+_backup_*/
+*.log

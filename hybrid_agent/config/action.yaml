@@ -116,8 +116,8 @@ actions:
     resolve: none
 
   click_frame:
-    params: [selector]
-    description: "在指定 frame（frame_url，默认 * 全部 frame）内按 CSS selector 点击元素。用于只有 icon/tooltip 的按钮：先用 inspect_frames 拿到 selector，例如 button[aria-describedby=el-tooltip-4332] 或 #tree_export，再 click_frame 精确点击，不要猜坐标"
+    params: []
+    description: "在 iframe 内点击。可用 selector（CSS，如 i.el-icon-search 或 #tree_export），或 text（按可见文字/tooltip 文本查找）。默认遍历所有 frame；点击走 DOM click，可绕过透明遮挡层"
     kind: browser
     resolve: none
 

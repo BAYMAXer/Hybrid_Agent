@@ -244,11 +244,19 @@ def ensure_chrome(port: int, chrome_path: str, *, pdf_downloads=False):
             "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
             "--disable-background-timer-throttling",
             "--disable-features=CalculateNativeWinOcclusion",
+            "--start-maximized",
+            "--window-size=1920,1200",
+            "--window-position=0,0",
             "--lang=en-US", "--accept-lang=en-US,en",
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(30):
             time.sleep(0.5)
             if _cdp_ready(port) and _owned_endpoint_pids(port, user_data_dir):
+                try:
+                    from hybrid_agent.window_utils import maximize_process_windows
+                    maximize_process_windows(proc.pid)
+                except Exception:
+                    pass
                 print("[chrome] 专用 Chrome 已就绪；任务窗口由隔离上下文创建")
                 return True, user_data_dir
         raise RuntimeError(f"端口 {port} 的专用 Chrome 未就绪或无法确认进程归属，已停止本次启动。")
