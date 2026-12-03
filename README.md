@@ -20,6 +20,18 @@
 当前分支：`dev_exe`。
 当前代码提交：以 `git log -1` 为准。
 
+### 核心能力（2026-12 全量验证）
+
+- **16 条浏览器用例 16/16 纯 Agent 通过**（3ms/wiki/DTS/稼先/DBox/iBUY/GDEMate/CloudTest，
+  覆盖附件下载、多格式导出、iframe 嵌套、遮挡层、异步导出、批量下载）；
+- **跨 iframe 操作**：`inspect_frames` 列出所有 frame 的可点击元素（含 tooltip/selector），
+  `click_frame` 在任意 frame 内 trusted click + DOM 兜底 + 点击后状态校验；
+- **文件验收契约**：任务声明 `expected_files` 后，文件存在性是权威判定；
+  全部落盘立即自动结束（不拖预算），结局/状态/书面结果三处一致；
+- **权威书面结果**：每个任务返回“任务完成。验收文件已存入：xxx（N 字节），保存目录：...”，
+  MCP 返回与看板展示一致，不依赖模型散文；
+- **效率报告**：`samples/make_report.py` 一键生成 Excel（步数/耗时/输入输出 tokens/基线对比）。
+
 ### 当前运行形态（本机）
 
 ```text
@@ -28,12 +40,15 @@ MCP 客户端（其他 Agent）
         ▼
 gui-agent.exe --serve（常驻，单任务串行）
         ├─ hybrid_agent 引擎
-        ├─ Chrome persistent profile
+        │    ├─ 规划 → 决策（/v1/messages）→ 定位（UI-Venus-2-9B）→ 执行 → Jev 核查
+        │    └─ inspect_frames / click_frame / run_browser_js / cli …
+        ├─ Chrome persistent profile（1920×1200 全屏，--start-maximized）
         │    %LOCALAPPDATA%\GuiAgent\chrome-profile
         └─ 云模型：决策 / 定位 / Jev 核查
                  │
                  ▼
-        日志服务 10.170.31.148:8003（SQLite + 截图 + 查看页）
+        日志网关 apigw-dgg-b0.huawei.com/api/GUIAgent（ingest/images）
+                 └─ 看板 http://10.170.31.148:8003/dashboard
 ```
 
 ---
@@ -275,50 +290,149 @@ gui_agent/
 
 ---
 
-## 5. 构建与安装
+## 5. 构建、封装与发布（完整细节流程）
 
-### 5.1 构建 exe
+这一节讲清楚：从源码到一台新机器上可用的常驻服务，每一步做什么、产物是什么、怎么验证。
+
+### 5.1 流程总览
+
+```text
+① 环境准备 → ② 依赖安装 → ③ 单元测试 → ④ PyInstaller 打包
+→ ⑤ 产物自检 → ⑥ 安装到 %LOCALAPPDATA%\GuiAgent\app
+→ ⑦ 开机自启 + 启动 → ⑧ 服务健康验证 → ⑨ MCP 冒烟
+→ ⑩ 打 zip 分发包 → ⑪ git 提交推送
+```
+
+### 5.2 ① 环境准备
+
+- Windows 10/11 x64，Python 3.11（`python --version` 确认）；
+- 本机 Chrome（CDP 自动拉起，路径自动探测 `C:\Program Files\Google\Chrome\Application\chrome.exe`）；
+- 能访问云端模型端点（决策 `/v1/messages`、定位 `UI-Venus-2-9B`、核查 `d3-flash`）。
+
+### 5.3 ② 依赖安装
 
 ```powershell
 python -m pip install -r hybrid_agent\requirements-windows.txt
 python -m pip install "pyinstaller>=6.10"
+```
+
+关键依赖：`playwright`（浏览器驱动）、`mcp`（MCP 服务）、`uvicorn`（HTTP 常驻）、
+`httpx`、`pyautogui`（桌面输入）、`openpyxl`（效率报告）。
+
+### 5.4 ③ 单元测试（打包前必须全绿）
+
+```powershell
+python -m pytest tests -q
+```
+
+当前 57 个测试，全部通过才继续。改了 `hybrid_agent/**` 后必须重跑。
+
+### 5.5 ④ PyInstaller 打包
+
+```powershell
 python -m PyInstaller --noconfirm --clean packaging\gui_agent.spec
 ```
 
-产物：
+`gui_agent.spec` 关键点（改打包内容只改这个文件）：
 
-```text
-dist\gui-agent\gui-agent.exe
-```
+- **入口**：`packaging/entrypoint.py` → `gui-agent.exe`（支持 `--serve/--status/--task/--stdio`）；
+- **onedir 模式**：产物是 `dist\gui-agent\gui-agent.exe + _internal\`（约 2200 个文件），
+  不做单文件（Playwright driver 是目录树，单文件会解压到临时目录、启动慢且易被杀软误报）；
+- **数据文件**：`hybrid_agent/VERSION`、`config/action.yaml`（动作注册表）、
+  `config/skills.yaml`、`config/model_presets.yaml`、`completion_example.json`；
+- **Playwright 全量收集**：`collect_all("playwright")` 把 driver（node.exe + 浏览器驱动 JS）
+  打进 `_internal`，离线可用；
+- **hiddenimports**：uvicorn 各协议实现、websockets/wsproto/h11、mcp 全模块（除 CLI）、
+  pyautogui 家族——这些都是运行时动态 import，PyInstaller 静态分析看不到；
+- **excludes**：显式排除 matplotlib/pandas/numpy/torch 等大件，控制体积。
 
-分发包：
+### 5.6 ⑤ 产物自检
 
 ```powershell
-Compress-Archive -Path .\dist\gui-agent -DestinationPath .\dist\gui-agent-1.0.0-win64.zip
+dist\gui-agent\gui-agent.exe --version
 ```
 
-### 5.2 安装到本机
+能打印版本即入口/依赖收集完整。
+
+### 5.7 ⑥ 安装
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging\install.ps1 -Port 8791 -Start
 ```
 
-安装脚本会：
+安装脚本做五件事：停旧进程 → 复制到 `%LOCALAPPDATA%\GuiAgent\app` →
+首次生成 `settings.json`（模型端点/网关 token/端口）→ 写 HKCU 开机自启
+（`gui-agent-launch.vbs`）→ 启动并自检。
 
-1. 停旧进程；
-2. 复制到 `%LOCALAPPDATA%\GuiAgent\app`；
-3. 首次安装生成 `settings.json`；
-4. 写 HKCU 开机自启（`gui-agent-launch.vbs`）；
-5. `-Start` 启动并自检。
-
-如果安装脚本在自检阶段卡住，可手动：
+手动等价（自检卡住时）：
 
 ```powershell
+Get-Process gui-agent -ErrorAction SilentlyContinue | Stop-Process -Force
 xcopy dist\gui-agent "$env:LOCALAPPDATA\GuiAgent\app" /E /I /Y
-wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 ```
 
-### 5.3 卸载
+**验证安装的就是刚构建的**（hash 必须一致）：
+
+```powershell
+Get-FileHash dist\gui-agent\gui-agent.exe, "$env:LOCALAPPDATA\GuiAgent\app\gui-agent.exe"
+```
+
+### 5.8 ⑦ 启动
+
+```powershell
+# 后台/开机自启（隐藏窗口）
+wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
+
+# 前台调试（能看日志）
+& "$env:LOCALAPPDATA\GuiAgent\app\gui-agent.exe" --serve --port 8791 --log-level INFO
+```
+
+### 5.9 ⑧ 服务健康验证
+
+```powershell
+Invoke-WebRequest http://127.0.0.1:8791/health -UseBasicParsing
+```
+
+确认 `ok=true`、`version=1.0.0`、`queue.queue_depth=0`、`config.ready=true`、
+`config.max_steps`（当前默认 40，长任务调用时可传 `max_steps=70` 覆盖）。
+
+### 5.10 ⑨ MCP 冒烟（一条真实任务）
+
+```powershell
+$env:NO_PROXY='127.0.0.1,localhost'
+python samples\mcp_answer_probe.py
+```
+
+预期返回：`STATUS: succeeded` + `ANSWER: 任务完成。验收文件已存入：...`。
+同时看板（`http://10.170.31.148:8003/dashboard`）应出现该任务且 `issues` 为空。
+
+### 5.11 ⑩ 打 zip 分发包
+
+```powershell
+Compress-Archive -Path .\dist\gui-agent -DestinationPath .\dist\gui-agent-1.0.0-win64.zip
+```
+
+### 5.12 ⑪ 提交推送
+
+```powershell
+git add -A
+git commit -m "release: <说明>"
+git push origin dev_exe
+```
+
+### 5.13 数据目录（安装后都在这里）
+
+```text
+%LOCALAPPDATA%\GuiAgent\
+    app\                    程序（gui-agent.exe + _internal）
+    settings.json           配置（模型端点、网关 token、端口、max_steps）
+    machine.json            机器身份（日志上报用）
+    chrome-profile\         Chrome 固定配置（登录态保留，勿删）
+    runs\<run_id>\          每任务事件流 events.jsonl + 截图 assets\
+    gui-agent-launch.vbs    开机自启脚本
+```
+
+### 5.14 卸载
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData
@@ -546,19 +660,35 @@ python samples\run_cases.py $ids --runner python --max-steps 18 --wait 420
 
 这样生产 MCP 用 9333，测试用 9340，互不抢 profile。
 
-### 8.4 样例与当前已知结果
+### 8.4 全量回归（16 条，2026-12-03 实测 16/16）
 
-| 用例 | 结果 | 说明 |
-|---|---|---|
-| browser-018 iBuy 多 PO | ✅ | 导出浮层修复后 10 步 / 232s |
-| browser-017 iBuy 单 PO | ✅ | 修复后成功 |
-| browser-023 ePLUS 单行 | ✅ | 跳过前已跑通 |
-| browser-008 稼先 4 附件 | ✅ | 4/4，直接落 output |
-| browser-028 / 027 MetaERP | ⏭ 权限 | 零信任登录/页面不可观察 |
-| browser-024 / 022 ePlus | ⏭ 权限 | ePlus 域名无权限 |
-| browser-021 / 020 / 019 eISDP | ⏭ 权限 | eISDP 无权限 |
-| browser-025 / 026 ESDP | ⏱ 超时 | 420s 内未完成导出/下载 |
-| browser-016～001 | 继续验证 | 见 `samples/summary.json` |
+```powershell
+# Python 直跑（测试 home + 9340 端口，与生产隔离）
+$env:GUI_AGENT_HOME="D:\gui_agent_test_home"; $env:GUI_AGENT_BROWSER_PORT="9340"
+python samples\run_cases.py --all --runner python --max-steps 70 --wait 1300
+
+# 模拟用户：全部走常驻 MCP（生产 exe，127.0.0.1:8791）
+$env:NO_PROXY='127.0.0.1,localhost'
+python samples\mcp_run_cases.py
+
+# 生成效率 Excel（步数/耗时/输入输出 tokens/基线对比）
+python samples\make_report.py
+```
+
+当前结果（纯 Agent，无确定性脚本）：
+
+| 用例 | 场景 | 结果 | 步数 |
+|---|---|---|---|
+| 001–005 | 3ms 附件 / wiki 导出 md/word/pdf | ✅ | 2–7 |
+| 006–007 | DTS 问题单导出 / 高级导出 | ✅ | 9–14 |
+| 008 | 稼先 4 附件批量下载 | ✅ | 4–5 |
+| 009–010 | DBox 单/多文档（含解压） | ✅ | 5–15 |
+| 011–014 | iBUY PO 查询 / 验收报告 | ✅ | 10–16 |
+| 015 | GDEMate 测试策略导出（iframe+遮挡层） | ✅ | 15–18 |
+| 016 | CloudTest 测试用例导出 | ✅ | 29 |
+
+效率报告：`samples/browser用户用例效率报告.xlsx`（每条步数/耗时/输入输出 tokens/
+模型调用次数/基线对比，汇总行含平均步数、平均耗时、总 tokens）。
 
 ### 8.5 加一条新用例
 

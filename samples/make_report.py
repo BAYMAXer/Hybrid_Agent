@@ -70,7 +70,7 @@ def token_stats(run_dir):
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out", default=str(ROOT / "samples" / "browser用例效率报告.xlsx"))
+    parser.add_argument("--out", default=str(ROOT / "samples" / "browser用户用例效率报告.xlsx"))
     args = parser.parse_args()
 
     cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
@@ -125,6 +125,12 @@ def main() -> int:
             except ValueError:
                 summary = {}
         stats = stats_for(case.get("任务提示词（prompt.txt）", ""))
+        # MCP 批量跑（mcp_run_cases.py）把 token 统计直接写进 summary.json，优先使用。
+        if summary.get("input_tokens") or summary.get("model_calls"):
+            stats = {"input_tokens": int(summary.get("input_tokens") or 0),
+                     "output_tokens": int(summary.get("output_tokens") or 0),
+                     "calls": int(summary.get("model_calls") or 0),
+                     "model": summary.get("model") or ""}
         rows.append({
             "case": case_id,
             "name": case.get("用例名称", ""),
