@@ -73,8 +73,12 @@ class WorkerPool:
             if source_settings.is_file() and not target_settings.is_file():
                 shutil.copyfile(source_settings, target_settings)
             # 共享物理机身份：否则每个 worker 生成新 machine_id，看板出现重复机器。
+            # 注意强制覆盖而不是“不存在才复制”：旧版本 worker home 里可能已残留
+            # 各自生成的错误身份，条件复制会让错误 ID 永远得不到纠正。
+            # 主 home 尚无 machine.json（全新安装）时跳过，由
+            # remote_logs.machine_identity 的规范位置回退兜底。
             source_machine = self.settings.data_dir / "machine.json"
-            if source_machine.is_file() and not (home / "machine.json").is_file():
+            if source_machine.is_file():
                 shutil.copyfile(source_machine, home / "machine.json")
             profile = home / "chrome-profile"
             if source_profile.is_dir() and not profile.is_dir():

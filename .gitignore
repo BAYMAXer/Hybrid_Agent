@@ -27,3 +27,6 @@ GDE Mate.mhtml
 _shots/
 _backup_*/
 *.log
+
+# Office ???????
+~$*

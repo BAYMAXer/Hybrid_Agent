@@ -52,8 +52,10 @@ def prepare_job_home(slot: int, base_home: Path) -> Path:
     if settings_src.is_file() and not settings_dst.is_file():
         shutil.copyfile(settings_src, settings_dst)
     # 共享物理机身份：否则每个 job 生成新 machine_id，看板出现重复机器。
+    # 强制覆盖（与 MCP WorkerPool 一致）：旧 job home 里残留的错误身份要被纠正；
+    # base home 没有 machine.json 时跳过，由 machine_identity 规范位置回退兜底。
     machine_src = base_home / "machine.json"
-    if machine_src.is_file() and not (home / "machine.json").is_file():
+    if machine_src.is_file():
         shutil.copyfile(machine_src, home / "machine.json")
     profile_src = base_home / "chrome-profile"
     profile_dst = home / "chrome-profile"

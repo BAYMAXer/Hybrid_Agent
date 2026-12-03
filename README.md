@@ -279,7 +279,8 @@ MCP 服务（常驻 exe）
 - **浏览器动作全走 CDP**（Input.dispatchMouseEvent），不占用物理鼠标/键盘，
   多个 Chrome 实例并行互不干扰（窗口重叠不影响，截图是每页独立 CDP 捕获）。
 - **slot 预热**：服务启动时为每个 worker 准备 home——复制 `settings.json`、
-  `machine.json`（共享物理机身份，看板不会出现重复机器）、
+  **强制同步** `machine.json`（共享物理机身份，看板不会出现重复机器；
+  覆盖式同步可纠正旧版本残留的错误身份）、
   播种 `chrome-profile`（保留 W3 登录态；被锁文件跳过，SSO 自动登录兜底）。
 - **进度/取消**：子进程 stdout 输出 JSON 行（`{"progress":...}` / `{"result":...}`），
   父进程转发给 TaskManager；取消时 terminate 子进程。
@@ -979,6 +980,7 @@ systemctl start gui-agent-logs
 | 结果文案为空/与事实矛盾 | 文件验收生成权威书面结果，MCP 与看板一致 |
 | 看板报“状态与结果不一致” | episode 结局与文件验收对齐（success/termination/verification） |
 | 看板出现重复机器 | worker/job home 复制 `machine.json`，共享物理机身份 |
+| 并发后看板仍出现重复机器（w1/w2/job 各自新 ID） | `machine_identity` 回退规范位置 `%LOCALAPPDATA%\GuiAgent\machine.json` + 并发先到先得；pool/run_cases 改为强制同步（自愈旧错数据）；服务端已合并历史重复行 |
 | worker 子进程连不上决策模型（SSL） | worker_main 启动时注入企业 CA（与主进程一致） |
 | `--task` 模式嵌套派发 | run_cases 子进程强制 `GUI_AGENT_WORKERS=1`，并行只在 runner 层 |
 

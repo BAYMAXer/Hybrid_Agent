@@ -57,34 +57,105 @@ def _version() -> str:
         return "0.2.0"
 
 
-def machine_identity(data_dir: Path) -> MachineIdentity:
-    """每个安装一份稳定 machine_id，重启/升级后不变。"""
-    path = Path(data_dir) / "machine.json"
-    if path.is_file():
+def _canonical_machine_path() -> Optional[Path]:
+    """同一物理机的规范身份位置：``%LOCALAPPDATA%\\GuiAgent\\machine.json``。
+
+    ``GUI_AGENT_HOME`` 会被并发 worker / 测试隔离到任意目录；机器身份必须跟随
+    物理机而不是数据目录，否则看板会出现同一台机器的多个分身。
+    """
+    base = os.environ.get("LOCALAPPDATA") or ""
+    if not base:
+        return None
+    return Path(base) / "GuiAgent" / "machine.json"
+
+
+def _load_identity(path: Path) -> Optional[MachineIdentity]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(data, dict) and data.get("machine_id")):
+        return None
+    return MachineIdentity(**{key: str(data.get(key, ""))
+                              for key in ("machine_id", "name", "user", "os", "version")})
+
+
+def _save_identity(path: Path, identity: MachineIdentity) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(asdict(identity), ensure_ascii=False, indent=2),
+                         encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _create_identity_first_win(path: Path,
+                               identity: MachineIdentity) -> Optional[MachineIdentity]:
+    """并发安全地创建身份文件：先到先得，后到者读先到者的内容。
+
+    用硬链接做原子“已存在即失败”，避免两个并发 worker 同时冷启动时
+    各自生成不同 machine_id（这正是看板出现重复机器的根因）。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name("%s.new-%s" % (path.name, uuid.uuid4().hex))
+    temporary.write_text(json.dumps(asdict(identity), ensure_ascii=False, indent=2),
+                         encoding="utf-8")
+    try:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("machine_id"):
-                identity = MachineIdentity(**{key: str(data.get(key, ""))
-                                              for key in ("machine_id", "name", "user", "os", "version")})
-                # 升级 exe 后版本号跟着更新，machine_id 保持不变。
-                identity.version = _version()
-                path.write_text(json.dumps(asdict(identity), ensure_ascii=False, indent=2),
-                                encoding="utf-8")
-                return identity
-        except (OSError, ValueError, TypeError):
+            os.link(temporary, path)  # path 已存在 → FileExistsError → 用先到者的
+        except FileExistsError:
             pass
-    identity = MachineIdentity(
+        except OSError:
+            # 文件系统不支持硬链接时尽力覆盖（Windows NTFS 正常不会走到这里）
+            os.replace(temporary, path)
+    finally:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+    return _load_identity(path)
+
+
+def machine_identity(data_dir: Path) -> MachineIdentity:
+    """返回本物理机的稳定身份；重启/升级/并发隔离 home 后都不变。
+
+    查找顺序：
+
+    1. ``<data_dir>/machine.json``：本 home 已有身份（默认安装即规范位置）；
+    2. 规范位置 ``%LOCALAPPDATA%\\GuiAgent\\machine.json``：worker/测试 home
+       未播种身份时回退，与物理机共享同一身份；
+    3. 都没有 → 在规范位置新建（并发时先到先得）；规范位置不可用
+       （无 LOCALAPPDATA）才落到 ``<data_dir>``。
+    """
+    path = Path(data_dir) / "machine.json"
+    identity = _load_identity(path)
+    if identity is not None:
+        # 升级 exe 后版本号跟着更新，machine_id 保持不变。
+        identity.version = _version()
+        _save_identity(path, identity)
+        return identity
+    canonical = _canonical_machine_path()
+    if canonical is not None and canonical != path:
+        identity = _load_identity(canonical)
+        if identity is not None:
+            identity.version = _version()
+            _save_identity(canonical, identity)
+            return identity
+    fresh = MachineIdentity(
         machine_id=uuid.uuid4().hex,
         name=socket.gethostname() or "unknown",
         user=os.environ.get("USERNAME") or os.environ.get("USER") or "",
         os="%s %s" % (platform.system(), platform.release()),
         version=_version(),
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(asdict(identity), ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(temporary, path)
-    return identity
+    if canonical is not None:
+        winner = _create_identity_first_win(canonical, fresh)
+        if winner is None:
+            # 规范位置存在但内容损坏：自愈覆盖，避免各 home 各自为政。
+            _save_identity(canonical, fresh)
+            winner = fresh
+        return winner
+    _save_identity(path, fresh)
+    return fresh
 
 
 class RemoteLogUploader:
