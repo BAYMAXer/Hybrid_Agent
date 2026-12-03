@@ -66,10 +66,11 @@ class TaskRecord:
 
 
 class TaskManager:
-    """单 worker 串行队列；submit 立即返回，wait 只等待指定任务。"""
+    """任务队列；worker_count=1 时单 worker 串行，>1 时并发执行。"""
 
     def __init__(self, run_fn: Callable[[TaskRecord, threading.Event, Callable[[Dict[str, Any]], None]], Dict[str, Any]],
-                 *, max_records: int = 100, name: str = "gui-agent"):
+                 *, max_records: int = 100, name: str = "gui-agent",
+                 worker_count: int = 1):
         self._run = run_fn
         self._max_records = max(100, int(max_records))
         self._lock = threading.Lock()
@@ -77,10 +78,13 @@ class TaskManager:
         self._cancel: Dict[str, threading.Event] = {}
         self._done: Dict[str, threading.Event] = {}
         self._queue: "queue.Queue[Optional[str]]" = queue.Queue()
-        self._current: Optional[str] = None
+        self._running: Dict[str, str] = {}  # task_id -> worker name
         self._stopping = threading.Event()
-        self._worker = threading.Thread(target=self._loop, name=f"{name}-worker", daemon=True)
-        self._worker.start()
+        self._workers = [threading.Thread(target=self._loop, name=f"{name}-worker-{i + 1}",
+                                          kwargs={"worker_name": f"w{i + 1}"}, daemon=True)
+                         for i in range(max(1, int(worker_count)))]
+        for worker in self._workers:
+            worker.start()
 
     # ---- 对外 API -------------------------------------------------------
     def submit(self, instruction: str, max_steps: int = 0,
@@ -167,19 +171,24 @@ class TaskManager:
 
     def status(self) -> Dict[str, Any]:
         with self._lock:
-            current = self._records.get(self._current) if self._current else None
+            running = [self._records[tid] for tid in self._running
+                       if (rec := self._records.get(tid)) is not None]
             queued = sum(1 for r in self._records.values() if r.status == "queued")
             return {
                 "queue_depth": queued,
-                "running_task": None if current is None else current.to_dict(),
+                "running_task": running[0].to_dict() if running else None,
+                "running_tasks": [r.to_dict() for r in running],
+                "workers": len(self._workers),
                 "tasks": len(self._records),
-                "worker_alive": self._worker.is_alive(),
+                "worker_alive": all(w.is_alive() for w in self._workers),
             }
 
     def shutdown(self, timeout: float = 5.0) -> None:
         self._stopping.set()
-        self._queue.put(None)
-        self._worker.join(timeout=timeout)
+        for _ in self._workers:
+            self._queue.put(None)
+        for worker in self._workers:
+            worker.join(timeout=timeout)
 
     # ---- 内部 -----------------------------------------------------------
     def _progress(self, task_id: str, payload: Dict[str, Any]) -> None:
@@ -188,7 +197,7 @@ class TaskManager:
             if record is not None and not record.terminal:
                 record.progress.update(payload)
 
-    def _loop(self) -> None:
+    def _loop(self, worker_name: str = "w1") -> None:
         while not self._stopping.is_set():
             try:
                 task_id = self._queue.get(timeout=0.5)
@@ -203,7 +212,7 @@ class TaskManager:
                     continue
                 record.status = "running"
                 record.started_at = time.time()
-                self._current = task_id
+                self._running[task_id] = worker_name
                 cancel = self._cancel[task_id]
             try:
                 result = self._run(record, cancel, lambda payload: self._progress(task_id, payload))
@@ -234,13 +243,12 @@ class TaskManager:
                 with self._lock:
                     if record.finished_at is None:
                         record.finished_at = time.time()
-                    self._current = None
+                    self._running.pop(task_id, None)
                     self._trim()
                 self._done[task_id].set()
 
     def _trim(self) -> None:
-        terminal = [tid for tid, rec in self._records.items()
-                    if rec.terminal and tid != self._current]
+        terminal = [tid for tid, rec in self._records.items() if rec.terminal]
         while len(self._records) > self._max_records and terminal:
             oldest = terminal.pop(0)
             self._records.pop(oldest, None)

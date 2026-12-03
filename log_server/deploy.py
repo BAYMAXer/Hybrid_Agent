@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """把日志服务部署到中心服务器（开发机使用，依赖 paramiko）。
 
-上传 agent_log_server.py / dashboard.html / viewer.html，备份远端旧文件，重启 systemd 服务并做健康检查。
+上传 agent_log_server.py / dashboard.html，备份远端旧文件，下线旧 viewer.html，
+重启 systemd 服务并做健康检查。
 
     python log_server/deploy.py --host 10.170.31.148 --user root \
         --password "$env:GUI_AGENT_LOG_SSH_PASSWORD"
@@ -19,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from typing import Iterable
 
-LOCAL_FILES = ("agent_log_server.py", "dashboard.html", "viewer.html")
+LOCAL_FILES = ("agent_log_server.py", "dashboard.html")
 
 
 def _connect(host: str, port: int, user: str, password: str):

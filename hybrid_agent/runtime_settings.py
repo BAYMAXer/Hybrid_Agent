@@ -37,6 +37,8 @@ DEFAULT_TASK_TIMEOUT_S = 1800.0
 DEFAULT_MCP_HOST = "127.0.0.1"
 DEFAULT_MCP_PORT = 8791
 DEFAULT_BROWSER_PORT = 9333
+DEFAULT_WORKERS = 1
+DEFAULT_WORKER_BASE_PORT = 9500
 DEFAULT_LOG_URL = "https://apigw-dgg-b0.huawei.com/api/GUIAgent"
 DEFAULT_LOG_TOKEN = "bb04152fb8a42e9aec97a5d099740b986384425f4599379e"
 DEFAULT_LOG_HW_APPKEY = "QgPFBtBtU88m2dzBSfZglg=="
@@ -195,6 +197,8 @@ class RuntimeSettings:
     max_steps: int = DEFAULT_MAX_STEPS
     task_timeout_s: float = DEFAULT_TASK_TIMEOUT_S
     browser_port: int = DEFAULT_BROWSER_PORT
+    workers: int = DEFAULT_WORKERS
+    worker_base_port: int = DEFAULT_WORKER_BASE_PORT
     browser_mode: str = "persistent"
     chrome_path: str = ""
     verify: Any = True
@@ -226,6 +230,7 @@ class RuntimeSettings:
             "max_steps": self.max_steps,
             "task_timeout_s": self.task_timeout_s,
             "browser": {"port": self.browser_port, "mode": self.browser_mode},
+            "workers": {"count": self.workers, "base_port": self.worker_base_port},
             "data_dir": str(self.data_dir),
             "log_upload": {"url": self.log_url, "enabled": not self.log_disabled},
         }
@@ -243,6 +248,10 @@ def load_runtime_settings(env: Optional[Mapping[str, str]] = None) -> RuntimeSet
         values, "GUI_AGENT_TASK_TIMEOUT_S", DEFAULT_TASK_TIMEOUT_S))
     settings.browser_port = int(_optional_number(
         values, "GUI_AGENT_BROWSER_PORT", DEFAULT_BROWSER_PORT))
+    settings.workers = max(1, int(_optional_number(
+        values, "GUI_AGENT_WORKERS", DEFAULT_WORKERS)))
+    settings.worker_base_port = int(_optional_number(
+        values, "GUI_AGENT_WORKER_BASE_PORT", DEFAULT_WORKER_BASE_PORT))
     settings.browser_mode = (_text(values, "GUI_AGENT_BROWSER_MODE", "persistent") or "persistent").lower()
     if settings.browser_mode not in {"persistent", "isolated"}:
         raise ValueError("GUI_AGENT_BROWSER_MODE 只能是 persistent 或 isolated")

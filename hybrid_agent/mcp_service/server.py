@@ -83,7 +83,13 @@ class ServiceBundle:
 def build_service(settings: RuntimeSettings,
                   runner: Optional[GuiAgentRunner] = None) -> ServiceBundle:
     runner = runner or GuiAgentRunner(settings)
-    manager = TaskManager(runner.run)
+    if settings.workers > 1:
+        # 并发模式：每任务一个隔离子进程（独立 home/浏览器端口/profile）。
+        from .pool import WorkerPool
+        pool = WorkerPool(settings)
+        manager = TaskManager(pool.run, worker_count=settings.workers)
+    else:
+        manager = TaskManager(runner.run)
 
     def resolve_steps(max_steps: int) -> int:
         if type(max_steps) is not int or max_steps < 0:

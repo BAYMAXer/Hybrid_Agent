@@ -287,6 +287,22 @@
   .banner b{color:#fff;font-weight:600}
   .banner .svg{margin-top:2px}
 
+  /* 最终结果卡片：框架按文件验收生成的权威书面结论 */
+  .result-card{margin:12px 0 4px;padding:14px 16px;border-radius:12px;
+    background:rgba(53,201,145,.06);border:1px solid rgba(53,201,145,.25)}
+  .result-card .rc-head{display:flex;align-items:center;gap:8px;
+    font-size:12.5px;color:#b7e9d3;margin-bottom:8px}
+  .result-card .rc-head b{color:#fff;font-weight:600}
+  .result-card .rc-head .btn{margin-left:auto}
+  .result-card .rc-body{font-size:13.5px;line-height:1.7;color:#e8eef8;
+    white-space:pre-wrap;word-break:break-word}
+  .result-card .rc-files{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .result-card .rc-files .chip{font-size:11.5px}
+  .ti-answer{margin:6px 0 2px;padding:6px 10px;border-radius:8px;font-size:12px;
+    line-height:1.5;color:#b7e9d3;background:rgba(53,201,145,.06);
+    border:1px solid rgba(53,201,145,.18);display:-webkit-box;
+    -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
   .tab-body{padding:16px 20px 60px}
   .sec-title{display:flex;align-items:center;gap:8px;margin:2px 0 12px;font-size:12px;color:var(--dim)}
   .sec-title:after{content:"";flex:1;height:1px;background:var(--line)}
@@ -468,6 +484,7 @@
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="m3 17 5-5 4 4 3-3 6 6"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 2h9l5 5v15H6z"/><path d="M15 2v5h5"/></symbol>
 </svg>
 
 <header class="topbar">
@@ -1032,6 +1049,7 @@ function taskItem(t) {
       <span class="ti-time">${relTime(t.started_at)}</span>
     </div>
     <div class="ti-ins">${esc(t.instruction || "(无指令)")}</div>
+    ${t.answer && t.status !== "running" ? `<div class="ti-answer">${esc(t.answer)}</div>` : ""}
     <div class="ti-meta">${meta.join("")}<span style="color:#5b6b85">${esc(t.task_id)}</span></div>
     ${flags.length ? `<div class="ti-badges">${flags.join("")}</div>` : ""}
   </div>`;
@@ -1168,7 +1186,22 @@ function renderPane(loading) {
     banner = `<div class="banner ok">${icon("check", "sm")}<div><b>任务成功</b>${outcome.reason ? ` · ${esc(reasonLabel(outcome.reason))}` : ""}
       ${outcome.elapsed_s ? ` · ${fmtDur(outcome.elapsed_s)}` : ""}</div></div>`;
   }
-  pane2.innerHTML = paneShell(head + banner + `<div class="tab-body" id="tabBody"></div>`);
+  // 最终结果卡片：框架按文件验收生成的权威书面结论 + 验收文件清单。
+  let resultCard = "";
+  const answer = (t.answer || "").trim();
+  let expectedFiles = [];
+  try { expectedFiles = (JSON.parse(t.meta || "{}").expected_files) || []; } catch (e) {}
+  if (answer || expectedFiles.length) {
+    resultCard = `<div class="result-card">
+      <div class="rc-head">${icon("check", "sm")}<b>最终结果</b>
+        ${answer ? `<button class="btn sm" onclick="copyText(${esc(JSON.stringify(answer))})">复制</button>` : ""}</div>
+      ${answer ? `<div class="rc-body">${esc(answer)}</div>` : ""}
+      ${expectedFiles.length ? `<div class="rc-files">
+        ${expectedFiles.map(f => `<span class="chip mono">${icon("file", "sm")}${esc(String(f).split("\\\\").pop().split("/").pop())}</span>`).join("")}
+      </div>` : ""}
+    </div>`;
+  }
+  pane2.innerHTML = paneShell(head + banner + resultCard + `<div class="tab-body" id="tabBody"></div>`);
   renderTab();
   const insBox = pane2.querySelector(".th-ins");
   if (insBox && insBox.scrollHeight <= insBox.clientHeight + 2) {
@@ -1482,6 +1515,7 @@ function copyText(btn) {
 function copyInstruction() {
   if (state.insight) copyString(state.insight.task.instruction || "");
 }
+function copyText(text) { copyString(text); }
 
 /* =====================================================================
    问题视图

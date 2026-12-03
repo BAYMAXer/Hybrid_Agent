@@ -641,7 +641,8 @@ class Store:
             if brief:
                 item["instruction"] = _text(item.get("instruction"), 240)
                 item.pop("meta", None)
-                item.pop("answer", None)
+                # 列表带结果摘要：看板一眼可见“任务完成，文件已存入…”
+                item["answer"] = _text(item.get("answer"), 200)
                 stats = usage.get(item["task_id"]) or {}
                 item["model_calls"] = stats.get("calls", 0)
                 item["tokens"] = stats.get("tokens", 0)
@@ -1143,7 +1144,8 @@ class Store:
             "task": {key: task.get(key) for key in (
                 "task_id", "machine_id", "machine_name", "machine_user", "machine_os",
                 "run_id", "instruction", "status", "success", "answer", "started_at",
-                "updated_at", "steps", "event_count", "model", "agent_version", "run_mode")},
+                "updated_at", "steps", "event_count", "model", "agent_version", "run_mode",
+                "meta")},
             "outcome": {"success": success, "reason": reason,
                         "elapsed_s": outcome.get("elapsed_s"),
                         "verification": outcome.get("verification") if isinstance(
@@ -1237,7 +1239,6 @@ class Handler(BaseHTTPRequestHandler):
     store: Store
     token = ""
     # 直接构造 Handler（例如测试）时也有默认页面路径，serve() 会覆盖。
-    viewer_path: Path = Path(__file__).with_name("viewer.html")
     dashboard_path: Path = Path(__file__).with_name("dashboard.html")
 
     # ---- helpers --------------------------------------------------------
@@ -1369,14 +1370,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self._write(body)
                 return
-            if path in ("/", "/index.html"):
-                body = self.viewer_path.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store, max-age=0")
+            if path in ("/", "/index.html", "/viewer", "/viewer.html"):
+                # 旧查看器已下线：统一入口为 /dashboard。
+                self.send_response(302)
+                self.send_header("Location", "/dashboard")
+                self.send_header("Content-Length", "0")
                 self.end_headers()
-                self._write(body)
                 return
             return self._json(404, {"ok": False, "error": "not_found"})
         except KeyError as exc:
@@ -1421,10 +1420,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(host: str, port: int, data_dir: str, token: str = "",
-          viewer: Optional[str] = None, dashboard: Optional[str] = None) -> None:
+          dashboard: Optional[str] = None) -> None:
     Handler.store = Store(data_dir)
     Handler.token = token
-    Handler.viewer_path = Path(viewer) if viewer else Path(__file__).with_name("viewer.html")
     Handler.dashboard_path = (Path(dashboard) if dashboard
                               else Path(__file__).with_name("dashboard.html"))
     httpd = ThreadingHTTPServer((host, port), Handler)
@@ -1439,10 +1437,9 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8003)
     parser.add_argument("--data", default="/data/gui_agent_logs/data")
     parser.add_argument("--token", default=os.environ.get("GUI_AGENT_LOG_TOKEN", ""))
-    parser.add_argument("--viewer", default="")
     parser.add_argument("--dashboard", default="")
     args = parser.parse_args()
-    serve(args.host, args.port, args.data, args.token, args.viewer or None,
+    serve(args.host, args.port, args.data, args.token,
           args.dashboard or None)
     return 0
 

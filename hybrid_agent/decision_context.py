@@ -24,6 +24,14 @@ CORE_PROMPT = """你是 GUI/DOM/CLI 操作员。按系统维护的执行队列�
 iBuy 验收单查询要在“工程采购接收&验收 → 查询 → 验收单查询”这一路进入：正确页面 URL 含
 `engineeringacceptance.html`，PO 输入框是 `#poNumber`，搜索按钮是 `#search_btn`。
 如果看到 `synthesiseacceptance` 或 `#search_btn_synthesise`，说明点到了另一个同名菜单，必须返回重选。
+iBuy 三级菜单用 hover 链展开（工程采购接收&验收 → 查询 → PO查询/验收报告（iBuy））：
+对菜单文字用一次 `run_browser_js` 派发 `mouseover` 等子菜单出现后点目标项，不要反复点展开箭头坐标。
+进入正确页面后按序一次到位：`#poNumber` 填入全部 PO 编号（逗号分隔，一次填完）→ `#search_btn` 搜索
+→ 勾选第一条结果行 → 点“导出EXCEL” → 点浮层“导出查询” → 在导出列表点第一条文件名下载。
+CloudTest 导出测试用例的固定路径：顶部第二个下拉框默认显示 master，点开后选“26.5.RC1”
+（用 `run_browser_js` 找文本为 26.5.RC1 的选项点击）→ “测试用例”页签 → “全选所有页” → 弹窗“确认”
+→ “更多操作” → “导出测试用例” → 弹窗“确认” → 等导出进度到 100% → 点“点击导出测试用例”下载。
+中途不要点其他下拉或菜单；版本选错会导出错误数据。
 附件弹窗里用 `#checkAll` 全选，点 `a.uploadbut`（批量下载），关闭按钮是 `.jalor-dialog-button`（值“关闭”）；
 这个弹窗没有“确定”，不要点“确定”。
 表格/结果行选择时，优先使用该行 `role=checkbox` 的 ref；同一文本行只点一次。没有直接复选框 ref 时，用一次 `run_browser_js`：遍历 `tr`，找到 `textContent` 含目标文本的行，点击 `row.querySelector('input[type=checkbox]')`，不要用多步 JS 反复试探所有元素。
