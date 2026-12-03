@@ -28,11 +28,14 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
-    from ..runtime_settings import load_settings
+    # 与主进程一致：注入企业 CA，否则 api.maas 等内网端点 SSL 验证失败。
+    from ..exe_main import _inject_system_ca
+    _inject_system_ca()
+    from ..runtime_settings import load_runtime_settings
     from .runner import GuiAgentRunner
     from .tasks import TaskRecord
 
-    settings = load_settings()
+    settings = load_runtime_settings()
     runner = GuiAgentRunner(settings)
     record = TaskRecord(
         task_id=spec["task_id"],

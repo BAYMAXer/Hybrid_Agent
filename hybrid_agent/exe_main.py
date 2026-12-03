@@ -302,10 +302,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         except Exception:  # noqa: BLE001
             pass
     # 并发 worker 子进程入口（由常驻服务的 WorkerPool 启动）。
-    if argv and argv[0] == "--worker":
+    actual = list(argv) if argv is not None else list(sys.argv[1:])
+    if actual and actual[0] == "--worker":
         from .mcp_service.worker_main import main as worker_main
-        return worker_main(list(argv[1:]))
-    args = _parser().parse_args(argv)
+        return worker_main(actual[1:])
+    args = _parser().parse_args(actual)
     _setup_logging(args.log_level)
 
     if args.version:
