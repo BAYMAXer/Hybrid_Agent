@@ -145,6 +145,48 @@ def missing_expected_files(expected):
 
 _ARCHIVE_EXT = re.compile(r"\.(zip|rar|7z|tar|gz|tgz)$", re.I)
 _DELETE_CMD = re.compile(r"(?<![\w.-])(del|erase|rd|rmdir|rm|remove-item)(?![\w.-])", re.I)
+_DOWNLOAD_INTENT = re.compile(r"下载|导出|另存|保存|download|export", re.I)
+
+
+def implicit_download_completion(report, download_facts, task_text):
+    """无显式验收契约时，框架核实的已完成下载可作为确定性完成证据。
+
+    外部调用方常不传 expected_files（实测：文件已下载、download_facts 已
+    记录 completed=true，仍因"no deterministic contract"被判失败）。仅当
+    任务本身是下载/导出意图、且全部下载事实均为已完成、文件确实存在时
+    生效；有显式契约或下载不完整时不动原判定。
+    """
+    if (not download_facts or report.get("status") != "unknown"
+            or report.get("checks")):
+        return None
+    completed = [f for f in download_facts if f.get("completed")]
+    if not completed or len(completed) != len(download_facts):
+        return None
+    if not _DOWNLOAD_INTENT.search(str(task_text or "")):
+        return None
+    paths = [str(f.get("path") or "") for f in completed if f.get("path")]
+    if not paths or not all(os.path.isfile(p) for p in paths):
+        return None
+    return {**report, "status": "passed",
+            "reason": "无显式验收契约；框架已核实本次下载全部完成",
+            "checks": [{"id": "implicit_downloads", "kind": "download",
+                        "status": "passed",
+                        "reason": "framework-verified completed downloads",
+                        "files": paths}]}
+
+
+def download_completion_answer(paths):
+    """按下载事实生成权威书面结果（与文件验收的权威文案同风格）。"""
+    parts = []
+    for path in paths:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        parts.append(f"{os.path.basename(path)}（{size:,} 字节）")
+    return ("任务完成。本次已下载：" + "；".join(parts) +
+            f"，保存目录：{os.path.dirname(str(paths[0]))}，"
+            f"共 {len(parts)} 个文件，全部核实存在。")
 
 
 def premature_archive_delete_feedback(action, state, expected_files):
@@ -2941,6 +2983,11 @@ class Pipeline:
                 report['download_facts'] = download_facts
                 if result.termination_reason == 'completion_inconclusive':
                     report['reason'] = '文件结果已单独核实，整任务语义验收仍不确定；没有新的证据，停止重复结束请求'
+            reviewed_state = getattr(self, "_reviewed_state", None)
+            fallback = implicit_download_completion(
+                report, download_facts, getattr(reviewed_state, "task", ""))
+            if fallback:
+                report = fallback
             was_success = result.success
             model_report = self._model_final_report
             if model_report and self._download_proof_invalidated(self._reviewed_download_facts, download_facts):
@@ -2999,7 +3046,11 @@ class Pipeline:
             result.verification = copy.deepcopy(report)
             if result.success and not was_success:
                 result.termination_reason = "verified"
-                result.final_answer = "框架已核实全部任务条件；任务状态满足要求。"
+                implicit = [c.get("files") for c in report.get("checks", [])
+                            if c.get("id") == "implicit_downloads"]
+                files = implicit[0] if implicit else []
+                result.final_answer = (download_completion_answer(files) if files
+                                       else "框架已核实全部任务条件；任务状态满足要求。")
             if was_success and not result.success:
                 result.termination_reason = "verification_changed"
                 result.final_answer = "最终验收未通过，任务完成证据已失效。"

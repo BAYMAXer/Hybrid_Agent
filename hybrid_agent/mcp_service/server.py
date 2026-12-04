@@ -129,7 +129,9 @@ def build_service(settings: RuntimeSettings,
             instruction: Natural-language task for the agent.
             wait_seconds: 0 returns immediately with a task_id; >0 waits up to 240s.
             expected_files: Optional absolute paths that must exist when the task ends.
-                When provided, missing files fail the task even if the model says done.
+                Recommended for download tasks (catches wrong/missing files, ends the
+                task early). When omitted for download/export tasks, the framework
+                verifies the actual downloaded files instead.
             output_dir: Optional directory for browser downloads / task artifacts.
         """
         record = submit(instruction, expected_files, output_dir)

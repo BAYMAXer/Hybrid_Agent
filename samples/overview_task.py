@@ -14,6 +14,8 @@ def fetch(path):
 
 
 def main():
+    import sys
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     task_id = sys.argv[1]
     data = fetch(f"/tasks/{task_id}/events?limit=3000")
     for e in data.get("events") or []:
