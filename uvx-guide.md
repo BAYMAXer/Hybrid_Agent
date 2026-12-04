@@ -53,6 +53,11 @@ gui-agent 从 `%LOCALAPPDATA%\GuiAgent\settings.json` 读模型端点配置。
 **注意：stdio 模式每个客户端拉起一个独立进程，多个客户端同时连会争抢
 同一个 Chrome profile 和浏览器端口（9333）。多客户端场景请用 3.2。**
 
+**注意：stdio 实例与同机的常驻服务共享同一个数据目录（`%LOCALAPPDATA%\GuiAgent`），
+包括并发 worker 槽位（端口 9500/9501）。两者不要同时跑任务**——要么用常驻服务，
+要么用 stdio 实例；确需并存时，给 stdio 实例在 env 里配独立的
+`GUI_AGENT_HOME`（代价：Chrome 登录态需重新 SSO 一次）。
+
 ### 3.2 常驻 HTTP（多客户端推荐）
 
 起一个常驻服务，所有客户端连同一个 HTTP 端点：
