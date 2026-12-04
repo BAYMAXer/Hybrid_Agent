@@ -29,8 +29,8 @@ gui-agent 从 `%LOCALAPPDATA%\GuiAgent\settings.json` 读模型端点配置。
 
 流程：
 
-1. 向 gui-agent 团队索取配置文件（基于 `packaging/settings.external.json` 模板，
-   端点已填好、共享凭证由 gui-agent 团队填入后私下发送）
+1. 向 gui-agent 团队索取配置文件（`packaging/settings.external.json`——
+   端点和云网关凭证已由 gui-agent 团队填好）
 2. 在收到的文件里填上你们的 `BAGENT_DECISION_APIKEY`
 3. 保存为 `%LOCALAPPDATA%\GuiAgent\settings.json`
 
@@ -41,7 +41,9 @@ gui-agent 从 `%LOCALAPPDATA%\GuiAgent\settings.json` 读模型端点配置。
 "env": {
   "NO_PROXY": "127.0.0.1,localhost",
   "BAGENT_DECISION_APIKEY": "你们的token",
-  "BAGENT_CLOUD_AUTHORIZATION": "gui-agent团队提供的云网关凭证"
+  "BAGENT_CLOUD_AUTHORIZATION": "gui-agent团队提供的云网关凭证",
+  "BAGENT_CLOUD_HW_APPKEY": "同上",
+  "BAGENT_CLOUD_HW_ID": "同上"
 }
 ```
 
