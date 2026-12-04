@@ -123,14 +123,13 @@ worker 槽位并存注意事项）。
 ## 8. 当前状态与待办
 
 - ✅ `pyproject.toml` 已提交（agent 代码零改动）
-- ✅ tag `v1.0.0` 已打在通用区 GitLab
-- ✅ 端到端验证全通过
-- ✅ 云网关凭证决策：**共享**——已填入 `packaging/settings.external.json`，
-  外发时直接把该文件发给使用方，对方只填自己的决策 token
-- ✅ 日志上报统一走公司网关（example/文档已修正，直连仅限服务器本机调试）
+- ✅ tag `v1.0.0` = 交付就绪状态（端点/云网关凭证内置，外部仅需决策 token）
+- ✅ 端到端验证全通过（含"零 settings 文件 + 仅三项 env"最简形态）
+- ✅ **端点与云网关凭证已内置为代码默认值**——外部使用方只需提供
+  `BAGENT_DECISION_APIKEY`（或三项决策 env），其余全部内置、可用 settings/env 覆盖
+- ✅ 日志上报统一走公司网关（直连仅限服务器本机调试）
 - ⬜ 确认黄区/绿区官方仓形态（GitLab 直推 or Gerrit 走 review）
 - ⬜ 官方仓建项目 + 加 remote
 - ⬜ 一键发版脚本 `release.ps1`（测试→校验版本→tag→推三个仓）
-- ⬜ 分区版 uvx-guide（黄区/绿区各一份，只差仓地址）
-- ⬜ 确认模型端点是否分区不同（决策端点是 MaaS 网关，大概率双区一致；
-  若一致则 settings.external.json 无需分区版）
+- ⬜ 分区版 uvx-guide（黄区/绿区各一份，只差仓地址；settings 无需分区——
+  端点已内置，除非各区决策端点不同才需覆盖）
