@@ -17,6 +17,6 @@
   "GUI_AGENT_BROWSER_MODE": "persistent",
   "GUI_AGENT_BROWSER_PORT": "9333",
 
-  "GUI_AGENT_LOG_URL": "http://10.170.31.148:8003",
+  "GUI_AGENT_LOG_URL": "https://apigw-dgg-b0.huawei.com/api/GUIAgent",
   "GUI_AGENT_LOG_DISABLED": "0"
 }

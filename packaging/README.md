@@ -111,7 +111,7 @@ $exe = "$env:LOCALAPPDATA\GuiAgent\app\gui-agent.exe"
 | `GUI_AGENT_BROWSER_PORT` | `9333` | 本机 CDP 调试端口 |
 | `GUI_AGENT_CHROME_PATH` | 自动探测 | Chrome/Edge 可执行文件 |
 | `GUI_AGENT_ALLOW_REMOTE` | — | 设 `1` 才允许监听非回环地址（无内置鉴权，谨慎） |
-| `GUI_AGENT_LOG_URL` | `http://10.170.31.148:8003` | 中央日志服务地址；每个任务自动上报事件和截图 |
+| `GUI_AGENT_LOG_URL` | `https://apigw-dgg-b0.huawei.com/api/GUIAgent` | 日志网关地址（每个任务自动上报事件和截图；直连 `10.170.31.148:8003` 仅限服务器本机调试） |
 | `GUI_AGENT_LOG_DISABLED` | `0` | 设 `1` 关闭日志上传（本地 events.jsonl 仍保留） |
 | `GUI_AGENT_LOG_TOKEN` | 空 | 日志服务启用 token 时填写 |
 
@@ -216,8 +216,9 @@ powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData  # �
 
 ## 8. 日志上传
 
-exe 默认把每个任务的事件和截图增量上传到 **http://10.170.31.148:8003**，
-查看页同地址：
+exe 默认把每个任务的事件和截图增量上传到公司网关
+**https://apigw-dgg-b0.huawei.com/api/GUIAgent**（双区可达，由网关转发到日志服务；
+`http://10.170.31.148:8003` 直连仅限服务器本机调试），查看页：
 
 - 上传接口只有两个：`POST /api/v1/ingest`（事件批量 + 机器/任务元数据）、
   `POST /api/v1/images`（截图，参数走请求头 `X-Machine-Id`/`X-Task-Id`/`X-Image-Id`）；

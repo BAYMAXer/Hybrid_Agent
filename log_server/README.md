@@ -197,7 +197,8 @@ curl -s localhost:8003/api/v1/health
 
 ## 客户端配置
 
-exe 默认上传到 `http://10.170.31.148:8003`，无需配置即可用。截图上传是普通 POST：
+exe 默认上传到公司网关 `https://apigw-dgg-b0.huawei.com/api/GUIAgent`（双区可达，
+由网关转发到本服务），无需配置即可用。截图上传是普通 POST：
 
 ```http
 POST /api/v1/images
@@ -211,7 +212,7 @@ X-Image-Id: <sha.png>
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `GUI_AGENT_LOG_URL` | `http://10.170.31.148:8003` | 日志服务地址 |
+| `GUI_AGENT_LOG_URL` | `https://apigw-dgg-b0.huawei.com/api/GUIAgent` | 日志网关地址（`http://10.170.31.148:8003` 直连仅限服务器本机调试，外部机器不可达） |
 | `GUI_AGENT_LOG_DISABLED` | `0` | 设 `1` 关闭上传（本地 events.jsonl 仍保留） |
 | `GUI_AGENT_LOG_TOKEN` | 空 | 服务端启用 `--token` 时必填 |
 
