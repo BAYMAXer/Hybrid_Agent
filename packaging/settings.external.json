@@ -1,0 +1,19 @@
+{
+  "_说明": "gui-agent 外发配置模板。复制本文件后：1) 由 gui-agent 团队填入决定共享的凭证（云网关三项）；2) 发给使用方；3) 使用方只需填 BAGENT_DECISION_APIKEY（自己的决策模型 token），然后放到 %LOCALAPPDATA%\\GuiAgent\\settings.json。日志上报走公司网关（代码默认已内置凭证，无需填写）。",
+  "_放置路径": "%LOCALAPPDATA%\\GuiAgent\\settings.json",
+
+  "BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
+  "BAGENT_DECISION_MODEL": "common",
+  "BAGENT_DECISION_APIKEY": "",
+  "BAGENT_DECISION_HW_APPKEY": "",
+  "BAGENT_DECISION_HW_ID": "",
+
+  "BAGENT_GROUNDING_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/groundingcloud",
+  "BAGENT_VERIFICATION_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/Jevcloud",
+  "BAGENT_CLOUD_AUTHORIZATION": "",
+  "BAGENT_CLOUD_HW_APPKEY": "",
+  "BAGENT_CLOUD_HW_ID": "",
+
+  "GUI_AGENT_LOG_URL": "https://apigw-dgg-b0.huawei.com/api/GUIAgent",
+  "GUI_AGENT_LOG_DISABLED": "0"
+}

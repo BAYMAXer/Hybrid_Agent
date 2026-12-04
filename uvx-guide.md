@@ -24,8 +24,29 @@ uvx --from "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.0.0" gui-agent --
 ## 2. 模型凭证配置（一次性）
 
 gui-agent 从 `%LOCALAPPDATA%\GuiAgent\settings.json` 读模型端点配置。
-首次使用请向 gui-agent 团队索取 `settings.example.json`，填入你们获得的
-`BAGENT_*` 凭证后放到 `%LOCALAPPDATA%\GuiAgent\settings.json`。
+
+**使用方只需要填一个值**：`BAGENT_DECISION_APIKEY`（你们自己的决策模型 token）。
+
+流程：
+
+1. 向 gui-agent 团队索取配置文件（基于 `packaging/settings.external.json` 模板，
+   端点已填好、共享凭证由 gui-agent 团队填入后私下发送）
+2. 在收到的文件里填上你们的 `BAGENT_DECISION_APIKEY`
+3. 保存为 `%LOCALAPPDATA%\GuiAgent\settings.json`
+
+也可以不建文件，把凭证直接写进 MCP 配置的 `env` 字段（stdio 模式下
+环境变量优先于 settings 文件）：
+
+```json
+"env": {
+  "NO_PROXY": "127.0.0.1,localhost",
+  "BAGENT_DECISION_APIKEY": "你们的token",
+  "BAGENT_CLOUD_AUTHORIZATION": "gui-agent团队提供的云网关凭证"
+}
+```
+
+注意：`env` 方式只对 stdio 模式生效；常驻 HTTP 服务的凭证必须写在
+settings.json 或服务启动环境里。
 
 ## 3. MCP 接入（两种形态）
 
