@@ -1,0 +1,52 @@
+label: PROBE-2 长文内容总结
+status: succeeded
+termination: verified_by_model
+verification: {'status': 'passed', 'reason': 'Decision 评估器判断当前子任务已满足'}
+
+## 核心内容总结
+
+### 一、主题是什么
+- 本文档的主题是：**在华为昇腾 910B4 NPU 上部署两个基于 Qwen3.5-9B 底座的推理服务**，分别是：
+  1. **d3-flash 决策模型**（部署在卡 6，端口 8000）：用于对输入进行“决策打分”，不生成文本，输出选项概率 [S1]。
+  2. **UI-Venus-2-9B GUI Agent**（部署在卡 7，端口 8001）：多模态生成式模型，输入截图+指令，输出推理链和最终动作文本，提供 OpenAI 兼容的 `/v1/chat/completions` 接口 [S1]。
+- 文档同时记录了部署过程中遇到的**昇腾 NPU 特有兼容性难点**及解决方案，属于一份**实操型部署与排障指南** [S1]。
+
+### 二、关键结论或数据有哪些
+
+#### 1. 环境与硬件配置
+- 两个模型共用同一个 conda 环境 `glmocr`（transformers 5.17.0 + torch_npu 2.9.0）[S1]。
+- 通过 `ASCEND_RT_VISIBLE_DEVICES` 环境变量将逻辑设备映射到物理卡（卡 6 → `npu:0`，卡 7 → `npu:0`）[S1]。
+- 均使用 `setsid + nohup` 实现后台常驻，SSH 断开后进程不中断 [S1]。
+- 权重目录：d3-flash 在 `/data/models/vllm-sr-d3-flash/`，UI-Venus 在 `/data/models/UI-Venus-2-9B/` [S1]。
+
+#### 2. d3-flash 决策模型（卡 6）
+- **模型性质**：不是生成式 LLM，而是“决策模型”，输入 text/image/video + 一组问题，输出每个选项的概率（choice / yes-no / score 三类），不生成任何文本 [S1]。
+- **架构**：Qwen3.5-9B backbone + 视觉塔 + readout，8.39B 参数，bf16 权重约 16.7GB，单卡 32GB HBM 可容纳 [S1]。
+- **核心难点 1（导致启动崩溃）**：昇腾 flash-attention 算子不接受“压缩写法”的掩码形状 `[1,1,1,37]`，只认固定几种形状。解决方案：在 `d3_runtime.py` 的 `PromptEncoder.__call__` 中，将布尔掩码提前展开为完整的加性掩码 `[1,1,37,37]`（有效位置填 0，无效位置填 `-inf`），改动仅 3 行 [S1]。
+- **核心难点 2**：模型内部 24 层使用 Gated-DeltaNet 线性注意力，官方加速库 `flash-linear-attention` 和 `causal_conv1d` 是 NVIDIA/AMD 专用，昇腾装不上，只能退回 PyTorch 参考实现，**结果正确但速度更慢** [S1]。
+- **首次启动慢**：约 5 分钟（加载 16.7GB 权重 + 昇腾算子首次编译/调优），之后每个请求实测约 0.75 秒 [S1]。
+- **验证方式**：`curl` 访问 `/health` 返回 `{"status":"ready",...}`；正式请求 `/v1/systemone` 返回正确分类概率（如“代码”类概率 0.99854）[S1]。
+
+#### 3. UI-Venus-2-9B GUI Agent（卡 7）
+- **模型性质**：生成式多模态 GUI 操作智能体，输入界面截图 + 任务指令，输出推理链（`<think>...</think>`）+ 最终动作文本 [S1]。
+- **架构**：image-text-to-text，9B 参数，bf16 权重约 18.8GB（4 个 safetensors 分片），单卡 32GB HBM 可容纳 [S1]。
+- **核心难点 1（vllm 走不通）**：README 推荐用 vllm 部署，但容器内 vllm 配置的 transformers 4.57.6 不认识 `qwen3_5` 架构，加载多模态处理器时崩溃。机器上其他 Qwen3.5-4B 服务能跑是因为它们以纯文本模式运行，未触发“看图”路径 [S1]。
+- **解决方案**：放弃 vllm，改用宿主机 `glmocr` 环境（transformers 5.17.0，原生支持 `qwen3_5`）直接加载模型，自写一个 OpenAI 兼容的 HTTP 服务（`ui_venus_server.py`，基于 Python 标准库 `ThreadingHTTPServer`）[S1]。
+- **核心难点 2**：与 d3-flash 相同，`flash-linear-attention` 和 `causal_conv1d` 装不上，退回 PyTorch 参考实现，**结果正确但慢** [S1]。
+- **核心难点 3**：模型默认输出 `<think>` 推理块，若 `max_tokens` 设太小会只输出推理、未输出动作就截断。建议：一般 agentic 任务 `max_tokens ≥ 2048`、`temperature: 1.0`；GUI grounding（纯定位）`max_tokens` 可小一些、`temperature: 0` [S1]。
+- **权重加载**：约 5 秒（760 个分片），日志出现 `ui-venus server: UI-Venus-2-9B on http://0.0.0.0:8001/v1/chat/completions` 即就绪 [S1]。
+- **验证方式**：`/health` 返回 ready；`/v1/models` 返回模型列表；`/v1/chat/completions` 支持 base64 data URL、http(s) URL、本地路径三种图片传法，返回结构同 OpenAI [S1]。
+
+#### 4. 运维备忘（两个模型通用）
+- 日志路径：d3-flash 在 `/data/logs/d3_flash_card6.log`，UI-Venus 在 `/data/logs/ui_venus_card7_host.log` [S1]。
+- 停止服务：`pkill -f d3_server.py` 或 `pkill -f ui_venus_server.py` [S1]。
+- d3-flash 掩码补丁原文件备份在 `/data/models/vllm-sr-d3-flash/d3_runtime.py.orig` [S1]。
+- d3-flash 可选鉴权：启动时加 `DECISION_API_KEY=xxx`，`/v1/systemone` 和 `/v1/models` 需 Bearer token [S1]。
+- 必须 `source /usr/local/Ascend/ascend-toolkit/set_env.sh` 加载 CANN 环境，否则报 `libhccl.so` 找不到 [S1]。
+- 离线模式：设置 `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1`，权重全在本地 [S1]。
+
+### 三、适合什么读者
+- **昇腾 NPU 部署工程师 / 运维人员**：需要实际在昇腾 910B4 上部署 Qwen3.5 系列模型，并处理 NPU 与 CUDA/ROCm 生态差异的读者 [S1]。
+- **AI 基础设施 / MLOps 工程师**：关注多模态模型在国产 NPU 上的兼容性、性能回退、服务化封装（OpenAI 兼容接口）等问题的读者 [S1]。
+- **使用 d3-flash 或 UI-Venus 模型的算法 / 应用开发者**：需要了解这两个模型的服务接口、输入输出格式、参数调优建议（如 `max_tokens`、`temperature`）的读者 [S1]。
+- **对昇腾 NPU 算子限制（如 flash-attention 掩码形状白名单、加速库不可用）有排查需求的开发者**：文档中详细记录了报错原文和 3 行代码级别的修复方案，具有直接参考价值 [S1]。
