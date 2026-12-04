@@ -8,7 +8,7 @@
         "command": "uvx",
         "args": [
           "--from",
-          "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.0",
+          "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.1",
           "gui-agent",
           "--stdio"
         ],
@@ -23,7 +23,7 @@
   },
 
   "方式二_常驻HTTP_多客户端": {
-    "_前置": "先启动常驻服务：uvx --from \"git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.0\" gui-agent --serve --port 8791（决策 token 写在 %LOCALAPPDATA%\\GuiAgent\\settings.json 或服务启动环境里，客户端 env 传不进常驻服务）",
+    "_前置": "先启动常驻服务：uvx --from \"git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.1\" gui-agent --serve --port 8791（决策 token 写在 %LOCALAPPDATA%\\GuiAgent\\settings.json 或服务启动环境里，客户端 env 传不进常驻服务）",
     "mcpServers": {
       "gui-agent": {
         "type": "http",
