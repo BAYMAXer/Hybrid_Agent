@@ -180,6 +180,38 @@ def premature_archive_delete_feedback(action, state, expected_files):
             '）：先解压压缩包得到验收文件，全部存在后再删除压缩包。此候选动作尚未执行。')
 
 
+_SIMILAR_STRIP = re.compile(r"[0-9.\s_]+")
+
+
+def similar_artifact_hint(expected_files, limit=2):
+    """期望文件缺失但目录里已有相似文件时，提示“改名即可完成”。
+
+    browser-015 实测：导出的文件已落盘（GTSLLM 27.2.0 总体测试策略.docx），
+    期望名是 GTSLLM_26.5.0_总体测试策略.doc；模型在跟不响应的按钮缠斗时
+    从没意识到改名就能完成，最终 stalled。去掉版本号/空格/下划线后同名
+    即视为相似，提示模型核实后用 cli rename 收尾。
+    """
+    hints = []
+    for value in expected_files or []:
+        target = Path(os.path.expanduser(str(value)))
+        if target.exists() or not target.parent.is_dir():
+            continue
+        want = _SIMILAR_STRIP.sub("", target.stem)
+        if not want:
+            continue
+        for item in sorted(target.parent.iterdir()):
+            if not item.is_file() or item.name == target.name:
+                continue
+            if _SIMILAR_STRIP.sub("", item.stem) == want:
+                hints.append(f"验收文件 {target.name} 尚未出现，但目录里已有相似文件 "
+                             f"{item.name}；若其即为本任务产物，用 cli rename 改成 "
+                             f"{target.name} 即可完成验收")
+                break
+        if len(hints) >= limit:
+            break
+    return hints
+
+
 def is_attachment_target(target: str, expected_files=None) -> bool:
     """附件下载图标常不在 AX 里；允许这类目标走视觉定位，避免逼模型编造 ref。"""
     text = str(target or "").strip()
@@ -993,6 +1025,9 @@ class Pipeline:
         if facts != state.operation_facts:
             state.operation_facts = facts
             self._publish_diagnostic('operation_feedback', facts=facts)
+        # 期望文件缺失但相似文件已在目录里：每步都提示改名收尾，
+        # 避免模型回头跟（偶发不响应的）下载按钮缠斗而 stalled。
+        facts = list(facts) + similar_artifact_hint(self.expected_files)
         required = current_brief(state, self.completion.public_spec.get('checks', []) if self.completion else [], facts,
                                  knowledge=getattr(self, '_knowledge_selection', None))
         images = self._build_images(state) if getattr(self.model, "vision", True) and profile.mode != "cli" else []
@@ -1090,6 +1125,9 @@ class Pipeline:
                     if missing_artifacts:
                         err = ('验收文件尚未全部生成：' + '；'.join(missing_artifacts) +
                                '。请继续下载/查找，全部出现后才能 request_finish。')
+                        hint = similar_artifact_hint(self.expected_files, limit=1)
+                        if hint:
+                            err += ' ' + hint[0]
                         error_type = 'missing_expected_artifacts'
                 if err is None and state is not None and not (action.action == 'request_finish' and files_ready):
                     err = finish_request_feedback(state, action.action)

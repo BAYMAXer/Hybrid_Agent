@@ -8,8 +8,8 @@
     "steps": 2,
     "termination_reason": "files_verified",
     "answer": "任务完成。验收文件已存入：prompt.txt（241 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-001\\output，共 1 个文件，全部核实存在。",
-    "task_id": "01d86186ba46",
-    "duration_s": 62.6,
+    "task_id": "af01f621f1ef",
+    "duration_s": 48.8,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-001\\output",
     "output_files": [
       "prompt.txt"
@@ -22,9 +22,9 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-001\\output\\prompt.txt"
     ],
     "artifacts_ok": true,
-    "input_tokens": 13251,
-    "output_tokens": 355,
-    "model_calls": 9,
+    "input_tokens": 16878,
+    "output_tokens": 324,
+    "model_calls": 10,
     "model": "d3-flash",
     "runner": "mcp"
   },
@@ -37,13 +37,14 @@
     "steps": 3,
     "termination_reason": "files_verified",
     "answer": "任务完成。验收文件已存入：form1.pdf（10,467 字节）；word记录.docx（78,706 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-002\\output，共 2 个文件，全部核实存在。",
-    "task_id": "0c79885e61aa",
-    "duration_s": 80.5,
+    "task_id": "c64ae2172a13",
+    "duration_s": 63.1,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-002\\output",
     "output_files": [
       "716ee057-cbb3-4a.zip",
       "form1.pdf",
-      "word记录.docx"
+      "word记录.docx",
+      "多个附件下载.zip"
     ],
     "expected_files": [
       "form1.pdf",
@@ -55,8 +56,8 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-002\\output\\word记录.docx"
     ],
     "artifacts_ok": true,
-    "input_tokens": 22844,
-    "output_tokens": 583,
+    "input_tokens": 26352,
+    "output_tokens": 515,
     "model_calls": 13,
     "model": "d3-flash",
     "runner": "mcp"
@@ -67,11 +68,11 @@
     "exit_code": 0,
     "status": "succeeded",
     "success": true,
-    "steps": 6,
+    "steps": 7,
     "termination_reason": "files_verified",
-    "answer": "任务完成。验收文件已存入：vLLM-Benchmark测试.md（14,828 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-003\\output，共 1 个文件，全部核实存在。\n\n独立核查确认原始任务的全部要求已满足。",
-    "task_id": "c179f87a1105",
-    "duration_s": 142.1,
+    "answer": "任务完成。验收文件已存入：vLLM-Benchmark测试.md（14,828 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-003\\output，共 1 个文件，全部核实存在。",
+    "task_id": "02387a5ad04e",
+    "duration_s": 135.8,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-003\\output",
     "output_files": [
       "vLLM-Benchmark测试.md"
@@ -84,9 +85,9 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-003\\output\\vLLM-Benchmark测试.md"
     ],
     "artifacts_ok": true,
-    "input_tokens": 40044,
-    "output_tokens": 715,
-    "model_calls": 24,
+    "input_tokens": 45427,
+    "output_tokens": 757,
+    "model_calls": 32,
     "model": "d3-flash",
     "runner": "mcp"
   },
@@ -96,14 +97,19 @@
     "exit_code": 0,
     "status": "succeeded",
     "success": true,
-    "steps": 6,
+    "steps": 21,
     "termination_reason": "files_verified",
-    "answer": "任务完成。验收文件已存入：vLLM-Benchmark测试.docx（23,383 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-004\\output，共 1 个文件，全部核实存在。",
-    "task_id": "5387c49fc480",
-    "duration_s": 161.9,
+    "answer": "任务完成。验收文件已存入：vLLM-Benchmark测试.docx（23,357 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-004\\output，共 1 个文件，全部核实存在。\n\n独立核查确认原始任务的全部要求已满足。",
+    "task_id": "2e78d869ee25",
+    "duration_s": 676.9,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-004\\output",
     "output_files": [
-      "vLLM-Benchmark测试.docx"
+      "WIKI评论_在昇腾+NPU+上部署推理服务_20261204091810.xlsx",
+      "WIKI评论_在昇腾+NPU+上部署推理服务_20261204091922.xlsx",
+      "WIKI评论_在昇腾+NPU+上部署推理服务_20261204091947.xlsx",
+      "WIKI评论_在昇腾+NPU+上部署推理服务_20261204092008.xlsx",
+      "vLLM-Benchmark测试.docx",
+      "在昇腾 NPU 上部署推理服务_49604f8275ae.docx"
     ],
     "expected_files": [
       "vLLM-Benchmark测试.docx"
@@ -113,9 +119,9 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-004\\output\\vLLM-Benchmark测试.docx"
     ],
     "artifacts_ok": true,
-    "input_tokens": 34653,
-    "output_tokens": 758,
-    "model_calls": 28,
+    "input_tokens": 167659,
+    "output_tokens": 1925,
+    "model_calls": 102,
     "model": "d3-flash",
     "runner": "mcp"
   },
@@ -128,8 +134,8 @@
     "steps": 6,
     "termination_reason": "files_verified",
     "answer": "任务完成。验收文件已存入：vLLM-Benchmark测试.pdf（147,900 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-005\\output，共 1 个文件，全部核实存在。",
-    "task_id": "fbf916ada438",
-    "duration_s": 137.8,
+    "task_id": "ac71507f820e",
+    "duration_s": 164.5,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-005\\output",
     "output_files": [
       "vLLM-Benchmark测试.pdf"
@@ -142,9 +148,9 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-005\\output\\vLLM-Benchmark测试.pdf"
     ],
     "artifacts_ok": true,
-    "input_tokens": 34580,
-    "output_tokens": 634,
-    "model_calls": 26,
+    "input_tokens": 42552,
+    "output_tokens": 742,
+    "model_calls": 30,
     "model": "d3-flash",
     "runner": "mcp"
   },
@@ -154,11 +160,11 @@
     "exit_code": 0,
     "status": "succeeded",
     "success": true,
-    "steps": 9,
+    "steps": 13,
     "termination_reason": "files_verified",
-    "answer": "任务完成。验收文件已存入：DTS问题单列表_GTSLLM_26.5.RC1.xlsx（10,064 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-006\\output，共 1 个文件，全部核实存在。",
-    "task_id": "9622ea5bc304",
-    "duration_s": 251.6,
+    "answer": "任务完成。验收文件已存入：DTS问题单列表_GTSLLM_26.5.RC1.xlsx（10,065 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-006\\output，共 1 个文件，全部核实存在。",
+    "task_id": "2366907e704b",
+    "duration_s": 276.6,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-006\\output",
     "output_files": [
       "DTS问题单列表_GTSLLM_26.5.RC1.xlsx"
@@ -171,9 +177,9 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-006\\output\\DTS问题单列表_GTSLLM_26.5.RC1.xlsx"
     ],
     "artifacts_ok": true,
-    "input_tokens": 136751,
-    "output_tokens": 1407,
-    "model_calls": 38,
+    "input_tokens": 176400,
+    "output_tokens": 1377,
+    "model_calls": 55,
     "model": "d3-flash",
     "runner": "mcp"
   },
@@ -183,11 +189,11 @@
     "exit_code": 0,
     "status": "succeeded",
     "success": true,
-    "steps": 14,
+    "steps": 12,
     "termination_reason": "files_verified",
-    "answer": "任务完成。验收文件已存入：DTS问题单列表_GTSLLM_26.5.RC1_高级导出.xlsx（34,641 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-007\\output，共 1 个文件，全部核实存在。",
-    "task_id": "bb6d6c501406",
-    "duration_s": 418.2,
+    "answer": "任务完成。验收文件已存入：DTS问题单列表_GTSLLM_26.5.RC1_高级导出.xlsx（755,066 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-007\\output，共 1 个文件，全部核实存在。",
+    "task_id": "b7e4a475b1ef",
+    "duration_s": 251.4,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-007\\output",
     "output_files": [
       "DTS问题单列表_GTSLLM_26.5.RC1_高级导出.xlsx"
@@ -200,9 +206,9 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-007\\output\\DTS问题单列表_GTSLLM_26.5.RC1_高级导出.xlsx"
     ],
     "artifacts_ok": true,
-    "input_tokens": 207692,
-    "output_tokens": 2156,
-    "model_calls": 61,
+    "input_tokens": 170684,
+    "output_tokens": 1499,
+    "model_calls": 53,
     "model": "d3-flash",
     "runner": "mcp"
   },
@@ -215,8 +221,8 @@
     "steps": 4,
     "termination_reason": "files_verified",
     "answer": "任务完成。验收文件已存入：GTC2026洞察-从GTC议题看英伟达物理智能业务布局和趋势.pdf（221,558 字节）；GTC2026洞察-洞察策略清单.pdf（191,761 字节）；GTC2026洞察-物理AI相关议题推荐.pdf（262,735 字节）；GTC2026洞察-议题类型统计及物理智能相关性分析.pdf（57,737 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-008\\output，共 4 个文件，全部核实存在。",
-    "task_id": "408fcfacc36e",
-    "duration_s": 138.6,
+    "task_id": "9491c393ba60",
+    "duration_s": 116.0,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-008\\output",
     "output_files": [
       "GTC2026洞察-从GTC议题看英伟达物理智能业务布局和趋势.pdf",
@@ -238,9 +244,9 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-008\\output\\GTC2026洞察-议题类型统计及物理智能相关性分析.pdf"
     ],
     "artifacts_ok": true,
-    "input_tokens": 34107,
-    "output_tokens": 937,
-    "model_calls": 17,
+    "input_tokens": 36914,
+    "output_tokens": 1135,
+    "model_calls": 16,
     "model": "d3-flash",
     "runner": "mcp"
   },
@@ -250,11 +256,11 @@
     "exit_code": 0,
     "status": "succeeded",
     "success": true,
-    "steps": 5,
+    "steps": 8,
     "termination_reason": "files_verified",
-    "answer": "任务完成。验收文件已存入：GTSLLM 26.5.0 模型推理系统功能设计说明书.docx（7,669,605 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-009\\output，共 1 个文件，全部核实存在。",
-    "task_id": "b51245a52d5a",
-    "duration_s": 160.5,
+    "answer": "任务完成。验收文件已存入：GTSLLM 26.5.0 模型推理系统功能设计说明书.docx（7,669,605 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-009\\output，共 1 个文件，全部核实存在。\n\n## 结论\n\n任务已完成。文件 **GTSLLM 26.5.0 模型推理系统功能设计说明书.docx** 已成功下载并保存至指定目录，文件名未修改，验收文件已确认存在。\n\n## 验收文件核查\n\n| 验收文件 | 实际路径 | 是否存在 | 大小 | 格式 |\n|---|---|---|---|---|\n| GTSLLM 26.5.0 模型推理系统功能设计说明书.docx | `D:\\gui_agent_EXE\\gui_agent\\samples\\browser-009\\output\\GTSLLM 26.5.0 模型推理系统功能设计说明书.docx` | 是 | 7,669,605 字节（约 7489.85 KB） | docx |\n\n- 文件存在性检查通过，`is_file: true`，`bytes: 7669605`。\n- 下载回执显示 `completed: true`，`status: passed`，本地文件与原始回执一致（sha256: `36f78796cda7f4eacc199ac378b20613d703cb316895291ece31bf88abd0a1b1`）。\n- 文件大小 7,669,605 字节与详情页显示的 7489.85 KB 一致（7489.85 × 1024 ≈ 7,669,606，误差 1 字节属四舍五入）。\n\n## 操作路径确认\n\n1. 打开 DBox 文档库页面，自动登录后进入 [S1]。\n2. 点击左侧 **26.5.0** → **02.设计** → **设计文档**，进入设计文档文件夹，该文件夹共 5 篇文档 [S4]。\n3. 在文档列表中找到 **GTSLLM 26.5.0 模型推理系统功能设计说明书**（所有者：mozhichao 00499455; wangqinghua 00609794;，上次修改时间 2026/01/30 14:09:43，版本 A.25，决策评审点 PI Planning）[S4]。\n4. 进入该文档详情页，确认电子件名称为 `GTSLLM 26.5.0 模型推理系统功能设计说明书.docx`，文件大小 7489.85 KB，状态\"已发行\"，密级\"内部公开\" [S5]。\n5. 点击下载，文件保存至 `D:\\gui_agent_EXE\\gui_agent\\samples\\browser-009\\output` 目录，文件名保持原样未修改。\n\n所有验收文件均已存在且内容正确，可以 request_finish。",
+    "task_id": "1914c2ea9a2a",
+    "duration_s": 175.7,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-009\\output",
     "output_files": [
       "GTSLLM 26.5.0 模型推理系统功能设计说明书.docx"
@@ -267,9 +273,9 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-009\\output\\GTSLLM 26.5.0 模型推理系统功能设计说明书.docx"
     ],
     "artifacts_ok": true,
-    "input_tokens": 40395,
-    "output_tokens": 986,
-    "model_calls": 21,
+    "input_tokens": 71775,
+    "output_tokens": 1652,
+    "model_calls": 35,
     "model": "d3-flash",
     "runner": "mcp"
   },
@@ -279,15 +285,15 @@
     "exit_code": 0,
     "status": "succeeded",
     "success": true,
-    "steps": 15,
+    "steps": 13,
     "termination_reason": "files_verified",
     "answer": "任务完成。验收文件已存入：GTSLLM 26.5.0 模型推理系统功能设计说明书.docx（7,669,605 字节）；GTSLLM 26.5.0 系统需求分析说明书.docx（1,212,139 字节）；GTSLLM 26.5.0 网络大模型训推套件功能设计说明书.docx（10,408,470 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-010\\output，共 3 个文件，全部核实存在。",
-    "task_id": "6942884e89cf",
-    "duration_s": 1139.4,
+    "task_id": "eba420127ffb",
+    "duration_s": 260.4,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-010\\output",
     "output_files": [
-      "extracted",
-      "r30040076_7e35cf98-aa22-44d5-ae10-1820b8acd5ff.zip"
+      "r30040076_4acb91fb-1615-439c-85c0-e7b48a0555b5",
+      "r30040076_4acb91fb-1615-439c-85c0-e7b48a0555b5.zip"
     ],
     "expected_files": [
       "GTSLLM 26.5.0 模型推理系统功能设计说明书.docx",
@@ -296,14 +302,14 @@
     ],
     "missing_files": [],
     "resolved_files": [
-      "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-010\\output\\extracted\\r30040076_7e35cf98-aa22-44d5-ae10-1820b8acd5ff\\GTSLLM 26.5.0 模型推理系统功能设计说明书.docx",
-      "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-010\\output\\extracted\\r30040076_7e35cf98-aa22-44d5-ae10-1820b8acd5ff\\GTSLLM 26.5.0 系统需求分析说明书.docx",
-      "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-010\\output\\extracted\\r30040076_7e35cf98-aa22-44d5-ae10-1820b8acd5ff\\GTSLLM 26.5.0 网络大模型训推套件功能设计说明书.docx"
+      "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-010\\output\\r30040076_4acb91fb-1615-439c-85c0-e7b48a0555b5\\GTSLLM 26.5.0 模型推理系统功能设计说明书.docx",
+      "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-010\\output\\r30040076_4acb91fb-1615-439c-85c0-e7b48a0555b5\\GTSLLM 26.5.0 系统需求分析说明书.docx",
+      "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-010\\output\\r30040076_4acb91fb-1615-439c-85c0-e7b48a0555b5\\GTSLLM 26.5.0 网络大模型训推套件功能设计说明书.docx"
     ],
     "artifacts_ok": true,
-    "input_tokens": 114669,
-    "output_tokens": 2110,
-    "model_calls": 55,
+    "input_tokens": 107972,
+    "output_tokens": 1893,
+    "model_calls": 54,
     "model": "d3-flash",
     "runner": "mcp"
   },
@@ -313,11 +319,11 @@
     "exit_code": 0,
     "status": "succeeded",
     "success": true,
-    "steps": 12,
+    "steps": 10,
     "termination_reason": "files_verified",
-    "answer": "任务完成。验收文件已存入：EngineeringACQueryBySinglePo.xlsx（5,206 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-011\\output，共 1 个文件，全部核实存在。",
-    "task_id": "f9eeec80659f",
-    "duration_s": 243.1,
+    "answer": "任务完成。验收文件已存入：EngineeringACQueryBySinglePo.xlsx（5,207 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-011\\output，共 1 个文件，全部核实存在。",
+    "task_id": "087cf9a30b6a",
+    "duration_s": 172.0,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-011\\output",
     "output_files": [
       "EngineeringACQueryBySinglePo.xlsx"
@@ -330,9 +336,9 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-011\\output\\EngineeringACQueryBySinglePo.xlsx"
     ],
     "artifacts_ok": true,
-    "input_tokens": 79062,
-    "output_tokens": 1288,
-    "model_calls": 46,
+    "input_tokens": 76020,
+    "output_tokens": 1578,
+    "model_calls": 42,
     "model": "d3-flash",
     "runner": "mcp"
   },
@@ -342,11 +348,11 @@
     "exit_code": 0,
     "status": "succeeded",
     "success": true,
-    "steps": 25,
+    "steps": 12,
     "termination_reason": "files_verified",
     "answer": "任务完成。验收文件已存入：EngineeringACQueryByMultiplePo.xlsx（7,046 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-012\\output，共 1 个文件，全部核实存在。",
-    "task_id": "dfbfbed80819",
-    "duration_s": 632.4,
+    "task_id": "c28eda574109",
+    "duration_s": 197.5,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-012\\output",
     "output_files": [
       "EngineeringACQueryByMultiplePo.xlsx"
@@ -359,10 +365,10 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-012\\output\\EngineeringACQueryByMultiplePo.xlsx"
     ],
     "artifacts_ok": true,
-    "input_tokens": 212112,
-    "output_tokens": 4149,
-    "model_calls": 111,
-    "model": "common",
+    "input_tokens": 92204,
+    "output_tokens": 1707,
+    "model_calls": 47,
+    "model": "d3-flash",
     "runner": "mcp"
   },
   {
@@ -371,11 +377,11 @@
     "exit_code": 0,
     "status": "succeeded",
     "success": true,
-    "steps": 18,
+    "steps": 17,
     "termination_reason": "files_verified",
-    "answer": "任务完成。验收文件已存入：AcceptanceDetailBySinglePo.xlsx（7,798 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-013\\output，共 1 个文件，全部核实存在。",
-    "task_id": "b09b652b9927",
-    "duration_s": 510.2,
+    "answer": "任务完成。验收文件已存入：AcceptanceDetailBySinglePo.xlsx（7,802 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-013\\output，共 1 个文件，全部核实存在。",
+    "task_id": "421f933cd0c8",
+    "duration_s": 259.6,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-013\\output",
     "output_files": [
       "AcceptanceDetailBySinglePo.xlsx"
@@ -388,8 +394,8 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-013\\output\\AcceptanceDetailBySinglePo.xlsx"
     ],
     "artifacts_ok": true,
-    "input_tokens": 173551,
-    "output_tokens": 3703,
+    "input_tokens": 107135,
+    "output_tokens": 2041,
     "model_calls": 72,
     "model": "d3-flash",
     "runner": "mcp"
@@ -400,11 +406,11 @@
     "exit_code": 0,
     "status": "succeeded",
     "success": true,
-    "steps": 11,
+    "steps": 9,
     "termination_reason": "files_verified",
-    "answer": "任务完成。验收文件已存入：AcceptanceDetailByMultiplePo.xlsx（6,287 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-014\\output，共 1 个文件，全部核实存在。",
-    "task_id": "c25eeee22ad8",
-    "duration_s": 281.3,
+    "answer": "任务完成。验收文件已存入：AcceptanceDetailByMultiplePo.xlsx（24,153 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-014\\output，共 1 个文件，全部核实存在。",
+    "task_id": "7bd0810b8ae8",
+    "duration_s": 141.4,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-014\\output",
     "output_files": [
       "AcceptanceDetailByMultiplePo.xlsx"
@@ -417,39 +423,37 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-014\\output\\AcceptanceDetailByMultiplePo.xlsx"
     ],
     "artifacts_ok": true,
-    "input_tokens": 68061,
-    "output_tokens": 1330,
-    "model_calls": 45,
+    "input_tokens": 59117,
+    "output_tokens": 1458,
+    "model_calls": 37,
     "model": "d3-flash",
     "runner": "mcp"
   },
   {
     "case": "browser-015",
     "name": "GDEMate测试策略导出",
-    "exit_code": 0,
-    "status": "succeeded",
-    "success": true,
-    "steps": 24,
-    "termination_reason": "files_verified",
-    "answer": "任务完成。验收文件已存入：GTSLLM_26.5.0_总体测试策略.doc（1,405,549 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-015\\output，共 1 个文件，全部核实存在。",
-    "task_id": "d98a1073df90",
-    "duration_s": 855.3,
+    "exit_code": 1,
+    "status": "failed",
+    "success": false,
+    "steps": 2,
+    "termination_reason": "artifact_missing",
+    "answer": "任务未完成：缺少验收文件 GTSLLM_26.5.0_总体测试策略.doc。",
+    "task_id": "0b043aecf555",
+    "duration_s": 407.3,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-015\\output",
-    "output_files": [
-      "GTSLLM_26.5.0_总体测试策略.doc"
-    ],
+    "output_files": [],
     "expected_files": [
       "GTSLLM_26.5.0_总体测试策略.doc"
     ],
-    "missing_files": [],
-    "resolved_files": [
-      "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-015\\output\\GTSLLM_26.5.0_总体测试策略.doc"
+    "missing_files": [
+      "GTSLLM_26.5.0_总体测试策略.doc"
     ],
-    "artifacts_ok": true,
-    "input_tokens": 158258,
-    "output_tokens": 4071,
-    "model_calls": 110,
-    "model": "d3-flash",
+    "resolved_files": [],
+    "artifacts_ok": false,
+    "input_tokens": 9261,
+    "output_tokens": 538,
+    "model_calls": 4,
+    "model": "common",
     "runner": "mcp"
   },
   {
@@ -458,14 +462,13 @@
     "exit_code": 0,
     "status": "succeeded",
     "success": true,
-    "steps": 20,
+    "steps": 13,
     "termination_reason": "files_verified",
     "answer": "任务完成。验收文件已存入：测试用例导出_26.5.RC1.xls（8,398,848 字节），保存目录：D:\\gui_agent_EXE\\gui_agent\\samples\\browser-016\\output，共 1 个文件，全部核实存在。",
-    "task_id": "5e76d5bd1336",
-    "duration_s": 612.9,
+    "task_id": "758b24ff86d1",
+    "duration_s": 342.3,
     "output_dir": "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-016\\output",
     "output_files": [
-      "Pangu-S-Test_26.5.RC1_r30040076_20261203171434.xls",
       "测试用例导出_26.5.RC1.xls"
     ],
     "expected_files": [
@@ -476,9 +479,9 @@
       "D:\\gui_agent_EXE\\gui_agent\\samples\\browser-016\\output\\测试用例导出_26.5.RC1.xls"
     ],
     "artifacts_ok": true,
-    "input_tokens": 157173,
-    "output_tokens": 2400,
-    "model_calls": 88,
+    "input_tokens": 107694,
+    "output_tokens": 1659,
+    "model_calls": 62,
     "model": "d3-flash",
     "runner": "mcp"
   }

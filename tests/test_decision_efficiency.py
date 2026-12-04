@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 from hybrid_agent.actions import Action, parse_decision_error
 from hybrid_agent.decision_context import current_brief
-from hybrid_agent.pipeline import Pipeline, premature_archive_delete_feedback
+from hybrid_agent.pipeline import (Pipeline, premature_archive_delete_feedback,
+                                   similar_artifact_hint)
 from hybrid_agent.prompts import build_format_feedback
 
 
@@ -144,3 +145,25 @@ def test_archive_delete_ignored_for_non_destructive_cli(tmp_path):
         "operation": "shell",
         "command": 'powershell Expand-Archive -Path "%s"' % (tmp_path / "附件下载的压缩包.zip")})
     assert premature_archive_delete_feedback(action, _archive_state(tmp_path), expected) is None
+
+
+# ---- 相似产物改名提示（browser-015 实测失败模式） -----------------------------
+
+def test_similar_artifact_hint_flags_version_mismatch(tmp_path):
+    (tmp_path / "GTSLLM 27.2.0 总体测试策略.docx").write_bytes(b"doc")
+    expected = [str(tmp_path / "GTSLLM_26.5.0_总体测试策略.doc")]
+    hints = similar_artifact_hint(expected)
+    assert hints and "cli rename" in hints[0]
+    assert "GTSLLM 27.2.0 总体测试策略.docx" in hints[0]
+
+
+def test_similar_artifact_hint_silent_when_file_exact(tmp_path):
+    (tmp_path / "GTSLLM_26.5.0_总体测试策略.doc").write_bytes(b"doc")
+    expected = [str(tmp_path / "GTSLLM_26.5.0_总体测试策略.doc")]
+    assert similar_artifact_hint(expected) == []
+
+
+def test_similar_artifact_hint_silent_without_similar_file(tmp_path):
+    (tmp_path / "完全无关.txt").write_bytes(b"x")
+    expected = [str(tmp_path / "GTSLLM_26.5.0_总体测试策略.doc")]
+    assert similar_artifact_hint(expected) == []
