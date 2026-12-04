@@ -1,4 +1,4 @@
-﻿# gui-agent uvx 接入指南（外部使用方）
+# gui-agent uvx 接入指南（外部使用方）
 
 > 一条命令拉起 gui-agent，不需要 clone 仓库、不需要自己装 Python 依赖。
 > 版本用 git tag 锁定（当前 `v1.0.0`）。仅支持 Windows。
@@ -50,7 +50,9 @@ settings.json 或服务启动环境里。
 
 ### 3.1 stdio（单客户端，最简配置）
 
-在你们 agent 的 MCP 配置里（`type` 字段必填）：
+在你们 agent 的 MCP 配置里（`type` 必填；`NO_PROXY` 必须包含仓库主机和
+`.huawei.com`——命令行工具走 HTTP_PROXY 会被公司代理劫持，浏览器能开
+GitLab 不代表 git 能拉；`--python` 固定版本消除各机器 Python 差异）：
 
 ```json
 {
@@ -59,11 +61,16 @@ settings.json 或服务启动环境里。
       "type": "stdio",
       "command": "uvx",
       "args": [
+        "--python", "3.12.10",
         "--from", "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.1",
         "gui-agent", "--stdio"
       ],
       "env": {
-        "NO_PROXY": "127.0.0.1,localhost"
+        "no_proxy": "127.0.0.1,localhost,.huawei.com,10.170.31.148",
+        "NO_PROXY": "127.0.0.1,localhost,.huawei.com,10.170.31.148",
+        "BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
+        "BAGENT_DECISION_MODEL": "common",
+        "BAGENT_DECISION_APIKEY": "你们的token"
       }
     }
   }
@@ -83,7 +90,7 @@ settings.json 或服务启动环境里。
 起一个常驻服务，所有客户端连同一个 HTTP 端点：
 
 ```powershell
-uvx --from "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.1" gui-agent --serve --port 8791
+uvx --python 3.12.10 --from "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.1" gui-agent --serve --port 8791
 ```
 
 客户端配置：
@@ -104,7 +111,7 @@ uvx --from "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.1" gui-agent --
 
 ## 4. 版本升级
 
-改配置里的 tag 即可，例如 `@v1.0.0` → `@v1.1.0`。**不要用分支名**
+改配置里的 tag 即可，例如 `@v1.1.1` → `@v1.2.0`。**不要用分支名**
 （`@dev_exe` 是浮动引用，每次可能解析到新代码，行为不可控）。
 
 ## 5. 常见问题
@@ -112,8 +119,11 @@ uvx --from "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.1" gui-agent --
 | 现象 | 处理 |
 |---|---|
 | 首次启动慢（1-2 分钟） | 正常：clone + 构建 + 装依赖；之后有缓存 |
-| `模型配置未就绪` | settings.json 缺 BAGENT_*，见第 2 节 |
-| MCP 初始化超时/504 | 客户端缺 `NO_PROXY=127.0.0.1,localhost` |
+| `模型配置未就绪` | 缺 BAGENT_DECISION_APIKEY，见第 2 节 |
+| MCP 初始化超时/504 | 客户端缺 `NO_PROXY`，见 3.1 的完整写法 |
+| **浏览器能开 GitLab 网页，但 uvx 拉取失败** | **命令行代理劫持**：浏览器走 PAC 对内网直连，git/uvx 走 HTTP_PROXY 被公司代理拦。`NO_PROXY` 必须包含仓库主机 IP（见 3.1）——外部实测踩过 |
+| git 相关报错 / 机器没有 git | 装 git，或改用 wheel 文件方式：`--from` 指向本地 `.whl` 文件（绕开 git，见分发说明） |
+| 各机器 Python 版本参差 | 配置里的 `--python 3.12.10` 已固定，uv 自动准备该版本 |
 | 端口 9333/8791 被占 | 已有实例在跑；stdio 多客户端冲突见 3.1 注意事项 |
 | 非 Windows 机器装上跑不了 | 仅支持 Windows（浏览器 CDP + 桌面操作依赖 win32） |
 
