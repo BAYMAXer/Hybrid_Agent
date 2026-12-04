@@ -4,6 +4,7 @@
   "方式一_stdio_推荐": {
     "mcpServers": {
       "gui-agent": {
+        "type": "stdio",
         "command": "uvx",
         "args": [
           "--from",

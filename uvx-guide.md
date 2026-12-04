@@ -50,12 +50,13 @@ settings.json 或服务启动环境里。
 
 ### 3.1 stdio（单客户端，最简配置）
 
-在你们 agent 的 MCP 配置里：
+在你们 agent 的 MCP 配置里（`type` 字段必填）：
 
 ```json
 {
   "mcpServers": {
     "gui-agent": {
+      "type": "stdio",
       "command": "uvx",
       "args": [
         "--from", "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.0.0",
