@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gui-agent"
-version = "1.0.0"
+version = "1.1.0"
 description = "Windows 常驻 GUI/浏览器智能体：MCP 服务 + 决策/定位/核查流水线"
 readme = "README.md"
 requires-python = ">=3.11"

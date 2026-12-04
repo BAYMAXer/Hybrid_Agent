@@ -1,4 +1,4 @@
-{
+﻿{
   "_说明": "gui-agent MCP 接入配置模板。方式一（stdio，推荐单客户端）：整段复制到你们 agent 平台的 mcpServers 配置里，只改 BAGENT_DECISION_APIKEY 为你们自己的决策模型 token。方式二（常驻 HTTP，多客户端共享）：先启动常驻服务（命令见 uvx-guide.md 3.2），再用 HTTP 配置。客户端环境必须有 NO_PROXY，否则公司代理会劫持本地请求。",
 
   "方式一_stdio_推荐": {
@@ -8,7 +8,7 @@
         "command": "uvx",
         "args": [
           "--from",
-          "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.0.0",
+          "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.0",
           "gui-agent",
           "--stdio"
         ],
@@ -23,7 +23,7 @@
   },
 
   "方式二_常驻HTTP_多客户端": {
-    "_前置": "先启动常驻服务：uvx --from \"git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.0.0\" gui-agent --serve --port 8791（决策 token 写在 %LOCALAPPDATA%\\GuiAgent\\settings.json 或服务启动环境里，客户端 env 传不进常驻服务）",
+    "_前置": "先启动常驻服务：uvx --from \"git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.0\" gui-agent --serve --port 8791（决策 token 写在 %LOCALAPPDATA%\\GuiAgent\\settings.json 或服务启动环境里，客户端 env 传不进常驻服务）",
     "mcpServers": {
       "gui-agent": {
         "type": "http",

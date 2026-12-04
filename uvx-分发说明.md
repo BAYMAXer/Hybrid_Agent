@@ -123,7 +123,8 @@ worker 槽位并存注意事项）。
 ## 8. 当前状态与待办
 
 - ✅ `pyproject.toml` 已提交（agent 代码零改动）
-- ✅ tag `v1.0.0` = 交付就绪状态（端点/云网关凭证内置，外部仅需决策 token）
+- ✅ tag `v1.1.0` = 当前交付版（工具面收窄：run_task 无 max_steps、6 个核心工具；
+  v1.0.0 已被消费故冻结，schema 不兼容变更按新版本号发布）
 - ✅ 端到端验证全通过（含"零 settings 文件 + 仅三项 env"最简形态）
 - ✅ **端点与云网关凭证已内置为代码默认值**——外部使用方只需提供
   `BAGENT_DECISION_APIKEY`（或三项决策 env），其余全部内置、可用 settings/env 覆盖

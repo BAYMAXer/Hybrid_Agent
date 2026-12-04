@@ -1,4 +1,4 @@
-# gui-agent uvx 接入指南（外部使用方）
+﻿# gui-agent uvx 接入指南（外部使用方）
 
 > 一条命令拉起 gui-agent，不需要 clone 仓库、不需要自己装 Python 依赖。
 > 版本用 git tag 锁定（当前 `v1.0.0`）。仅支持 Windows。
@@ -15,7 +15,7 @@ pip install uv
 验证：
 
 ```powershell
-uvx --from "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.0.0" gui-agent --version
+uvx --from "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.0" gui-agent --version
 # 预期输出：gui-agent 1.0.0
 ```
 
@@ -59,7 +59,7 @@ settings.json 或服务启动环境里。
       "type": "stdio",
       "command": "uvx",
       "args": [
-        "--from", "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.0.0",
+        "--from", "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.0",
         "gui-agent", "--stdio"
       ],
       "env": {
@@ -83,7 +83,7 @@ settings.json 或服务启动环境里。
 起一个常驻服务，所有客户端连同一个 HTTP 端点：
 
 ```powershell
-uvx --from "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.0.0" gui-agent --serve --port 8791
+uvx --from "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.0" gui-agent --serve --port 8791
 ```
 
 客户端配置：

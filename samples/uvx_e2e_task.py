@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """外部视角完整验证：uvx 拉起 gui-agent → MCP 握手 → 提交真实任务 → 拿到结果。"""
 import asyncio
 import os
@@ -7,7 +7,7 @@ import time
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-GIT_REF = "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.0.0"
+GIT_REF = "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.0"
 INSTRUCTION = ("打开 https://w3.huawei.com/next/indexa.html，阅读页面内容，"
                "总结这个页面提供了哪些主要信息和栏目入口，用中文分点回答")
 
