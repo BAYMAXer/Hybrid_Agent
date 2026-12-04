@@ -1,0 +1,17 @@
+label: PROBE-3 表单填写提交（完整指令版）
+status: succeeded
+termination: verified_by_model
+verification: {'status': 'passed', 'reason': 'Decision 评估器判断当前子任务已满足'}
+
+提交成功，登记编号 E551179
+
+---
+过程（8 步，零浪费）：
+s1 goto http://127.0.0.1:8799/form.html
+s2 type 姓名=张三 overwrite:true（正确覆盖预填的"李四"）
+s3 type 工号=30012345
+s4 select 部门=无线网络（原生下拉用 select 动作）
+s5 type 手机=13876453210
+s6 click 靠窗（单选钮）
+s7 click 提交
+s8 request_finish（从成功弹框读出动态生成的登记编号 E551179）

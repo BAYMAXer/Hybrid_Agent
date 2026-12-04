@@ -48,13 +48,15 @@ async def main():
     async with streamable_http_client(URL) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            # 探针 2：内容理解型——总结一篇 wiki 文档的核心内容
+            # 探针 4：必填项校验纠错循环——指令故意漏掉座位偏好
             await run_text_task(
                 session,
-                "打开 https://wiki.huawei.com/domains/19742/wiki/127440/WIKI2026102613523192，"
-                "通读这篇文档，总结它的核心内容：主题是什么、关键结论或数据有哪些、"
-                "适合什么读者。用中文分点回答，不要下载任何文件",
-                "PROBE-2 长文内容总结")
+                "打开 http://127.0.0.1:8799/form.html，"
+                "这是员工信息登记表。请填写：姓名=张三，工号=30012345，部门=无线网络，"
+                "手机=13876453210。填完后点击提交按钮；"
+                "如果页面提示有必填项未填或格式不正确，请按提示修正后重新提交，"
+                "直到出现提交成功的提示。完成后报告提交结果和登记编号",
+                "PROBE-4 必填项纠错循环")
 
 
 asyncio.run(main())

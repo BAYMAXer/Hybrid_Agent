@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>员工信息登记</title>
+<style>
+  body { font-family: "Microsoft YaHei", sans-serif; margin: 40px; background: #f5f6f7; }
+  .card { max-width: 520px; margin: 0 auto; background: #fff; padding: 32px 40px;
+          border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+  h2 { margin-top: 0; }
+  label { display: block; margin: 14px 0 4px; font-size: 14px; color: #333; }
+  input, select, textarea { width: 100%; padding: 8px 10px; border: 1px solid #ccc;
+          border-radius: 4px; font-size: 14px; box-sizing: border-box; }
+  .field-error { color: #d40000; font-size: 12px; margin-top: 2px; display: none; }
+  .banner { display: none; background: #fff2f0; border: 1px solid #ffccc7;
+            color: #d40000; padding: 10px 14px; border-radius: 4px; margin-bottom: 12px; }
+  button { margin-top: 22px; padding: 10px 36px; background: #007dffb3; color: #fff;
+           border: none; border-radius: 4px; font-size: 15px; cursor: pointer; }
+  button:hover { background: #007dff; }
+  .modal-mask { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.35); }
+  .modal { display: none; position: fixed; top: 40%; left: 50%; transform: translate(-50%, -50%);
+           background: #fff; padding: 32px 48px; border-radius: 8px; text-align: center;
+           box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+  .modal h3 { color: #0a8f3c; margin: 0 0 8px; }
+  .radio-row { display: flex; gap: 24px; align-items: center; }
+  .radio-row label { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+  .radio-row input { width: auto; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h2>员工信息登记表</h2>
+  <div id="banner" class="banner"></div>
+  <form id="regForm" novalidate>
+    <label for="name">姓名 *</label>
+    <input id="name" name="name" value="李四">
+    <div class="field-error" data-for="name">请填写姓名</div>
+
+    <label for="empno">工号 *（8位数字）</label>
+    <input id="empno" name="empno" placeholder="例如 30012345">
+    <div class="field-error" data-for="empno">请填写 8 位数字工号</div>
+
+    <label for="dept">部门 *</label>
+    <select id="dept" name="dept">
+      <option value="">请选择</option>
+      <option value="无线网络">无线网络</option>
+      <option value="数据存储">数据存储</option>
+      <option value="光产品">光产品</option>
+      <option value="数字能源">数字能源</option>
+    </select>
+    <div class="field-error" data-for="dept">请选择部门</div>
+
+    <label for="phone">手机 *（11位）</label>
+    <input id="phone" name="phone" placeholder="11 位手机号">
+    <div class="field-error" data-for="phone">请填写 11 位手机号</div>
+
+    <label for="email">邮箱（选填）</label>
+    <input id="email" name="email" placeholder="name@huawei.com">
+
+    <label>座位偏好 *</label>
+    <div class="radio-row">
+      <label><input type="radio" name="seat" value="靠窗"> 靠窗</label>
+      <label><input type="radio" name="seat" value="靠过道"> 靠过道</label>
+    </div>
+    <div class="field-error" data-for="seat">请选择座位偏好</div>
+
+    <label for="note">备注（选填）</label>
+    <textarea id="note" rows="2"></textarea>
+
+    <button type="button" id="submitBtn">提 交</button>
+  </form>
+</div>
+
+<div id="modalMask" class="modal-mask"></div>
+<div id="successModal" class="modal" role="dialog" aria-label="提交成功">
+  <h3>提交成功！</h3>
+  <p>您的信息已登记，登记编号 <b id="regNo"></b>。</p>
+  <button id="closeModal" type="button">关闭</button>
+</div>
+
+<script>
+(function () {
+  var submitted = {};
+  function setErr(id, show) {
+    var el = document.querySelector('.field-error[data-for="' + id + '"]');
+    if (el) el.style.display = show ? 'block' : 'none';
+  }
+  document.getElementById('submitBtn').addEventListener('click', function () {
+    var name = document.getElementById('name').value.trim();
+    var empno = document.getElementById('empno').value.trim();
+    var dept = document.getElementById('dept').value;
+    var phone = document.getElementById('phone').value.trim();
+    var seat = document.querySelector('input[name="seat"]:checked');
+    var banner = document.getElementById('banner');
+    var problems = [];
+    ['name','empno','dept','phone','seat'].forEach(function(id){ setErr(id, false); });
+    if (!name) { setErr('name', true); problems.push('姓名'); }
+    if (!/^\d{8}$/.test(empno)) { setErr('empno', true); problems.push('工号（8位数字）'); }
+    if (!dept) { setErr('dept', true); problems.push('部门'); }
+    if (!/^1\d{10}$/.test(phone)) { setErr('phone', true); problems.push('手机（11位）'); }
+    if (!seat) { setErr('seat', true); problems.push('座位偏好'); }
+    if (problems.length) {
+      banner.textContent = '提交失败：以下必填项未填或格式不正确：' + problems.join('、') + '。请修正后重新提交。';
+      banner.style.display = 'block';
+      return;
+    }
+    banner.style.display = 'none';
+    submitted = { name: name, empno: empno, dept: dept, phone: phone, seat: seat.value };
+    document.getElementById('regNo').textContent = 'E' + Date.now().toString().slice(-6);
+    document.getElementById('modalMask').style.display = 'block';
+    document.getElementById('successModal').style.display = 'block';
+    document.getElementById('regForm').style.display = 'none';
+  });
+  document.getElementById('closeModal').addEventListener('click', function () {
+    document.getElementById('successModal').style.display = 'none';
+    document.getElementById('modalMask').style.display = 'none';
+    document.getElementById('regForm').style.display = 'block';
+  });
+})();
+</script>
+</body>
+</html>
