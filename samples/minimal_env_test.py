@@ -43,7 +43,7 @@ async def main():
                 print("    errors:", config.get("errors"), flush=True)
                 return
             result = await session.call_tool("run_task", {
-                "instruction": INSTRUCTION, "max_steps": 30, "wait_seconds": 0})
+                "instruction": INSTRUCTION, "wait_seconds": 0})
             task_id = result.structured_content["result"]["task_id"]
             print(f"[3] 任务提交：{task_id}", flush=True)
             deadline = time.time() + 600

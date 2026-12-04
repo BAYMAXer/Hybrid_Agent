@@ -25,7 +25,7 @@ async def main():
             await session.initialize()
             print(f"[1] uvx 拉起 + MCP 握手 OK（{time.time()-started:.0f}s）", flush=True)
             result = await session.call_tool("run_task", {
-                "instruction": INSTRUCTION, "max_steps": 30, "wait_seconds": 0})
+                "instruction": INSTRUCTION, "wait_seconds": 0})
             task_id = result.structured_content["result"]["task_id"]
             print(f"[2] 任务已提交：{task_id}", flush=True)
             deadline = time.time() + 600

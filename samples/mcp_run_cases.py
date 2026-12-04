@@ -65,7 +65,7 @@ async def run_case(session, case, progress) -> dict:
     started = time.time()
     print(f"\n===== {case_id} {case['用例名称']} [mcp] =====", flush=True)
     result = await session.call_tool("run_task", {
-        "instruction": instruction, "max_steps": 70, "wait_seconds": 240,
+        "instruction": instruction, "wait_seconds": 240,
         "expected_files": expected, "output_dir": str(out)})
     data = (result.structured_content or {}).get("result") or {}
     task_id = data.get("task_id")

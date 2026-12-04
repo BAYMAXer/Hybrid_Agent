@@ -137,3 +137,39 @@ def test_mcp_tools_in_memory():
         assert '"ok": true' in status_text
     finally:
         service.shutdown()
+
+
+CORE_TOOLS = {"run_task", "wait_task", "get_task", "list_tasks", "cancel_task",
+              "agent_status"}
+LEGACY_TOOLS = {"start_browser_flow", "wait_browser_flow", "continue_browser_flow",
+                "browser_status", "browser_cancel", "browser_bridge_status"}
+
+
+def test_legacy_tools_hidden_by_default():
+    """对外只暴露 6 个核心工具：browser-agent/v1 别名默认关闭。"""
+    settings = load_runtime_settings(cloud_env())
+    service = build_service(settings, runner=_FakeRunner())
+    try:
+        async def scenario():
+            async with Client(service.server) as client:
+                return await client.list_tools()
+
+        names = {tool.name for tool in asyncio.run(scenario()).tools}
+        assert names == CORE_TOOLS
+    finally:
+        service.shutdown()
+
+
+def test_legacy_tools_enabled_by_env(monkeypatch):
+    monkeypatch.setenv("GUI_AGENT_LEGACY_TOOLS", "1")
+    settings = load_runtime_settings(cloud_env())
+    service = build_service(settings, runner=_FakeRunner())
+    try:
+        async def scenario():
+            async with Client(service.server) as client:
+                return await client.list_tools()
+
+        names = {tool.name for tool in asyncio.run(scenario()).tools}
+        assert LEGACY_TOOLS <= names
+    finally:
+        service.shutdown()

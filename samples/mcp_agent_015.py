@@ -27,7 +27,7 @@ async def main():
         async with ClientSession(read, write) as session:
             await session.initialize()
             r = await session.call_tool("run_task", {
-                "instruction": instruction, "max_steps": 70, "wait_seconds": 240,
+                "instruction": instruction, "wait_seconds": 240,
                 "expected_files": expected, "output_dir": str(out)})
             data = r.structured_content.get("result") if r.structured_content else None
             print("initial", data.get("status") if data else r.model_dump())

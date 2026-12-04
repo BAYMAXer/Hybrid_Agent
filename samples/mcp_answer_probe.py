@@ -27,7 +27,6 @@ async def main():
             await session.initialize()
             result = await session.call_tool("run_task", {
                 "instruction": INSTRUCTION,
-                "max_steps": 15,
                 "wait_seconds": 240,
                 "expected_files": EXPECTED,
                 "output_dir": str(OUT),

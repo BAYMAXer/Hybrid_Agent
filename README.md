@@ -127,7 +127,6 @@ async def main():
             await session.initialize()
             result = await session.call_tool("run_task", {
                 "instruction": "打开 https://example.com，读出页面标题",
-                "max_steps": 12,
                 "wait_seconds": 240,
                 "output_dir": r"D:\work\out",
                 "expected_files": [r"D:\work\out\result.txt"],
@@ -463,7 +462,8 @@ Invoke-WebRequest http://127.0.0.1:8791/health -UseBasicParsing
 ```
 
 确认 `ok=true`、`version=1.0.0`、`queue.queue_depth=0`、`config.ready=true`、
-`config.max_steps`（当前默认 40，长任务调用时可传 `max_steps=70` 覆盖）。
+`config.max_steps`（当前默认 40；调整用 settings 的 `GUI_AGENT_MAX_STEPS`，
+MCP 调用方不再传步数预算）。
 
 ### 5.10 ⑨ MCP 冒烟（一条真实任务）
 
@@ -628,20 +628,20 @@ powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData
 
 ### 7.3 工具
 
+对外只暴露 6 个核心工具（browser-agent/v1 兼容别名默认关闭，
+`GUI_AGENT_LEGACY_TOOLS=1` 开启——别名会让工具列表翻倍、诱导 LLM 选错工具）：
+
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `run_task` | `instruction, max_steps=0, wait_seconds=0, expected_files=None, output_dir=""` | 提交任务；`wait_seconds>0` 最多等 240s |
+| `run_task` | `instruction, wait_seconds=0, expected_files=None, output_dir=""` | 提交任务；`wait_seconds>0` 最多等 240s。步数预算不暴露（服务端默认+墙钟+自动结束足够，调用方乱猜步数会浪费整次任务） |
 | `wait_task` | `task_id, timeout_seconds=240` | 等终态 |
 | `get_task` | `task_id` | 查状态/进度 |
 | `list_tasks` | `limit=10` | 最近任务 + 队列 |
 | `cancel_task` | `task_id=""` | 空 id 取消当前任务；多任务并发运行时返回 `ambiguous_multiple_running` 要求带 id |
 | `agent_status` | — | 就绪、模型端点、浏览器、队列 |
-| `start_browser_flow` | `raw_user_message, wait_seconds=0` | 兼容旧 browser-agent/v1 |
-| `wait_browser_flow` | `task_id, wait_seconds=240` | 兼容 |
-| `continue_browser_flow` | `raw_user_message="", task_id="", wait_seconds=0` | 有 task_id 恢复；无 task_id 优先最近任务；不会新建空白任务 |
-| `browser_status` | `task_id=""` | 空 id 返回最近任务，不是 idle |
-| `browser_cancel` | `task_id=""` | 兼容 |
-| `browser_bridge_status` | — | 兼容 |
+
+兼容别名（需 `GUI_AGENT_LEGACY_TOOLS=1`）：`start_browser_flow` / `wait_browser_flow` /
+`continue_browser_flow` / `browser_status` / `browser_cancel` / `browser_bridge_status`。
 
 ### 7.4 推荐调用方式
 

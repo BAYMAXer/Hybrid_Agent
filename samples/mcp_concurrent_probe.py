@@ -31,7 +31,7 @@ async def submit(session, case_id):
     out.mkdir(parents=True, exist_ok=True)
     instruction = instruction.replace("{out}", str(out))
     result = await session.call_tool("run_task", {
-        "instruction": instruction, "max_steps": 40, "wait_seconds": 0,
+        "instruction": instruction, "wait_seconds": 0,
         "expected_files": [str(out / n) for n in names], "output_dir": str(out)})
     data = (result.structured_content or {}).get("result") or {}
     return data.get("task_id"), out

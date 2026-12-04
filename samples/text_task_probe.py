@@ -15,7 +15,7 @@ async def run_text_task(session, instruction, label, poll_s=600):
     print("instruction:", instruction[:120], flush=True)
     started = time.time()
     result = await session.call_tool("run_task", {
-        "instruction": instruction, "max_steps": 30, "wait_seconds": 0})
+        "instruction": instruction, "wait_seconds": 0})
     task_id = result.structured_content["result"]["task_id"]
     print("task_id:", task_id, flush=True)
     deadline = time.time() + poll_s

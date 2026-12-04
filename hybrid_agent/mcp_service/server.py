@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +20,6 @@ from .runner import GuiAgentRunner
 from .tasks import TaskManager, TaskRecord
 
 MAX_WAIT_SECONDS = 240
-MAX_STEPS_LIMIT = 200
 
 
 def _version() -> str:
@@ -95,23 +95,18 @@ def build_service(settings: RuntimeSettings,
     else:
         manager = TaskManager(runner.run)
 
-    def resolve_steps(max_steps: int) -> int:
-        if type(max_steps) is not int or max_steps < 0:
-            raise ValueError("max_steps 必须是非负整数")
-        if max_steps == 0:
-            return settings.max_steps
-        return max(1, min(max_steps, MAX_STEPS_LIMIT))
-
     def bounded_wait(wait_seconds: int) -> float:
         if type(wait_seconds) not in (int, float) or wait_seconds < 0:
             raise ValueError("wait_seconds 必须是非负数")
         return min(float(wait_seconds), MAX_WAIT_SECONDS)
 
-    def submit(instruction: str, max_steps: int = 0,
+    def submit(instruction: str,
                expected_files: Optional[list[str]] = None, output_dir: str = "") -> TaskRecord:
         if not settings.ready:
             raise RuntimeError("模型配置未就绪：" + "；".join(settings.errors))
-        return manager.submit(instruction, resolve_steps(max_steps), expected_files, output_dir)
+        # 步数预算不暴露给调用方：外部 LLM 会乱猜（实测猜 5 导致任务半途重跑）。
+        # 服务端默认（settings.max_steps）+ 墙钟 + 文件齐自动结束 + cancel_task 足够。
+        return manager.submit(instruction, settings.max_steps, expected_files, output_dir)
 
     server = MCPServer(
         "gui-agent", version=SERVICE_VERSION,
@@ -125,20 +120,19 @@ def build_service(settings: RuntimeSettings,
         ))
 
     @server.tool(name="run_task")
-    def run_task(instruction: str, max_steps: int = 0, wait_seconds: int = 0,
+    def run_task(instruction: str, wait_seconds: int = 0,
                  expected_files: Optional[list[str]] = None,
                  output_dir: str = "") -> Dict[str, Any]:
         """Start a GUI/browser task on the local machine.
 
         Args:
             instruction: Natural-language task for the agent.
-            max_steps: Optional step budget; 0 uses the configured default.
             wait_seconds: 0 returns immediately with a task_id; >0 waits up to 240s.
             expected_files: Optional absolute paths that must exist when the task ends.
                 When provided, missing files fail the task even if the model says done.
             output_dir: Optional directory for browser downloads / task artifacts.
         """
-        record = submit(instruction, max_steps, expected_files, output_dir)
+        record = submit(instruction, expected_files, output_dir)
         if wait_seconds:
             return manager.wait(record.task_id, bounded_wait(wait_seconds))
         return record.to_dict()
@@ -183,57 +177,60 @@ def build_service(settings: RuntimeSettings,
         """Report service readiness, model endpoints (no secrets), browser and queue state."""
         return _health()
 
-    # ---- 兼容 browser-agent/v1 的别名（现有技能不改也能用） ----------------
-    @server.tool(name="start_browser_flow")
-    def start_browser_flow(raw_user_message: str, wait_seconds: int = 0) -> Dict[str, Any]:
-        """Start a browser/GUI flow; returns browser-agent/v1 contract shape."""
-        record = submit(raw_user_message, 0)
-        if wait_seconds:
-            return _contract(manager.wait(record.task_id, bounded_wait(wait_seconds)))
-        return _contract(record)
-
-    @server.tool(name="wait_browser_flow")
-    def wait_browser_flow(task_id: str, wait_seconds: int = 240) -> Dict[str, Any]:
-        """Wait for a flow and return browser-agent/v1 contract shape."""
-        return _contract(manager.wait(task_id, bounded_wait(wait_seconds)))
-
-    @server.tool(name="continue_browser_flow")
-    def continue_browser_flow(raw_user_message: str = "", task_id: str = "",
-                              wait_seconds: int = 0) -> Dict[str, Any]:
-        """Resume the running/recent flow; never silently starts a URL-less task."""
-        record = manager.get(task_id) if task_id else manager.latest()
-        if record is not None and not record.terminal:
+    # ---- 兼容 browser-agent/v1 的别名（默认关闭，GUI_AGENT_LEGACY_TOOLS=1 开启） ----
+    # 对外只暴露 6 个核心工具：别名会让工具列表翻倍、诱导 LLM 选错工具。
+    legacy_tools = os.environ.get("GUI_AGENT_LEGACY_TOOLS", "").lower() in {"1", "true", "yes"}
+    if legacy_tools:
+        @server.tool(name="start_browser_flow")
+        def start_browser_flow(raw_user_message: str, wait_seconds: int = 0) -> Dict[str, Any]:
+            """Start a browser/GUI flow; returns browser-agent/v1 contract shape."""
+            record = submit(raw_user_message)
             if wait_seconds:
                 return _contract(manager.wait(record.task_id, bounded_wait(wait_seconds)))
             return _contract(record)
-        # 没有可恢复任务：只有明确给了新 URL 才允许新建，避免把“继续”文本变成空白页任务。
-        text = (raw_user_message or "").strip()
-        if not text:
-            raise ValueError("没有可恢复的任务，且未提供新的指令")
-        if "http://" in text or "https://" in text:
-            return start_browser_flow(text, wait_seconds)
-        return {"kind": "failed", "task_id": task_id or (record.task_id if record else ""),
-                "error": {"code": "no_running_task",
-                          "message": "原任务已结束；请用 start_browser_flow 重新提交包含目标 URL 的完整任务"}}
 
-    @server.tool(name="browser_status")
-    def browser_status(task_id: str = "") -> Dict[str, Any]:
-        """Return a flow's contract state; empty task_id uses the latest task."""
-        record = manager.get(task_id) if task_id else manager.latest()
-        if record is not None:
-            return _contract(record)
-        return {"kind": "idle", **manager.status()}
+        @server.tool(name="wait_browser_flow")
+        def wait_browser_flow(task_id: str, wait_seconds: int = 240) -> Dict[str, Any]:
+            """Wait for a flow and return browser-agent/v1 contract shape."""
+            return _contract(manager.wait(task_id, bounded_wait(wait_seconds)))
 
-    @server.tool(name="browser_cancel")
-    def browser_cancel(task_id: str = "") -> Dict[str, Any]:
-        """Cancel a flow; empty task_id cancels the running task."""
-        result = cancel_task(task_id)
-        return {"kind": "cancelled" if result.get("cancelled") else "idle", **result}
+        @server.tool(name="continue_browser_flow")
+        def continue_browser_flow(raw_user_message: str = "", task_id: str = "",
+                                  wait_seconds: int = 0) -> Dict[str, Any]:
+            """Resume the running/recent flow; never silently starts a URL-less task."""
+            record = manager.get(task_id) if task_id else manager.latest()
+            if record is not None and not record.terminal:
+                if wait_seconds:
+                    return _contract(manager.wait(record.task_id, bounded_wait(wait_seconds)))
+                return _contract(record)
+            # 没有可恢复任务：只有明确给了新 URL 才允许新建，避免把“继续”文本变成空白页任务。
+            text = (raw_user_message or "").strip()
+            if not text:
+                raise ValueError("没有可恢复的任务，且未提供新的指令")
+            if "http://" in text or "https://" in text:
+                return start_browser_flow(text, wait_seconds)
+            return {"kind": "failed", "task_id": task_id or (record.task_id if record else ""),
+                    "error": {"code": "no_running_task",
+                              "message": "原任务已结束；请用 start_browser_flow 重新提交包含目标 URL 的完整任务"}}
 
-    @server.tool(name="browser_bridge_status")
-    def browser_bridge_status() -> Dict[str, Any]:
-        """Diagnostics: service version, readiness, browser connection and queue."""
-        return _health()
+        @server.tool(name="browser_status")
+        def browser_status(task_id: str = "") -> Dict[str, Any]:
+            """Return a flow's contract state; empty task_id uses the latest task."""
+            record = manager.get(task_id) if task_id else manager.latest()
+            if record is not None:
+                return _contract(record)
+            return {"kind": "idle", **manager.status()}
+
+        @server.tool(name="browser_cancel")
+        def browser_cancel(task_id: str = "") -> Dict[str, Any]:
+            """Cancel a flow; empty task_id cancels the running task."""
+            result = cancel_task(task_id)
+            return {"kind": "cancelled" if result.get("cancelled") else "idle", **result}
+
+        @server.tool(name="browser_bridge_status")
+        def browser_bridge_status() -> Dict[str, Any]:
+            """Diagnostics: service version, readiness, browser connection and queue."""
+            return _health()
 
     def _health() -> Dict[str, Any]:
         return {

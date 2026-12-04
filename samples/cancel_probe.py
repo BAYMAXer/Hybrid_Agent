@@ -20,8 +20,7 @@ async def main():
             # ---- 1) 冲突拒绝：与排队/运行任务重叠的 expected_files ----
             long_task = await session.call_tool("run_task", {
                 "instruction": "打开 https://wiki.huawei.com/domains/19742/wiki/127440/WIKI2026102613523192，"
-                               "导出 md 文件保存到 " + OUT + " 目录",
-                "max_steps": 40, "wait_seconds": 0,
+                               "导出 md 文件保存到 " + OUT + " 目录", "wait_seconds": 0,
                 "expected_files": [OUT + r"\vLLM-Benchmark测试.md"],
                 "output_dir": OUT})
             task_id = long_task.structured_content["result"]["task_id"]
