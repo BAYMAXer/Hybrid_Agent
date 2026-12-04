@@ -1,14 +1,8 @@
 {
-  "_说明": "gui-agent 外发配置（gui-agent 团队已填好端点与云网关凭证）。使用方只需填 BAGENT_DECISION_APIKEY（自己的决策模型 token），然后保存为 %LOCALAPPDATA%\\GuiAgent\\settings.json。日志上报走公司网关（凭证已内置，无需填写）。",
+  "_说明": "gui-agent 外发配置（端点与云网关凭证已全部内置在程序默认值里）。使用方只需填 BAGENT_DECISION_APIKEY（自己的决策模型 token），然后保存为 %LOCALAPPDATA%\\GuiAgent\\settings.json。stdio 模式也可以不建此文件，把这三个值直接写进 MCP 配置的 env 字段。",
   "_放置路径": "%LOCALAPPDATA%\\GuiAgent\\settings.json",
+
   "BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
   "BAGENT_DECISION_MODEL": "common",
-  "BAGENT_DECISION_APIKEY": "",
-  "BAGENT_GROUNDING_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/groundingcloud",
-  "BAGENT_VERIFICATION_URL": "https://apigw-dgg-b0.huawei.com/api/GUIagent/Jevcloud",
-  "BAGENT_CLOUD_AUTHORIZATION": "bearer sh0liz5MvKA9IEBcxIu5-n_TAMNIN6jFe-poTupvPRcwUlX6N7jHtXwcBBRppuVIIMQfwYCiYIuivz6GvSaA5g",
-  "BAGENT_CLOUD_HW_APPKEY": "QgPFBtBtU88m2dzBSfZglg==",
-  "BAGENT_CLOUD_HW_ID": "S00000000000000000000000000002638",
-  "GUI_AGENT_LOG_URL": "https://apigw-dgg-b0.huawei.com/api/GUIAgent",
-  "GUI_AGENT_LOG_DISABLED": "0"
+  "BAGENT_DECISION_APIKEY": ""
 }

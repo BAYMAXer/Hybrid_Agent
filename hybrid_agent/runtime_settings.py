@@ -44,6 +44,16 @@ DEFAULT_LOG_TOKEN = "bb04152fb8a42e9aec97a5d099740b986384425f4599379e"
 DEFAULT_LOG_HW_APPKEY = "QgPFBtBtU88m2dzBSfZglg=="
 DEFAULT_LOG_HW_ID = "S00000000000000000000000000002638"
 DEFAULT_LOG_REQUESTER = "闫星宇 30083466 2026-11-25 16:39"
+
+# 共享端点与云网关凭证内置为默认值（与日志网关凭证同模式）：
+# 外部使用方只需提供决策 token（BAGENT_DECISION_APIKEY），
+# 其余全部可用 settings.json / 环境变量覆盖。
+DEFAULT_DECISION_URL = "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages"
+DEFAULT_GROUNDING_URL = "https://apigw-dgg-b0.huawei.com/api/GUIagent/groundingcloud"
+DEFAULT_VERIFICATION_URL = "https://apigw-dgg-b0.huawei.com/api/GUIagent/Jevcloud"
+DEFAULT_CLOUD_AUTHORIZATION = "bearer sh0liz5MvKA9IEBcxIu5-n_TAMNIN6jFe-poTupvPRcwUlX6N7jHtXwcBBRppuVIIMQfwYCiYIuivz6GvSaA5g"
+DEFAULT_CLOUD_HW_APPKEY = "QgPFBtBtU88m2dzBSfZglg=="
+DEFAULT_CLOUD_HW_ID = "S00000000000000000000000000002638"
 _BOOL_FALSE = {"0", "false", "no", "off", ""}
 
 
@@ -147,9 +157,10 @@ def _decision_headers(env: Mapping[str, str]) -> Dict[str, str]:
 
 
 def _cloud_headers(env: Mapping[str, str]) -> Dict[str, str]:
-    authorization = _text(env, "BAGENT_CLOUD_AUTHORIZATION")
-    appkey = _text(env, "BAGENT_CLOUD_HW_APPKEY")
-    hw_id = _text(env, "BAGENT_CLOUD_HW_ID")
+    authorization = (_text(env, "BAGENT_CLOUD_AUTHORIZATION")
+                     or DEFAULT_CLOUD_AUTHORIZATION)
+    appkey = _text(env, "BAGENT_CLOUD_HW_APPKEY") or DEFAULT_CLOUD_HW_APPKEY
+    hw_id = _text(env, "BAGENT_CLOUD_HW_ID") or DEFAULT_CLOUD_HW_ID
     if not authorization:
         raise ValueError("缺少 BAGENT_CLOUD_AUTHORIZATION（完整 Authorization 值）")
     headers = {"Authorization": _clean_header("BAGENT_CLOUD_AUTHORIZATION", authorization)}
@@ -281,22 +292,19 @@ def load_runtime_settings(env: Optional[Mapping[str, str]] = None) -> RuntimeSet
             raise ValueError("BAGENT_DECISION_EXTRA_BODY 必须是 JSON 对象")
         extra_body = parsed
 
-    # 决策模型
-    decision_url = _text(values, "BAGENT_DECISION_URL")
-    if not decision_url:
-        errors.append("缺少 BAGENT_DECISION_URL")
-    else:
-        try:
-            decision_url = validate_endpoint(decision_url, "BAGENT_DECISION_URL")
-            headers = _decision_headers(values)
-            api_key = _text(values, "BAGENT_DECISION_APIKEY") or "EMPTY"
-            settings.decision = ModelConfig(
-                name=_text(values, "BAGENT_DECISION_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL,
-                url=decision_url, api_key=api_key, endpoint_mode="full",
-                headers=headers, verify=settings.verify, vision=True,
-                extra_body=extra_body)
-        except ValueError as exc:
-            errors.append(str(exc))
+    # 决策模型（URL/模型名有内置默认；token 是唯一必须由使用方提供的值）
+    decision_url = _text(values, "BAGENT_DECISION_URL") or DEFAULT_DECISION_URL
+    try:
+        decision_url = validate_endpoint(decision_url, "BAGENT_DECISION_URL")
+        headers = _decision_headers(values)
+        api_key = _text(values, "BAGENT_DECISION_APIKEY") or "EMPTY"
+        settings.decision = ModelConfig(
+            name=_text(values, "BAGENT_DECISION_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL,
+            url=decision_url, api_key=api_key, endpoint_mode="full",
+            headers=headers, verify=settings.verify, vision=True,
+            extra_body=extra_body)
+    except ValueError as exc:
+        errors.append(str(exc))
 
     # grounding 与 Jev 共用云网关鉴权头；其中任一角色缺失不阻止另一个。
     cloud_headers: Optional[Dict[str, str]] = None
@@ -307,10 +315,8 @@ def load_runtime_settings(env: Optional[Mapping[str, str]] = None) -> RuntimeSet
     else:
         cloud_error = ""
 
-    grounding_url = _text(values, "BAGENT_GROUNDING_URL")
-    if not grounding_url:
-        errors.append("缺少 BAGENT_GROUNDING_URL")
-    elif cloud_headers is None:
+    grounding_url = _text(values, "BAGENT_GROUNDING_URL") or DEFAULT_GROUNDING_URL
+    if cloud_headers is None:
         errors.append(f"grounding 不可用：{cloud_error}")
     else:
         try:
@@ -323,10 +329,9 @@ def load_runtime_settings(env: Optional[Mapping[str, str]] = None) -> RuntimeSet
         except ValueError as exc:
             errors.append(str(exc))
 
-    verification_url = _text(values, "BAGENT_VERIFICATION_URL")
-    if not verification_url:
-        errors.append("缺少 BAGENT_VERIFICATION_URL")
-    elif cloud_headers is None:
+    verification_url = (_text(values, "BAGENT_VERIFICATION_URL")
+                       or DEFAULT_VERIFICATION_URL)
+    if cloud_headers is None:
         errors.append(f"Jev 核验不可用：{cloud_error}")
     else:
         try:

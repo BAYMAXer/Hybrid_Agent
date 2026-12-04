@@ -44,25 +44,38 @@ def test_gateway_auth_mode_when_hw_fields_present():
     assert settings.decision.headers == {"X-HW-APPKEY": "ak", "X-HW-ID": "id"}
 
 
-def test_missing_roles_are_reported_not_raised():
+def test_minimal_env_needs_only_decision_token():
+    """端点/云网关凭证已内置：外部使用方只提供决策 token 即可就绪。"""
+    settings = load_runtime_settings({"BAGENT_DECISION_APIKEY": "key-only"})
+    assert settings.ready
+    assert settings.decision.url == "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages"
+    assert settings.decision.headers["Authorization"] == "Bearer key-only"
+    assert settings.grounding.url == "https://apigw-dgg-b0.huawei.com/api/GUIagent/groundingcloud"
+    assert settings.judge.url == "https://apigw-dgg-b0.huawei.com/api/GUIagent/Jevcloud"
+    assert settings.grounding.headers["Authorization"].startswith("bearer ")
+    assert settings.grounding.headers["X-HW-APPKEY"]
+
+
+def test_missing_token_is_reported_not_raised():
     settings = load_runtime_settings({})
     assert not settings.ready
+    assert settings.decision is None
     joined = "；".join(settings.errors)
-    assert "BAGENT_DECISION_URL" in joined
-    assert "BAGENT_GROUNDING_URL" in joined
-    assert "BAGENT_VERIFICATION_URL" in joined
+    assert "BAGENT_DECISION_APIKEY" in joined
+    # URL 已有内置默认，不再报缺失
+    assert "缺少" not in joined
 
 
 def test_incomplete_auth_is_explicit():
     settings = load_runtime_settings({
         "BAGENT_DECISION_URL": "https://gw/a",
         "BAGENT_DECISION_HW_APPKEY": "only-appkey",
-        "BAGENT_GROUNDING_URL": "https://gw/g",
-        "BAGENT_VERIFICATION_URL": "https://gw/v",
     })
     assert not settings.ready
     assert any("鉴权不完整" in error for error in settings.errors)
-    assert any("BAGENT_CLOUD_AUTHORIZATION" in error for error in settings.errors)
+    # 云网关凭证已内置：grounding/Jev 不再因缺少显式凭证而失败
+    assert settings.grounding is not None
+    assert settings.judge is not None
 
 
 def test_rejects_plain_http_remote_endpoint():
