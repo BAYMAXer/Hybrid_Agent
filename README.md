@@ -1076,14 +1076,22 @@ wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 Remove-Item D:\gui_agent_test_home -Recurse -Force
 ```
 
-升级：
+升级（本机常驻服务已迁移到 uv tool 安装，exe 保留为兜底不再启动）：
 
 ```powershell
-python -m PyInstaller --noconfirm --clean packaging\gui_agent.spec
-xcopy dist\gui-agent "$env:LOCALAPPDATA\GuiAgent\app" /E /I /Y
+# 1) 升级到新 tag（持久化安装，启动零网络依赖）
+uv tool install --from "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.2.0" gui-agent --reinstall
+# 2) 重启
 Get-Process gui-agent | Stop-Process -Force
 wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 ```
+
+> 自启动 VBS 启动的是 `%USERPROFILE%\.local\bin\gui-agent.exe`（uv tool 安装的 shim）。
+> VBS 必须是纯 ASCII——中文注释会被 wscript 按 ANSI 解析导致整个脚本失效。
+> exe 构建链（PyInstaller spec / install.ps1 / zip）完整保留在仓库，
+> 仅在目标机器无法安装 uv 时启用。
+
+升级（exe 兜底路径，仅无法装 uv 的机器）：
 
 ---
 
