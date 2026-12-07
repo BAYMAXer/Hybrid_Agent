@@ -1,5 +1,5 @@
 {
-  "_说明": "gui-agent MCP 接入配置模板（双区版）。黄区用户用 codehub-y 仓地址，绿区用户用 codehub-g 仓地址，按所在区选一套。只改 BAGENT_DECISION_APIKEY 为自己的决策模型 token。首次拉取会提示输入 CodeHub 凭证（git 凭证管理器记住后不再问），需要先向仓库管理员申请读权限。NO_PROXY 必须含 .huawei.com（命令行代理劫持实测踩过）；--python 固定版本消除各机器 Python 差异（下载失败时删掉该行用系统 Python）。",
+  "_说明": "gui-agent MCP 接入配置模板（双区版，纯配置连接）。用户填两处：①仓地址里的 CodeHub 工号和密码/令牌（URL 形式内嵌，无需任何手动命令）；②BAGENT_DECISION_APIKEY。密码含特殊字符需 URL 编码（@→%40、:→%3A、#→%23）。仓库为内部公开：任何员工账号可读，无需申请仓库成员。NO_PROXY 必须保留（命令行代理劫持实测踩过）；--python 固定版本消除各机器 Python 差异（下载失败时删掉该行）。",
   "_放置位置": "你们 agent 平台的 mcpServers 配置",
 
   "黄区用户_stdio": {
@@ -9,7 +9,7 @@
         "command": "uvx",
         "args": [
           "--python", "3.12.10",
-          "--from", "git+https://codehub-y.huawei.com/r30040076/GTSLLM_gui_agent.git@v1.1.1",
+          "--from", "git+https://你的CodeHub工号:你的CodeHub密码@codehub-y.huawei.com/r30040076/GTSLLM_gui_agent.git@v1.1.1",
           "gui-agent", "--stdio"
         ],
         "env": {
@@ -30,7 +30,7 @@
         "command": "uvx",
         "args": [
           "--python", "3.12.10",
-          "--from", "git+https://codehub-g.huawei.com/g00943168/GTSLLM_gui_agent.git@v1.1.1",
+          "--from", "git+https://你的CodeHub工号:你的CodeHub密码@codehub-g.huawei.com/g00943168/GTSLLM_gui_agent.git@v1.1.1",
           "gui-agent", "--stdio"
         ],
         "env": {
@@ -56,8 +56,8 @@
   },
 
   "_排障": {
-    "首次拉取提示输入凭证": "输入 CodeHub 用户名密码/token（需先向仓库管理员申请读权限）；git 凭证管理器记住后不再问",
-    "浏览器能开 CodeHub 网页但 uvx 拉取失败": "命令行代理劫持：检查 NO_PROXY 是否含 .huawei.com",
+    "407 CONNECT tunnel failed": "命令行被公司代理劫持：确认 NO_PROXY 保留在 env 里（平台拉起的进程会带上）；手动测试时需先设系统级 NO_PROXY（见 uvx-guide 第 1 节）",
+    "401/403 或反复要求凭证": "检查仓地址里的工号/密码是否正确、特殊字符是否已 URL 编码；建议用 CodeHub 的访问令牌代替登录密码",
     "--python 报下载失败": "删掉 --python 3.12.10 行，用系统 Python（需 ≥3.11）",
     "git 相关报错": "装 git，或改用 wheel 文件方式（--from 指向本地 .whl）"
   }

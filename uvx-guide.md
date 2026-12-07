@@ -4,8 +4,8 @@
 > 版本用 git tag 锁定（当前 `v1.1.1`）。仅支持 Windows。
 > **按所在区选仓库地址**：黄区用户用 `codehub-y.huawei.com/r30040076/...`，
 > 绿区用户用 `codehub-g.huawei.com/g00943168/...`（见 3.1）。
-> 首次拉取会提示输入 CodeHub 凭证（需先向仓库管理员申请读权限），
-> git 凭证管理器记住后不再问。
+> 仓库为内部公开：**任何员工账号可读**（无需申请仓库成员）；
+> CodeHub 凭证直接内嵌在仓地址里（见 3.1），**纯配置即可连接**。
 
 ## 1. 前置条件（一次性）
 
@@ -16,7 +16,8 @@ pip install uv
 # 或从 https://docs.astral.sh/uv/getting-started/installation/ 下载安装脚本
 ```
 
-**设置系统级代理豁免（必做，否则命令行被公司代理劫持报 407）**：
+**设置系统级代理豁免（建议，手动测试前必做）**——MCP 配置里的 NO_PROXY
+只对平台拉起的进程生效；手动在 PowerShell 里跑 uvx 时需要自己带上：
 
 ```powershell
 [Environment]::SetEnvironmentVariable("NO_PROXY", "127.0.0.1,localhost,.huawei.com", "User")
@@ -24,20 +25,15 @@ pip install uv
 # 设置后关掉 PowerShell 重开一个新窗口
 ```
 
-**手动首拉（必做一次，让 git 存住 CodeHub 凭证）**——MCP 平台拉起的
-uvx 是隐藏进程，凭证弹窗弹不出来，所以第一次必须手动：
+**手动验证（可选，验证通过则 MCP 配置必然可用）**：
 
 ```powershell
-# 黄区用户
-uvx --from "git+https://codehub-y.huawei.com/r30040076/GTSLLM_gui_agent.git@v1.1.1" gui-agent --version
-# 绿区用户
-uvx --from "git+https://codehub-g.huawei.com/g00943168/GTSLLM_gui_agent.git@v1.1.1" gui-agent --version
-# 会弹 CodeHub 凭证输入（工号密码/token），输入一次后 git 记住
+# 黄区用户（凭证内嵌 URL 形式，与 MCP 配置一致）
+uvx --from "git+https://工号:密码@codehub-y.huawei.com/r30040076/GTSLLM_gui_agent.git@v1.1.1" gui-agent --version
 # 预期输出：gui-agent 1.1.1
 ```
 
 首次运行会自动 clone + 构建 + 安装依赖（约 1-2 分钟），之后走缓存秒级启动。
-**看到 `gui-agent 1.1.1` 后，第 3 节的 MCP 配置即可直接使用。**
 
 ## 2. 模型凭证配置（一次性）
 
@@ -68,7 +64,10 @@ settings.json 或服务启动环境里。
 
 ### 3.1 stdio（单客户端，最简配置）
 
-**按所在区选仓库地址**（只差仓地址一行，其余完全一样）：
+**按所在区选仓库地址**（只差仓地址一行，其余完全一样）。
+CodeHub 凭证内嵌在仓地址里（`工号:密码@`），**纯配置即可连接**——
+无需手动命令、无需凭证弹窗。密码含特殊字符需 URL 编码
+（`@`→`%40`、`:`→`%3A`、`#`→`%23`）；建议用 CodeHub 访问令牌代替登录密码：
 
 ```json
 {
@@ -78,7 +77,7 @@ settings.json 或服务启动环境里。
       "command": "uvx",
       "args": [
         "--python", "3.12.10",
-        "--from", "git+https://codehub-y.huawei.com/r30040076/GTSLLM_gui_agent.git@v1.1.1",
+        "--from", "git+https://你的CodeHub工号:你的CodeHub密码@codehub-y.huawei.com/r30040076/GTSLLM_gui_agent.git@v1.1.1",
         "gui-agent", "--stdio"
       ],
       "env": {
@@ -94,7 +93,7 @@ settings.json 或服务启动环境里。
 ```
 
 > **绿区用户**把仓地址换成：
-> `git+https://codehub-g.huawei.com/g00943168/GTSLLM_gui_agent.git@v1.1.1`
+> `git+https://你的CodeHub工号:你的CodeHub密码@codehub-g.huawei.com/g00943168/GTSLLM_gui_agent.git@v1.1.1`
 
 **注意：stdio 模式每个客户端拉起一个独立进程，多个客户端同时连会争抢
 同一个 Chrome profile 和浏览器端口（9333）。多客户端场景请用 3.2。**
