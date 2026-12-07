@@ -1,23 +1,20 @@
 {
-  "_说明": "gui-agent MCP 接入配置模板（外部实测可用版）。复制到你们 agent 平台的 mcpServers 配置里，只改 BAGENT_DECISION_APIKEY 为自己的决策模型 token。三个要点：1) NO_PROXY 必须包含仓库主机（当前 10.170.31.148）和 .huawei.com——命令行工具走 HTTP_PROXY 会被公司代理劫持，浏览器能开不代表 git 能拉；2) --python 固定版本，消除各机器系统 Python 差异；3) type 字段必填。",
+  "_说明": "gui-agent MCP 接入配置模板（双区版）。黄区用户用 codehub-y 仓地址，绿区用户用 codehub-g 仓地址，按所在区选一套。只改 BAGENT_DECISION_APIKEY 为自己的决策模型 token。首次拉取会提示输入 CodeHub 凭证（git 凭证管理器记住后不再问），需要先向仓库管理员申请读权限。NO_PROXY 必须含 .huawei.com（命令行代理劫持实测踩过）；--python 固定版本消除各机器 Python 差异（下载失败时删掉该行用系统 Python）。",
   "_放置位置": "你们 agent 平台的 mcpServers 配置",
 
-  "方式一_stdio_推荐": {
+  "黄区用户_stdio": {
     "mcpServers": {
       "gui-agent": {
         "type": "stdio",
         "command": "uvx",
         "args": [
-          "--python",
-          "3.12.10",
-          "--from",
-          "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.1",
-          "gui-agent",
-          "--stdio"
+          "--python", "3.12.10",
+          "--from", "git+https://codehub-y.huawei.com/r30040076/GTSLLM_gui_agent.git@v1.1.1",
+          "gui-agent", "--stdio"
         ],
         "env": {
-          "no_proxy": "127.0.0.1,localhost,.huawei.com,10.170.31.148",
-          "NO_PROXY": "127.0.0.1,localhost,.huawei.com,10.170.31.148",
+          "no_proxy": "127.0.0.1,localhost,.huawei.com",
+          "NO_PROXY": "127.0.0.1,localhost,.huawei.com",
           "BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
           "BAGENT_DECISION_MODEL": "common",
           "BAGENT_DECISION_APIKEY": "在这里填自己的决策模型token"
@@ -26,8 +23,29 @@
     }
   },
 
-  "方式二_常驻HTTP_多客户端": {
-    "_前置": "先启动常驻服务：uvx --python 3.12.10 --from \"git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.1\" gui-agent --serve --port 8791（决策 token 写在 %LOCALAPPDATA%\\GuiAgent\\settings.json 或服务启动环境里）",
+  "绿区用户_stdio": {
+    "mcpServers": {
+      "gui-agent": {
+        "type": "stdio",
+        "command": "uvx",
+        "args": [
+          "--python", "3.12.10",
+          "--from", "git+https://codehub-g.huawei.com/g00943168/GTSLLM_gui_agent.git@v1.1.1",
+          "gui-agent", "--stdio"
+        ],
+        "env": {
+          "no_proxy": "127.0.0.1,localhost,.huawei.com",
+          "NO_PROXY": "127.0.0.1,localhost,.huawei.com",
+          "BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
+          "BAGENT_DECISION_MODEL": "common",
+          "BAGENT_DECISION_APIKEY": "在这里填自己的决策模型token"
+        }
+      }
+    }
+  },
+
+  "常驻HTTP_多客户端_可选": {
+    "_前置": "先启动常驻服务（把上面对应区的仓地址换成 --serve 参数）；决策 token 写在 %LOCALAPPDATA%\\GuiAgent\\settings.json",
     "mcpServers": {
       "gui-agent": {
         "type": "http",
@@ -38,8 +56,9 @@
   },
 
   "_排障": {
-    "网页能开GitLab但uvx拉取失败": "命令行代理劫持：检查 NO_PROXY 是否包含仓库主机 IP",
-    "git相关报错": "装 git，或改用 wheel 文件方式（--from 指向本地 .whl，绕开 git）",
-    "Python版本问题": "--python 3.12.10 已固定，无需关心系统 Python"
+    "首次拉取提示输入凭证": "输入 CodeHub 用户名密码/token（需先向仓库管理员申请读权限）；git 凭证管理器记住后不再问",
+    "浏览器能开 CodeHub 网页但 uvx 拉取失败": "命令行代理劫持：检查 NO_PROXY 是否含 .huawei.com",
+    "--python 报下载失败": "删掉 --python 3.12.10 行，用系统 Python（需 ≥3.11）",
+    "git 相关报错": "装 git，或改用 wheel 文件方式（--from 指向本地 .whl）"
   }
 }

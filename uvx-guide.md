@@ -1,7 +1,11 @@
 # gui-agent uvx 接入指南（外部使用方）
 
 > 一条命令拉起 gui-agent，不需要 clone 仓库、不需要自己装 Python 依赖。
-> 版本用 git tag 锁定（当前 `v1.0.0`）。仅支持 Windows。
+> 版本用 git tag 锁定（当前 `v1.1.1`）。仅支持 Windows。
+> **按所在区选仓库地址**：黄区用户用 `codehub-y.huawei.com/r30040076/...`，
+> 绿区用户用 `codehub-g.huawei.com/g00943168/...`（见 3.1）。
+> 首次拉取会提示输入 CodeHub 凭证（需先向仓库管理员申请读权限），
+> git 凭证管理器记住后不再问。
 
 ## 1. 前置条件（一次性）
 
@@ -50,9 +54,7 @@ settings.json 或服务启动环境里。
 
 ### 3.1 stdio（单客户端，最简配置）
 
-在你们 agent 的 MCP 配置里（`type` 必填；`NO_PROXY` 必须包含仓库主机和
-`.huawei.com`——命令行工具走 HTTP_PROXY 会被公司代理劫持，浏览器能开
-GitLab 不代表 git 能拉；`--python` 固定版本消除各机器 Python 差异）：
+**按所在区选仓库地址**（只差仓地址一行，其余完全一样）：
 
 ```json
 {
@@ -62,12 +64,12 @@ GitLab 不代表 git 能拉；`--python` 固定版本消除各机器 Python 差�
       "command": "uvx",
       "args": [
         "--python", "3.12.10",
-        "--from", "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.1",
+        "--from", "git+https://codehub-y.huawei.com/r30040076/GTSLLM_gui_agent.git@v1.1.1",
         "gui-agent", "--stdio"
       ],
       "env": {
-        "no_proxy": "127.0.0.1,localhost,.huawei.com,10.170.31.148",
-        "NO_PROXY": "127.0.0.1,localhost,.huawei.com,10.170.31.148",
+        "no_proxy": "127.0.0.1,localhost,.huawei.com",
+        "NO_PROXY": "127.0.0.1,localhost,.huawei.com",
         "BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
         "BAGENT_DECISION_MODEL": "common",
         "BAGENT_DECISION_APIKEY": "你们的token"
@@ -76,6 +78,9 @@ GitLab 不代表 git 能拉；`--python` 固定版本消除各机器 Python 差�
   }
 }
 ```
+
+> **绿区用户**把仓地址换成：
+> `git+https://codehub-g.huawei.com/g00943168/GTSLLM_gui_agent.git@v1.1.1`
 
 **注意：stdio 模式每个客户端拉起一个独立进程，多个客户端同时连会争抢
 同一个 Chrome profile 和浏览器端口（9333）。多客户端场景请用 3.2。**
