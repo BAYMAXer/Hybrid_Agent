@@ -551,6 +551,7 @@ powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData
 | `GUI_AGENT_MAX_STEPS` | `40` | 单任务默认步数 |
 | `GUI_AGENT_TASK_TIMEOUT_S` | `1800` | 单任务墙钟 |
 | `GUI_AGENT_BROWSER_MODE` | `persistent` | `persistent` / `isolated` |
+| `GUI_AGENT_BROWSER_LIFECYCLE` | `service` | `service`：浏览器随服务常驻（登录态保温，任务结束进程仍在——设计行为）；`task`：浏览器随任务关闭（进程干净，每任务冷启动 +2~5s、可能触发 SSO 自动重登） |
 | `GUI_AGENT_BROWSER_PORT` | `9333` | CDP 端口 |
 | `GUI_AGENT_WORKERS` | `1` | 并发 worker 数；>1 启用任务级隔离子进程（见 3.7） |
 | `GUI_AGENT_WORKER_BASE_PORT` | `9500` | 并发 worker 的浏览器端口基数（w1=9500, w2=9501…） |

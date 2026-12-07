@@ -308,7 +308,12 @@ class GuiAgentRunner:
                         pass
             if callable(getattr(env, "close", None)):
                 env.close()
-            if settings.browser_mode == "isolated":
+            # isolated：每任务临时 profile，结束即关（原有语义）。
+            # lifecycle=task：persistent profile 但浏览器随任务关闭——
+            # 进程干净（任务结束无残留 Chrome），代价是下个任务冷启动
+            # Chrome（+2~5s）并可能触发 SSO 自动重登（+5~15s）。
+            if (settings.browser_mode == "isolated"
+                    or getattr(settings, "browser_lifecycle", "service") == "task"):
                 self._close_browser()
 
     def shutdown(self) -> None:

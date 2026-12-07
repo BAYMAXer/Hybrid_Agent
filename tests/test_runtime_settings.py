@@ -126,3 +126,16 @@ def test_invalid_number_rejected():
         load_runtime_settings({"GUI_AGENT_MCP_PORT": "not-a-number"})
     with pytest.raises(ValueError):
         load_runtime_settings({"GUI_AGENT_BROWSER_MODE": "shared"})
+
+
+def test_browser_lifecycle_option():
+    # 默认 service：浏览器随服务常驻（登录态保温）
+    settings = load_runtime_settings({"BAGENT_DECISION_APIKEY": "k"})
+    assert settings.browser_lifecycle == "service"
+    # task：浏览器随任务关闭（进程干净）
+    settings = load_runtime_settings({"BAGENT_DECISION_APIKEY": "k",
+                                      "GUI_AGENT_BROWSER_LIFECYCLE": "task"})
+    assert settings.browser_lifecycle == "task"
+    assert settings.describe()["browser"]["lifecycle"] == "task"
+    with pytest.raises(ValueError):
+        load_runtime_settings({"GUI_AGENT_BROWSER_LIFECYCLE": "sometimes"})

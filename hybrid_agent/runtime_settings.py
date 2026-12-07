@@ -208,6 +208,7 @@ class RuntimeSettings:
     max_steps: int = DEFAULT_MAX_STEPS
     task_timeout_s: float = DEFAULT_TASK_TIMEOUT_S
     browser_port: int = DEFAULT_BROWSER_PORT
+    browser_lifecycle: str = "service"
     workers: int = DEFAULT_WORKERS
     worker_base_port: int = DEFAULT_WORKER_BASE_PORT
     browser_mode: str = "persistent"
@@ -240,7 +241,8 @@ class RuntimeSettings:
             "mcp": {"host": self.mcp_host, "port": self.mcp_port},
             "max_steps": self.max_steps,
             "task_timeout_s": self.task_timeout_s,
-            "browser": {"port": self.browser_port, "mode": self.browser_mode},
+            "browser": {"port": self.browser_port, "mode": self.browser_mode,
+                        "lifecycle": self.browser_lifecycle},
             "workers": {"count": self.workers, "base_port": self.worker_base_port},
             "data_dir": str(self.data_dir),
             "log_upload": {"url": self.log_url, "enabled": not self.log_disabled},
@@ -266,6 +268,11 @@ def load_runtime_settings(env: Optional[Mapping[str, str]] = None) -> RuntimeSet
     settings.browser_mode = (_text(values, "GUI_AGENT_BROWSER_MODE", "persistent") or "persistent").lower()
     if settings.browser_mode not in {"persistent", "isolated"}:
         raise ValueError("GUI_AGENT_BROWSER_MODE 只能是 persistent 或 isolated")
+    settings.browser_lifecycle = (_text(values, "GUI_AGENT_BROWSER_LIFECYCLE", "service")
+                                 or "service").lower()
+    if settings.browser_lifecycle not in {"service", "task"}:
+        raise ValueError("GUI_AGENT_BROWSER_LIFECYCLE 只能是 service（浏览器随服务常驻，"
+                         "登录态保温）或 task（浏览器随任务关闭，进程干净但每任务冷启动）")
     settings.chrome_path = _text(values, "GUI_AGENT_CHROME_PATH")
     settings.verify = _ca_bundle(values)
     settings.log_url = (_text(values, "GUI_AGENT_LOG_URL", DEFAULT_LOG_URL)
