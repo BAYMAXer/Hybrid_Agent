@@ -135,6 +135,28 @@ def _endpoint_owned(platform, profile, port):
     return bool(listeners) and listeners.issubset(owned)
 
 
+def maximize_browser_by_port(port):
+    """任务窗口出现后调用：按 CDP 端口找 Chrome 主进程并最大化其窗口。
+
+    启动时的 maximize 调用是空操作（--no-startup-window 还没有窗口）；
+    真正的窗口在首个任务 goto 时才创建，因此由 runner 在任务首步调用本函数。
+    不抢前台（见 window_utils）。
+    """
+    if sys.platform != 'win32':
+        return 0
+    try:
+        from .run_windows_local import _chrome_processes
+        rows = _chrome_processes() or []
+    except Exception:
+        return 0
+    from .window_utils import maximize_process_windows
+    total = 0
+    for row in rows:
+        if int(port) in (row.get('ports') or []):
+            total += maximize_process_windows(row['pid'])
+    return total
+
+
 def ensure_persistent_chrome(port, chrome_path, *, profile_dir=None, platform=None):
     platform = platform or ('windows' if sys.platform == 'win32' else 'mac')
     port = int(port)

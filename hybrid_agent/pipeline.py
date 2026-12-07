@@ -130,6 +130,25 @@ def finish_request_feedback(state, action_name):
     return None
 
 
+def note_finish_rejection(state) -> bool:
+    """记录一次未通过的完成核查；同一子任务连续 3 次未通过 → True（应止损结束）。
+
+    实测（心声社区排序任务）：任务第 3 步已完成，但"排序已切换"这类 UI
+    状态的视觉证据太弱，核查始终 unknown；模型陷入 request_finish ↔
+    run_browser_js 循环 27 步直到预算烧完 stalled。旧计数器在任何动作后
+    清零，循环无界；本计数只按"子任务是否推进"重置。
+    """
+    current_id = None
+    queue = getattr(state, 'queue', None)
+    if queue is not None and getattr(queue, 'current', None):
+        current_id = (queue.current or {}).get('id')
+    if current_id != getattr(state, 'finish_rejection_step', None):
+        state.finish_rejections = 0
+        state.finish_rejection_step = current_id
+    state.finish_rejections = int(getattr(state, 'finish_rejections', 0) or 0) + 1
+    return int(state.finish_rejections) >= 3
+
+
 def missing_expected_files(expected):
     """任务声明的验收文件里尚未出现的文件名（兼容日期子目录）。"""
     missing = []
@@ -1956,18 +1975,27 @@ class Pipeline:
                 result.final_answer = "执行结束，但系统尚未验证任务完成。模型答复：" + execution.answer
                 should_break = True
             else:
-                remaining = []
-                if state.queue is not None:
-                    for s in (state.queue.plan or {}).get('steps', []):
-                        if (s.get('status') or '') != 'done':
-                            remaining.append(str(s.get('goal', '')).strip())
-                remaining = [g for g in remaining if g][:6]
-                hint = ('；任务尚未完成，剩余子任务：' + '；'.join(remaining)) if remaining else '；任务尚未完成'
-                state.finish_feedback = (reason or '') + hint
-                state.memory.add_event(
-                    f"request_finish 未通过系统验证：{reason}{hint}"
-                    f"。请用 click/type/goto 等动作继续完成剩余子任务，不要再次 request_finish，"
-                    f"除非所有子任务都已在页面上真正完成。")
+                if note_finish_rejection(state):
+                    # 同一子任务 3 次完成核查未通过：UI 状态证据太弱时
+                    # 模型只剩"重试完成"一种动作，会烧完预算。诚实结束。
+                    result.termination_reason = "completion_inconclusive"
+                    result.final_answer = ("任务主要动作已执行，但系统多次核查仍无法确认最终状态；"
+                                           "为避免无进展循环保留模型结论并结束。"
+                                           + (execution.answer or ""))
+                    should_break = True
+                else:
+                    remaining = []
+                    if state.queue is not None:
+                        for s in (state.queue.plan or {}).get('steps', []):
+                            if (s.get('status') or '') != 'done':
+                                remaining.append(str(s.get('goal', '')).strip())
+                    remaining = [g for g in remaining if g][:6]
+                    hint = ('；任务尚未完成，剩余子任务：' + '；'.join(remaining)) if remaining else '；任务尚未完成'
+                    state.finish_feedback = (reason or '') + hint
+                    state.memory.add_event(
+                        f"request_finish 未通过系统验证：{reason}{hint}"
+                        f"。请用 click/type/goto 等动作继续完成剩余子任务，不要再次 request_finish，"
+                        f"除非所有子任务都已在页面上真正完成。")
         if execution.done:
             if execution.kind == "terminal":
                 result.success = False

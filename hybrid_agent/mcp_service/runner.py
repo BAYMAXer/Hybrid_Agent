@@ -184,6 +184,7 @@ class GuiAgentRunner:
         self._lock = threading.Lock()
         self._browser: Optional[Dict[str, Any]] = None
         self._closed = False
+        self._window_maximized = False
 
     # ---- 对外 -----------------------------------------------------------
     def run(self, record, cancel: threading.Event, progress) -> Dict[str, Any]:
@@ -413,6 +414,15 @@ class GuiAgentRunner:
                 "status": info.get("status", ""),
                 "updated_at": round(time.time(), 3),
             })
+            if not self._window_maximized:
+                # 启动时的 maximize 是空操作（--no-startup-window 无窗口）；
+                # 真正的任务窗口在首个动作后才存在，这里补最大化（不抢前台）。
+                self._window_maximized = True
+                try:
+                    from ..persistent_chrome import maximize_browser_by_port
+                    maximize_browser_by_port(settings.browser_port)
+                except Exception:  # noqa: BLE001  最大化失败不影响任务
+                    pass
             if cancel.is_set():
                 # Pipeline 会在下一步开始前检查事件；这里只做日志。
                 self.log.info("任务 %s 已请求取消，等待当前步骤结束", run_id)
