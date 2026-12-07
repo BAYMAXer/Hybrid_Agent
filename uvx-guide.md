@@ -16,14 +16,28 @@ pip install uv
 # 或从 https://docs.astral.sh/uv/getting-started/installation/ 下载安装脚本
 ```
 
-验证：
+**设置系统级代理豁免（必做，否则命令行被公司代理劫持报 407）**：
 
 ```powershell
-uvx --from "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.1.1" gui-agent --version
-# 预期输出：gui-agent 1.0.0
+[Environment]::SetEnvironmentVariable("NO_PROXY", "127.0.0.1,localhost,.huawei.com", "User")
+[Environment]::SetEnvironmentVariable("no_proxy", "127.0.0.1,localhost,.huawei.com", "User")
+# 设置后关掉 PowerShell 重开一个新窗口
+```
+
+**手动首拉（必做一次，让 git 存住 CodeHub 凭证）**——MCP 平台拉起的
+uvx 是隐藏进程，凭证弹窗弹不出来，所以第一次必须手动：
+
+```powershell
+# 黄区用户
+uvx --from "git+https://codehub-y.huawei.com/r30040076/GTSLLM_gui_agent.git@v1.1.1" gui-agent --version
+# 绿区用户
+uvx --from "git+https://codehub-g.huawei.com/g00943168/GTSLLM_gui_agent.git@v1.1.1" gui-agent --version
+# 会弹 CodeHub 凭证输入（工号密码/token），输入一次后 git 记住
+# 预期输出：gui-agent 1.1.1
 ```
 
 首次运行会自动 clone + 构建 + 安装依赖（约 1-2 分钟），之后走缓存秒级启动。
+**看到 `gui-agent 1.1.1` 后，第 3 节的 MCP 配置即可直接使用。**
 
 ## 2. 模型凭证配置（一次性）
 
