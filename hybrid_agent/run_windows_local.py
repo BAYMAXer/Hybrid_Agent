@@ -245,8 +245,6 @@ def ensure_chrome(port: int, chrome_path: str, *, pdf_downloads=False):
             "--disable-background-timer-throttling",
             "--disable-features=CalculateNativeWinOcclusion",
             "--start-maximized",
-            "--window-size=1920,1200",
-            "--window-position=0,0",
             "--lang=en-US", "--accept-lang=en-US,en",
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(30):

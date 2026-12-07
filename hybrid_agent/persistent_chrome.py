@@ -151,15 +151,16 @@ def ensure_persistent_chrome(port, chrome_path, *, profile_dir=None, platform=No
         raise RuntimeError('固定任务配置已在其他端口运行；请先关闭该任务浏览器或使用其调试端口')
     if not os.path.isfile(chrome_path):
         raise FileNotFoundError(f'找不到 Chrome：{chrome_path}')
+    # 不硬编码窗口尺寸：笔记本屏幕（1080p/缩放 DPI）比 1920x1200 矮，
+    # 超屏窗口会被 Windows 反复裁剪、与最大化指令打架，表现为窗口闪烁。
+    # --start-maximized + 启动后的 Win32 最大化自动适配任意屏幕。
     proc = subprocess.Popen([chrome_path, f'--remote-debugging-port={port}',
         f'--user-data-dir={profile}', '--no-startup-window', '--no-first-run',
         '--no-default-browser-check',
         '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
         '--disable-background-timer-throttling',
         '--disable-features=CalculateNativeWinOcclusion',
-        '--start-maximized',
-        '--window-size=1920,1200',
-        '--window-position=0,0'],
+        '--start-maximized'],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL, **({'start_new_session': True} if platform != 'windows' else {}))
     _LAUNCHES[(profile, port)] = {'pid': proc.pid, 'owner_id': _marker(profile)['owner_id'], 'platform': platform}
