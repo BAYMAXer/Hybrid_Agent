@@ -651,11 +651,15 @@ class Store:
         return max(candidates, key=lambda p: p.stat().st_mtime)
 
     def index_page(self) -> str:
-        """PEP 503 简单索引：uv/pip 据此自动解析最新版本，无需在 URL 里写版本。"""
+        """PEP 503 简单索引：uv/pip 据此自动解析最新版本，无需在 URL 里写版本。
+
+        链接直接用网关前缀（/api/GUIAgent/...）：网关纯透传即可，无需
+        响应体重写。直连 8003 的调试场景同样可用（后端同时挂了两种前缀）。
+        """
         wheels = sorted(p.name for p in self.releases.iterdir()
                         if p.is_file() and p.name.endswith(".whl"))
         links = "\n".join(
-            '    <a href="/api/v1/release/download/%s">%s</a>' % (name, name)
+            '    <a href="/api/GUIAgent/release/download/%s">%s</a>' % (name, name)
             for name in wheels)
         return ("<!DOCTYPE html><html><head><title>gui-agent releases</title></head>"
                 "<body>\n%s\n</body></html>" % links)
@@ -1352,9 +1356,21 @@ class Handler(BaseHTTPRequestHandler):
         print("%s %s" % (self.address_string(), fmt % args), flush=True)
 
     # ---- routes ---------------------------------------------------------
+    def _normalize(self, path: str) -> str:
+        """网关前缀归一：/api/GUIAgent/xxx → /api/v1/xxx（网关纯透传模式）。
+
+        网关只做一条通配路由把 /api/GUIAgent/* 原样转给后端；后端自己认识
+        网关前缀，无需网关改写路径、无需响应体重写。直连 8003 的
+        /api/v1/xxx 老路径继续可用（本地调试/看板）。
+        """
+        if path.startswith("/api/GUIAgent/"):
+            return "/api/v1/" + path[len("/api/GUIAgent/"):]
+        return path
+
     def do_GET(self) -> None:
         parsed = urlsplit(self.path)
         path, query = unquote(parsed.path), parse_qs(parsed.query)
+        path = self._normalize(path)
         try:
             if path == "/favicon.ico":
                 self.send_response(204)
@@ -1502,6 +1518,7 @@ class Handler(BaseHTTPRequestHandler):
         """uv/pip 下载制品前会先 HEAD 探测（大小/存在性）；必须支持。"""
         parsed = urlsplit(self.path)
         path = unquote(parsed.path)
+        path = self._normalize(path)
         match = re.fullmatch(r"/api/v1/release/download/([A-Za-z0-9_.-]{1,200})", path)
         artifact = None
         if match:

@@ -66,17 +66,20 @@ Invoke-RestMethod -Method Post -Uri "http://10.170.31.148:8003/api/v1/release/up
 | `/api/v1/release/list` | GET | 无 | 制品清单（JSON） |
 | `/api/v1/release/latest` | GET | 无 | 最新制品信息（JSON） |
 
-## 网关配置（需要你做的）
+## 网关配置（只需一条通配路由）
 
-在 apimall 网关上为 `GUIAgent` API 增加路由（与现有 ingest/images 同模式，
-路径改写 `/api/GUIAgent/release/xxx` → 后端 `/api/v1/release/xxx`）：
+后端已原生认识网关前缀（`/api/GUIAgent/xxx` 自动按 `/api/v1/xxx` 处理，
+索引页里的下载链接也直接生成网关前缀）。网关**纯透传**即可，与现有
+ingest 路由同难度：
 
-| 网关路径 | 后端（10.170.31.148:8003） | 认证 |
-|---|---|---|
-| `GET  /api/GUIAgent/release/index/` | `/api/v1/release/index/` | 网关侧可选 |
-| `GET  /api/GUIAgent/release/index/<name>/` | `/api/v1/release/index/<name>/` | 同上 |
-| `GET  /api/GUIAgent/release/download/<file>` | `/api/v1/release/download/<file>` | 同上 |
-| `POST /api/GUIAgent/release/upload` | `/api/v1/release/upload` | 建议保留网关鉴权（现有 X-Log-Token 机制照传） |
+```
+网关路径：/api/GUIAgent/*（通配，GET/HEAD）
+后端：    http://10.170.31.148:8003 原样透传（不改写路径、不改写响应体）
+```
+
+> 注意：网关的转发模式选"路径透传不改写"。若网关只能改写（剥前缀转
+> `/api/v1/...`），也兼容——后端两种前缀都认。
+> 上传接口（POST）不需要暴露到网关：发版从开发机直连 148 上传（带 X-Log-Token）。
 
 配好后验证：
 ```powershell
