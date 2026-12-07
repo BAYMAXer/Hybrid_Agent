@@ -66,20 +66,30 @@ Invoke-RestMethod -Method Post -Uri "http://10.170.31.148:8003/api/v1/release/up
 | `/api/v1/release/list` | GET | 无 | 制品清单（JSON） |
 | `/api/v1/release/latest` | GET | 无 | 最新制品信息（JSON） |
 
-## 网关配置（只需一条通配路由）
+## 网关配置（共 2 条，改写型——与现有 ingest 同模式）
 
-后端已原生认识网关前缀（`/api/GUIAgent/xxx` 自动按 `/api/v1/xxx` 处理，
-索引页里的下载链接也直接生成网关前缀）。网关**纯透传**即可，与现有
-ingest 路由同难度：
+**第 1 条：索引（uv 解析"有哪些版本"）**
 
-```
-网关路径：/api/GUIAgent/*（通配，GET/HEAD）
-后端：    http://10.170.31.148:8003 原样透传（不改写路径、不改写响应体）
-```
+| 项 | 值 |
+|---|---|
+| 网关路径 | `/api/GUIAgent/release/index/**`（含子路径，如 `/index/gui-agent/`） |
+| 后端 | `http://10.170.31.148:8003/api/v1/release/index/**`（路径改写：网关前缀 → 后端 `/api/v1`） |
+| 方法 | GET |
+| 说明 | uvx 请求 `.../release/index/gui-agent/`，后端返回 HTML 索引页（列出 wheel 文件链接，链接已带 `/api/GUIAgent/` 前缀） |
 
-> 注意：网关的转发模式选"路径透传不改写"。若网关只能改写（剥前缀转
-> `/api/v1/...`），也兼容——后端两种前缀都认。
-> 上传接口（POST）不需要暴露到网关：发版从开发机直连 148 上传（带 X-Log-Token）。
+**第 2 条：下载（uv 拿到链接后下包）**
+
+| 项 | 值 |
+|---|---|
+| 网关路径 | `/api/GUIAgent/release/download/**`（如 `/download/gui_agent-1.1.1-py3-none-any.whl`） |
+| 后端 | `http://10.170.31.148:8003/api/v1/release/download/**`（同样的前缀改写） |
+| 方法 | GET / **HEAD 都要放行**（uv 下载前必发 HEAD 探测，拦了就 501 失败——实测踩过） |
+| 说明 | 返回 wheel 二进制（约 611KB） |
+
+**闭环原理**：索引页里的下载链接生成的是 `/api/GUIAgent/release/download/...`
+（网关前缀），uv 拼回网关域名后正好命中第 2 条路由、再改写到后端——
+两条路由 + 索引链接前缀自洽闭环，网关无需改写响应体。
+上传接口（POST）不需要暴露到网关：发版从开发机直连 148 上传（带 X-Log-Token）。
 
 配好后验证：
 ```powershell
