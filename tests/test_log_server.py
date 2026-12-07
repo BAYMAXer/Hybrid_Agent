@@ -85,7 +85,7 @@ def test_ingest_and_view(tmp_path):
         machines = _get(base + "/api/v1/machines")["machines"]
         assert machines[0]["machine_id"] == "m1"
         assert _get(base + "/api/v1/health")["ok"]
-        assert _get(base + "/api/v1/health")["version"] == "2.0.0"
+        assert _get(base + "/api/v1/health")["version"] == "2.1.0"
     finally:
         httpd.shutdown()
         httpd.server_close()
