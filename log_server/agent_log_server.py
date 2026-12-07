@@ -4,6 +4,12 @@
   POST /api/v1/ingest                                  事件批量上传（含机器/任务元数据）
   POST /api/v1/images/{machine_id}/{task_id}/{image_id} 原始截图上传
 
+发布制品接口（release）：
+  POST /api/v1/release/upload?filename=x.whl           上传 wheel/zip（X-Log-Token 认证）
+  GET  /api/v1/release/list                            制品列表（名称/大小/时间/sha256）
+  GET  /api/v1/release/latest                          最新制品信息
+  GET  /api/v1/release/download/<filename>             下载制品（免认证，uvx 无头拉取）
+
 查看接口：
   GET /api/v1/health
   GET /api/v1/machines
@@ -31,7 +37,11 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 MAX_EVENT_BODY = 32 * 1024 * 1024
 MAX_IMAGE_BODY = 16 * 1024 * 1024
-SERVICE_VERSION = "2.0.0"
+# wheel ~0.6MB、分发 zip ~85MB；留足余量。
+MAX_RELEASE_BODY = 200 * 1024 * 1024
+RELEASE_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,200}$")
+RELEASE_EXT = (".whl", ".zip", ".tar.gz", ".tgz", ".gz")
+SERVICE_VERSION = "2.1.0"
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,160}$")
 ASSET_REF = re.compile(r"assets/([A-Za-z0-9_.-]{1,160})")
 TERMINATION = re.compile(r"原因=([A-Za-z0-9_]+)")
@@ -449,6 +459,8 @@ class Store:
         self.data = Path(data_dir)
         self.images = self.data / "images"
         self.images.mkdir(parents=True, exist_ok=True)
+        self.releases = self.data / "releases"
+        self.releases.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(self.data / "logs.db"), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.Lock()
@@ -597,6 +609,56 @@ class Store:
                 (machine_id, task_id, image_id, str(path), len(body), time.time()))
             self.db.commit()
         return {"ok": True, "image_id": image_id, "bytes": len(body)}
+
+    # ---- 发布制品（release） --------------------------------------------
+    def put_release(self, filename: str, body: bytes) -> Dict[str, Any]:
+        """上传发布制品（wheel/zip）；同名覆盖，原子落盘，返回 sha256。"""
+        if not RELEASE_NAME.match(filename or ""):
+            raise ValueError("非法制品文件名")
+        if not filename.endswith(RELEASE_EXT):
+            raise ValueError("仅支持 %s 制品" % "/".join(RELEASE_EXT))
+        path = self.releases / filename
+        temporary = path.with_suffix(path.suffix + ".tmp")
+        temporary.write_bytes(body)
+        os.replace(temporary, path)
+        digest = hashlib.sha256(body).hexdigest()
+        return {"ok": True, "filename": filename, "bytes": len(body),
+                "sha256": digest, "url": "/api/v1/release/download/" + filename}
+
+    def list_releases(self) -> List[Dict[str, Any]]:
+        items = []
+        for path in sorted(self.releases.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            if not path.is_file() or path.name.endswith(".tmp"):
+                continue
+            stat = path.stat()
+            items.append({"filename": path.name, "bytes": stat.st_size,
+                          "modified_at": stat.st_mtime,
+                          "url": "/api/v1/release/download/" + path.name})
+        return items
+
+    def release_path(self, filename: str) -> Optional[Path]:
+        if not RELEASE_NAME.match(filename or ""):
+            return None
+        path = self.releases / filename
+        return path if path.is_file() else None
+
+    def latest_release(self, suffix: str = ".whl") -> Optional[Path]:
+        """最新的指定类型制品（按修改时间）；无制品返回 None。"""
+        candidates = [p for p in self.releases.iterdir()
+                      if p.is_file() and p.name.endswith(suffix) and not p.name.endswith(".tmp")]
+        if not candidates:
+            return None
+        return max(candidates, key=lambda p: p.stat().st_mtime)
+
+    def index_page(self) -> str:
+        """PEP 503 简单索引：uv/pip 据此自动解析最新版本，无需在 URL 里写版本。"""
+        wheels = sorted(p.name for p in self.releases.iterdir()
+                        if p.is_file() and p.name.endswith(".whl"))
+        links = "\n".join(
+            '    <a href="/api/v1/release/download/%s">%s</a>' % (name, name)
+            for name in wheels)
+        return ("<!DOCTYPE html><html><head><title>gui-agent releases</title></head>"
+                "<body>\n%s\n</body></html>" % links)
 
     # ---- 读取 -----------------------------------------------------------
     def list_machines(self) -> List[Dict[str, Any]]:
@@ -1305,6 +1367,57 @@ class Handler(BaseHTTPRequestHandler):
                                         "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
             if path == "/api/v1/machines":
                 return self._json(200, {"machines": self.store.list_machines()})
+            if path == "/api/v1/release/list":
+                return self._json(200, {"releases": self.store.list_releases()},
+                                 max_age=10)
+            match = re.fullmatch(r"/api/v1/release/index(?:/([A-Za-z0-9_.-]+))?/?", path)
+            if match:
+                # PEP 503 简单索引：uv --index 指到这里，自动解析最新版本。
+                # 非 gui-agent 的包必须 404：uv 的 first-index 策略下，
+                # 返回内容会让 uv 认为该包在本索引（依赖解析会卡死）；
+                # 404 才会回退到默认源解析依赖。
+                project = (match.group(1) or "").lower().replace("_", "-")
+                if match.group(1) and project != "gui-agent":
+                    return self._json(404, {"ok": False, "error": "package_not_in_index"})
+                body = self.store.index_page().encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self._write(body)
+                return
+            if path == "/api/v1/release/latest":
+                items = self.store.list_releases()
+                return self._json(200, items[0] if items else {"releases": []}, max_age=10)
+            if path in ("/api/v1/release/wheel", "/api/v1/release/latest.whl"):
+                # 固定路径 → 302 到真实版本文件。uv 要求 URL 以带版本的合法
+                # wheel 文件名结尾（latest.whl 直接返回字节会被拒），重定向
+                # 后 uv 拿到真实文件名即可通过校验；升级时重定向目标自动变。
+                artifact = self.store.latest_release(".whl")
+                if artifact is None:
+                    return self._json(404, {"ok": False, "error": "no_release_uploaded"})
+                self.send_response(302)
+                self.send_header("Location",
+                                 "/api/v1/release/download/" + artifact.name)
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            match = re.fullmatch(r"/api/v1/release/download/([A-Za-z0-9_.-]{1,200})", path)
+            if match:
+                # 免认证：uvx/pip 无头拉取无法带自定义头；网关层控制可达性。
+                artifact = self.store.release_path(match.group(1))
+                if artifact is None:
+                    return self._json(404, {"ok": False, "error": "release_not_found"})
+                data = artifact.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=300")
+                self.end_headers()
+                self._write(data)
+                return
             if path == "/api/v1/overview":
                 return self._json(200, self.store.overview(
                     days=max(1, min(_int(query.get("days", ["7"])[0]) or 7, 90))), max_age=20)
@@ -1385,6 +1498,32 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             return self._json(500, {"ok": False, "error": type(exc).__name__})
 
+    def do_HEAD(self) -> None:
+        """uv/pip 下载制品前会先 HEAD 探测（大小/存在性）；必须支持。"""
+        parsed = urlsplit(self.path)
+        path = unquote(parsed.path)
+        match = re.fullmatch(r"/api/v1/release/download/([A-Za-z0-9_.-]{1,200})", path)
+        artifact = None
+        if match:
+            artifact = self.store.release_path(match.group(1))
+        elif path in ("/api/v1/release/wheel", "/api/v1/release/latest.whl"):
+            artifact = self.store.latest_release(".whl")
+        if artifact is not None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(artifact.stat().st_size))
+            self.send_header("X-Release-Filename", artifact.name)
+            self.end_headers()
+            return
+        if match or path in ("/api/v1/release/wheel", "/api/v1/release/latest.whl"):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(405)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_POST(self) -> None:
         parsed = urlsplit(self.path)
         path = unquote(parsed.path)
@@ -1396,6 +1535,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(payload, dict):
                     raise ValueError("body 必须是 JSON 对象")
                 return self._json(200, self.store.ingest(payload))
+            if path == "/api/v1/release/upload":
+                query = parse_qs(parsed.query)
+                filename = (query.get("filename", [""])[0]
+                            or self.headers.get("X-Release-Filename", ""))
+                if not filename:
+                    raise ValueError("filename 必填（query 或 X-Release-Filename 头）")
+                body = self._read_body(MAX_RELEASE_BODY)
+                return self._json(200, self.store.put_release(filename, body))
             if path == "/api/v1/images":
                 query = parse_qs(parsed.query)
                 machine_id = (query.get("machine_id", [""])[0]
