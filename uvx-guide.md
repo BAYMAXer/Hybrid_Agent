@@ -124,6 +124,7 @@ uvx --python 3.12.10 --from "git+http://10.170.31.148:8005/GZR/gui_agent.git@v1.
 | **浏览器能开 GitLab 网页，但 uvx 拉取失败** | **命令行代理劫持**：浏览器走 PAC 对内网直连，git/uvx 走 HTTP_PROXY 被公司代理拦。`NO_PROXY` 必须包含仓库主机 IP（见 3.1）——外部实测踩过 |
 | git 相关报错 / 机器没有 git | 装 git，或改用 wheel 文件方式：`--from` 指向本地 `.whl` 文件（绕开 git，见分发说明） |
 | 各机器 Python 版本参差 | 配置里的 `--python 3.12.10` 已固定，uv 自动准备该版本 |
+| `--python` 报下载失败（Failed to download python-build-standalone） | 该行需要访问 GitHub 下载 Python 构建，部分内网机器被拦。删掉 `--python 3.12.10` 这行即可——uvx 会用系统 Python（需 ≥3.11） |
 | 端口 9333/8791 被占 | 已有实例在跑；stdio 多客户端冲突见 3.1 注意事项 |
 | 非 Windows 机器装上跑不了 | 仅支持 Windows（浏览器 CDP + 桌面操作依赖 win32） |
 
