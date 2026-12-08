@@ -1,5 +1,5 @@
 {
-  "_说明": "gui-agent MCP 接入配置模板（网关发布形态，最终版）。用户只需填 BAGENT_DECISION_APIKEY（决策模型 token），其余全部预置。--system-certs 必须保留（公司自签证书需走系统证书库）；--index 指向发布索引（无版本号，永远最新，升级全自动）。首次运行自动拉包约 1 分钟，之后走缓存秒级。",
+  "_说明": "gui-agent MCP 接入配置模板（网关发布形态，实测可用版）。用户填 BAGENT_DECISION_APIKEY（自己的决策模型 token），其余预置。--system-certs 必须保留（公司自签证书）；--index 指向发布索引（无版本号，永远最新，升级全自动）。首次运行自动拉包约 1 分钟，之后走缓存秒级。",
   "_放置位置": "你们 agent 平台的 mcpServers 配置",
 
   "mcpServers": {
@@ -15,6 +15,8 @@
       "env": {
         "no_proxy": "127.0.0.1,localhost,.huawei.com",
         "NO_PROXY": "127.0.0.1,localhost,.huawei.com",
+        "BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
+        "BAGENT_DECISION_MODEL": "common",
         "BAGENT_DECISION_APIKEY": "在这里填自己的决策模型token"
       }
     }

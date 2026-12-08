@@ -80,6 +80,8 @@ settings.json 或服务启动环境里。
       "env": {
         "no_proxy": "127.0.0.1,localhost,.huawei.com",
         "NO_PROXY": "127.0.0.1,localhost,.huawei.com",
+        "BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
+        "BAGENT_DECISION_MODEL": "common",
         "BAGENT_DECISION_APIKEY": "你们的token"
       }
     }
