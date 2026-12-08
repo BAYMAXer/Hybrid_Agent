@@ -338,6 +338,65 @@ def repeated_click_feedback(state, action) -> Optional[str]:
             '请重新观察，改用可见坐标/页签文字/真实入口，或用 run_browser_js 读取实际 DOM。')
 
 
+def repeated_cli_poll_feedback(state, action) -> Optional[str]:
+    """同一目录反复 list/read 且没有新进展：停止轮询，换策略。
+
+    实测（DBox 任务）：ZIP 解压后目录为空，模型连续 8 步 dir/read 盲目
+    轮询等待文件出现，直到 stalled。轮询不会产生新证据——提示要么换
+    解压方式/目标目录，要么基于已观察事实报告。
+    """
+    if action.action != 'cli' or state is None:
+        return None
+    operation = str(action.args.get('operation') or '')
+    if operation not in {'list', 'read', 'shell'}:
+        return None
+    path = str(action.args.get('path') or action.args.get('command') or '')
+    if not path:
+        return None
+    history = [str(item) for item in getattr(state, 'cli_poll_history', [])]
+    if history.count(path) >= 3:
+        return ('同一路径/命令已连续核查 3 次以上且目录内容没有变化；'
+                '继续 list/read 不会产生新证据。请换解压方式或目标目录（确认压缩包'
+                '真实路径与解压目标），或基于已观察事实如实报告结果。')
+    history.append(path)
+    state.cli_poll_history = history[-8:]
+    return None
+
+
+def cli_archive_result_feedback(execution_info) -> Optional[str]:
+    """解压命令后自动回读解压目录：给出确定性结果，免去模型盲目轮询。
+
+    Expand-Archive/tar/unzip 类命令的"退出码 0"不等于解出了内容；
+    主动列出目标目录条目数，让下一步决策有真证据。
+    """
+    if (execution_info.get('channel') != 'cli'
+            or str(execution_info.get('action') or execution_info.get('operation') or '') != 'shell'):
+        return None
+    command = str(execution_info.get('command') or '')
+    import re as _re
+    if not _re.search(r'Expand-Archive|tar\s+-|unzip|7z\s', command, _re.I):
+        return None
+    dest_match = _re.search(r"-DestinationPath\s+'([^']+)'|\"([^\"]+)\"|-C\s+(\S+)|-d\s+(\S+)", command)
+    dest = (dest_match.group(1) or dest_match.group(2) or dest_match.group(3)
+            or dest_match.group(4)) if dest_match else ''
+    src_match = _re.search(r"-Path\s+'([^']+)'|\"([^\"]+\.zip)\"|(\S+\.zip)", command)
+    src = (src_match.group(1) or src_match.group(2) or src_match.group(3)) if src_match else ''
+    if not dest or not src:
+        return None
+    try:
+        target = dest if os.path.isdir(dest) else os.path.dirname(src)
+        entries = [p.name for p in Path(target).iterdir()][:50] if os.path.isdir(target) else []
+    except OSError:
+        return None
+    count = len(entries)
+    if count:
+        sample = '、'.join(entries[:8])
+        return (f"解压目录已自动核实：{target} 含 {count} 个条目（{sample}"
+                f"{'…' if count > 8 else ''}）。据此判断解压结果，不要重复列目录。")
+    return (f"解压目录已自动核实：{target} 为空或不存在。解压可能失败或解到了别处——"
+            f"重新核对压缩包路径与解压目标目录，不要反复列目录等待文件出现。")
+
+
 def permission_error_text(obs) -> str:
     """识别页面里的权限错误提示，避免在无权限文档上反复重试。"""
     if obs is None:
@@ -1164,6 +1223,10 @@ class Pipeline:
                     if err:
                         error_type = 'repeated_type_without_submit'
                 if err is None and state is not None:
+                    err = repeated_cli_poll_feedback(state, action)
+                    if err:
+                        error_type = 'repeated_cli_poll'
+                if err is None and state is not None:
                     err = search_navigation_error(action, state.task,
                         state.queue.current if state.queue else None, state.obs, self.completion) or None
                     if err:
@@ -1516,6 +1579,11 @@ class Pipeline:
                                        if r.get('path') != info.get('path')]
                 state.written_files.append(copy.deepcopy(info))
             info['cli_result'] = copy.deepcopy(info)
+            # 解压类命令后自动回读目标目录：给模型确定性结果，
+            # 避免盲目 list/read 轮询（实测 DBox 任务 8 步轮询 stalled）。
+            archive_note = cli_archive_result_feedback(info)
+            if archive_note:
+                info['cli_result'] = {**info['cli_result'], 'archive_check': archive_note}
             obs = self._observe()
             obs.info['cli_result'] = copy.deepcopy(info['cli_result'])
             self._publish_diagnostic('cli_execution', **info['cli_result'])

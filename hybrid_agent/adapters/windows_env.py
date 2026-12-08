@@ -193,8 +193,12 @@ class WindowsEnvironment(Environment):
         error = ""
         if self._observation_surface == "browser":
             # 页面仍在导航/渲染时截图会瞬时失败，重试几次再放弃。
+            # AX 完整时截图通道持续失败也可接受（DOM 决策用 AX 文本驱动，
+            # 上层 compile/build_vision_message 已做无图降级——实测 DBox
+            # 大 ZIP 下载中 CDP 截图稳定失败而 AX 一直可用）：少量重试即返回。
             import time as _time
-            for _ in range(8):
+            shot_retries = 8 if not (snapshot and snapshot.get("nodes")) else 2
+            for _ in range(shot_retries):
                 try:
                     session = self._get_browser_session()
                     if session is not None:
@@ -205,8 +209,8 @@ class WindowsEnvironment(Environment):
                 if screenshot is not None and metadata.get("screenshot_space") == "css_viewport":
                     break
                 _time.sleep(0.5)
-            if screenshot is None:
-                # CDP 截图偶发卡死：重新加载当前 URL 再采集一次，避免整条任务中止。
+            if screenshot is None and not (snapshot and snapshot.get("nodes")):
+                # AX 也没有时才尝试刷新页面（有 AX 时刷新反而丢页面状态）。
                 try:
                     session = self._get_browser_session()
                     if session is not None:
@@ -239,12 +243,19 @@ class WindowsEnvironment(Environment):
             ).to_dict()
             context = [snapshot] if snapshot else []
         elif self._observation_surface == "browser":
-            # 浏览器模式：CDP 截图失败 → 返回错误观测（无截图），不截取用户桌面。
+            # 浏览器模式：CDP 截图失败。AX 结构完整时这是可用观察（DOM 决策
+            # 走 AX 文本，无图降级已在上层实现），不标错误；无 AX 才是错误观察。
+            ax_ok = bool(snapshot and snapshot.get("nodes"))
             info = {"screenshot_space": "css_viewport",
-                    "scene": Scene(browser_use=1, structure_available=bool(snapshot),
-                                   mode="browser_dom" if snapshot else "visual",
-                                   reason="browser_observation_failed").to_dict(),
-                    "observation_error": error or str(metadata.get("error") or "浏览器截图/快照采集失败")}
+                    "scene": Scene(browser_use=1, structure_available=ax_ok,
+                                   mode="browser_dom" if ax_ok else "visual",
+                                   reason="screenshot_unavailable_dom_intact" if ax_ok
+                                   else "browser_observation_failed").to_dict(),
+                    **({} if ax_ok else {"observation_error":
+                        error or str(metadata.get("error") or "浏览器截图/快照采集失败")})}
+            if ax_ok:
+                # 保留关键运行时事实（下载事件/对话框/标签页）供决策与核查使用。
+                info["screenshot_missing"] = True
             for key in ("artifacts", "download_events", "pending_downloads", "dialogs", "dialog",
                         "initial_state", "tabs", "artifact_events"):
                 if key in metadata:

@@ -347,7 +347,9 @@ def load_runtime_settings(env: Optional[Mapping[str, str]] = None) -> RuntimeSet
                 model=_text(values, "BAGENT_VERIFICATION_MODEL", DEFAULT_VERIFICATION_MODEL)
                 or DEFAULT_VERIFICATION_MODEL,
                 headers=dict(cloud_headers), endpoint_mode="full",
-                review_mode="exclusive", verify=settings.verify)
+                review_mode="exclusive", verify=settings.verify,
+                transition_diagnostics=(_text(values, "GUI_AGENT_JEV_TRANSITION", "1")
+                                        or "1").lower() not in {"0", "false", "no", "off"})
         except ValueError as exc:
             errors.append(str(exc))
 

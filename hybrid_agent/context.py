@@ -362,7 +362,14 @@ class PromptCompiler:
         images = list(images)
         require_image = require_image and cfg.require_current_image
         if require_image and (not images or images[-1][1] is None):
-            raise ObservationIncompleteError("当前截图不可用，需要重新观察")
+            # 大文件下载/浏览器切换期间截图可能持续失败（实测 DBox 任务
+            # observation_unavailable 两次）：AX/DOM 仍然可用时降级为无图
+            # 决策（决策模型是文本为主，视觉缺失可接受），而不是放弃任务。
+            # 保留标记，观察恢复后自动回到带图模式。
+            if any(b.get("nodes") for b in blocks):
+                require_image = False
+            else:
+                raise ObservationIncompleteError("当前截图不可用，需要重新观察")
         minimum_images = 1 if require_image else 0
         max_images = max(minimum_images, cfg.max_images)
         images = images[-max_images:] if max_images > 0 else []

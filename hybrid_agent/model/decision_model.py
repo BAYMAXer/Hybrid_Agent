@@ -417,14 +417,15 @@ class ChatModel:
         """构造一条用户消息；vision 开启时按顺序附上多张图（OpenAI vision 格式）。
 
         images: [(label, screenshot), ...]，label 会作为图片前的文字说明（如 "S(t-1)"）。
+        编码失败的帧直接跳过：大文件下载/浏览器切换期间截图可能持续失败
+        （实测 DBox 任务 observation_unavailable），AX/DOM 文本仍可驱动决策，
+        放弃整条任务比降级为纯文本更糟。可用历史帧（S(t-1)）仍会携带。
         """
         if self.vision and images:
             content: Any = [{"type": "text", "text": text}]
             for index, (label, shot) in enumerate(images):
                 url = encode_image(shot)
                 if not url:
-                    if index == len(images) - 1:
-                        raise ImageEncodingError("当前截图编码失败，未发送纯文本替代请求")
                     continue
                 if label:
                     content.append({"type": "text", "text": label})
