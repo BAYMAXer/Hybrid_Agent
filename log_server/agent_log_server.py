@@ -41,6 +41,8 @@ MAX_IMAGE_BODY = 16 * 1024 * 1024
 MAX_RELEASE_BODY = 200 * 1024 * 1024
 RELEASE_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,200}$")
 RELEASE_EXT = (".whl", ".zip", ".tar.gz", ".tgz", ".gz")
+# 索引页下载链接写死网关完整地址（外部 uvx 无头拉取的唯一入口）。
+RELEASE_DOWNLOAD_BASE = "https://knowledge-a-net.his.huawei.com/GUIAgent"
 SERVICE_VERSION = "2.1.0"
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,160}$")
 ASSET_REF = re.compile(r"assets/([A-Za-z0-9_.-]{1,160})")
@@ -653,13 +655,15 @@ class Store:
     def index_page(self) -> str:
         """PEP 503 简单索引：uv/pip 据此自动解析最新版本，无需在 URL 里写版本。
 
-        链接直接用网关前缀（/api/GUIAgent/...）：网关纯透传即可，无需
-        响应体重写。直连 8003 的调试场景同样可用（后端同时挂了两种前缀）。
+        下载链接写死网关完整 URL（https://knowledge-a-net.his.huawei.com/...）：
+        索引可能从网关域名访问，相对路径会拼错域名（实测 404），
+        绝对 URL 任何访问入口都直接可用。
         """
+        base = RELEASE_DOWNLOAD_BASE
         wheels = sorted(p.name for p in self.releases.iterdir()
                         if p.is_file() and p.name.endswith(".whl"))
         links = "\n".join(
-            '    <a href="/api/GUIAgent/release/download/%s">%s</a>' % (name, name)
+            '    <a href="%s/release/download/%s">%s</a>' % (base, name, name)
             for name in wheels)
         return ("<!DOCTYPE html><html><head><title>gui-agent releases</title></head>"
                 "<body>\n%s\n</body></html>" % links)
@@ -1386,14 +1390,18 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/v1/release/list":
                 return self._json(200, {"releases": self.store.list_releases()},
                                  max_age=10)
-            match = re.fullmatch(r"/api/v1/release/index(?:/([A-Za-z0-9_.-]+))?/?", path)
+            match = re.fullmatch(
+                r"(?:/api/v1|/api/GUIAgent)/release/(?:index|indexall)(?:/([A-Za-z0-9_.-]+))?/?", path)
             if match:
                 # PEP 503 简单索引：uv --index 指到这里，自动解析最新版本。
-                # 非 gui-agent 的包必须 404：uv 的 first-index 策略下，
-                # 返回内容会让 uv 认为该包在本索引（依赖解析会卡死）；
-                # 404 才会回退到默认源解析依赖。
+                # indexall 网关路径（knowledge-a-net）：所有项目名子路径统一
+                # 返回本索引列表——依赖解析时 uv 在本索引找不到可装版本，
+                # 会报 no versions 并提示用户而不是错误安装（我们的场景
+                # --index 只被 gui-agent 使用；依赖走 --extra-index 策略时
+                # 由客户端决定）。内部 /index 路径保持 404 过滤以防依赖劫持。
                 project = (match.group(1) or "").lower().replace("_", "-")
-                if match.group(1) and project != "gui-agent":
+                internal = "/release/index" in path and "indexall" not in path
+                if internal and match.group(1) and project != "gui-agent":
                     return self._json(404, {"ok": False, "error": "package_not_in_index"})
                 body = self.store.index_page().encode("utf-8")
                 self.send_response(200)

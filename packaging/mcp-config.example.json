@@ -1,51 +1,36 @@
 {
-  "_说明": "gui-agent MCP 接入配置模板（双区版，纯配置连接）。用户填两处：①仓地址里的 CodeHub 工号和密码/令牌（URL 形式内嵌，无需任何手动命令）；②BAGENT_DECISION_APIKEY。密码含特殊字符需 URL 编码（@→%40、:→%3A、#→%23）。仓库为内部公开：任何员工账号可读，无需申请仓库成员。NO_PROXY 必须保留（命令行代理劫持实测踩过）；--python 固定版本消除各机器 Python 差异（下载失败时删掉该行）。",
+  "_说明": "gui-agent MCP 接入配置模板（网关发布形态，最终版）。用户只需填 BAGENT_DECISION_APIKEY（决策模型 token），其余全部预置。--system-certs 必须保留（公司自签证书需走系统证书库）；--index 指向发布索引（无版本号，永远最新，升级全自动）。首次运行自动拉包约 1 分钟，之后走缓存秒级。",
   "_放置位置": "你们 agent 平台的 mcpServers 配置",
 
-  "黄区用户_stdio": {
-    "mcpServers": {
-      "gui-agent": {
-        "type": "stdio",
-        "command": "uvx",
-        "args": [
-          "--python", "3.12.10",
-          "--from", "git+https://你的CodeHub工号:你的CodeHub密码@codehub-y.huawei.com/r30040076/GTSLLM_gui_agent.git@v1.1.1",
-          "gui-agent", "--stdio"
-        ],
-        "env": {
-          "no_proxy": "127.0.0.1,localhost,.huawei.com",
-          "NO_PROXY": "127.0.0.1,localhost,.huawei.com",
-          "BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
-          "BAGENT_DECISION_MODEL": "common",
-          "BAGENT_DECISION_APIKEY": "在这里填自己的决策模型token"
-        }
+  "mcpServers": {
+    "gui-agent": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "--system-certs",
+        "--index", "https://knowledge-a-net.his.huawei.com/GUIAgent/release/indexall/",
+        "gui-agent",
+        "--stdio"
+      ],
+      "env": {
+        "no_proxy": "127.0.0.1,localhost,.huawei.com",
+        "NO_PROXY": "127.0.0.1,localhost,.huawei.com",
+        "BAGENT_DECISION_APIKEY": "在这里填自己的决策模型token"
       }
     }
   },
 
-  "绿区用户_stdio": {
-    "mcpServers": {
-      "gui-agent": {
-        "type": "stdio",
-        "command": "uvx",
-        "args": [
-          "--python", "3.12.10",
-          "--from", "git+https://你的CodeHub工号:你的CodeHub密码@codehub-g.huawei.com/g00943168/GTSLLM_gui_agent.git@v1.1.1",
-          "gui-agent", "--stdio"
-        ],
-        "env": {
-          "no_proxy": "127.0.0.1,localhost,.huawei.com",
-          "NO_PROXY": "127.0.0.1,localhost,.huawei.com",
-          "BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
-          "BAGENT_DECISION_MODEL": "common",
-          "BAGENT_DECISION_APIKEY": "在这里填自己的决策模型token"
-        }
-      }
-    }
+  "_可选_版本冻结形态": {
+    "_说明": "需要锁版本时改用 --from 直连具体 whl 文件（URL 含版本号，升级需换 URL）",
+    "args": [
+      "--system-certs",
+      "--from", "https://knowledge-a-net.his.huawei.com/GUIAgent/release/download/gui_agent-1.1.1-py3-none-any.whl",
+      "gui-agent", "--stdio"
+    ]
   },
 
-  "常驻HTTP_多客户端_可选": {
-    "_前置": "先启动常驻服务（把上面对应区的仓地址换成 --serve 参数）；决策 token 写在 %LOCALAPPDATA%\\GuiAgent\\settings.json",
+  "_可选_常驻HTTP_多客户端": {
+    "_前置": "先启动常驻服务：uvx --system-certs --index https://knowledge-a-net.his.huawei.com/GUIAgent/release/indexall/ gui-agent --serve --port 8791（token 写 %LOCALAPPDATA%\\GuiAgent\\settings.json）",
     "mcpServers": {
       "gui-agent": {
         "type": "http",
@@ -56,9 +41,10 @@
   },
 
   "_排障": {
-    "407 CONNECT tunnel failed": "命令行被公司代理劫持：确认 NO_PROXY 保留在 env 里（平台拉起的进程会带上）；手动测试时需先设系统级 NO_PROXY（见 uvx-guide 第 1 节）",
-    "401/403 或反复要求凭证": "检查仓地址里的工号/密码是否正确、特殊字符是否已 URL 编码；建议用 CodeHub 的访问令牌代替登录密码",
-    "--python 报下载失败": "删掉 --python 3.12.10 行，用系统 Python（需 ≥3.11）",
-    "git 相关报错": "装 git，或改用 wheel 文件方式（--from 指向本地 .whl）"
+    "首次启动慢（约1分钟）": "正常：拉包+装依赖；之后走缓存",
+    "invalid peer certificate": "确认 --system-certs 参数在 args 里（公司证书需系统证书库）",
+    "407/连接失败": "确认 NO_PROXY 保留在 env 里",
+    "模型配置未就绪": "BAGENT_DECISION_APIKEY 未填或无效",
+    "升级": "无需操作（索引自动解析最新版）；或 uv cache clean gui-agent 强制刷新"
   }
 }
