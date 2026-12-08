@@ -16,9 +16,29 @@
 - 通过 **MCP（Streamable HTTP / stdio）** 暴露给其他 Agent 使用；
 - 每个任务的步骤、动作、截图、模型输入输出会增量上传到中央日志服务，供排查和优化。
 
-当前版本：`1.1.1`（对外发版走 git tag，如 `v1.1.1`）。
+当前版本：`1.1.1`。
 当前分支：`dev_exe`。
 当前代码提交：以 `git log -1` 为准。
+
+### 分发体系（2026-12-08 定稿）
+
+**对外分发的唯一通道是发布网关**（代码仓只是源头，用户不接触）：
+
+```text
+发版（开发机，30 秒）：
+  uv build → curl 上传 148:8003（X-Log-Token 认证）
+  → 用户侧自动生效（索引无版本号，uv 解析最新）
+
+外部用户接入（黄区/绿区同一个 URL）：
+  uvx --system-certs --index https://knowledge-a-net.his.huawei.com/GUIAgent/release/indexall/ gui-agent
+  → 免鉴权（uvx 无头直拉）·无版本号（自动升级）·无需 git/CodeHub 凭证
+  → MCP 配置见 7.1.1，用户唯一要填的值是 BAGENT_DECISION_APIKEY（决策 token）
+
+历史形态（按出现顺序）：
+  ① exe zip（PyInstaller，85MB）        —— 保留兜底，见第 5 节，不再对外
+  ② git+CodeHub（凭证嵌 URL）            —— 已验证可用，作为网关不可达时的备份
+  ③ 发布网关（knowledge-a-net，现行）     —— 推荐，分发与升级零成本
+```
 
 ### 核心能力（2026-12 全量验证）
 
@@ -89,7 +109,11 @@ wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 Get-Process gui-agent | Stop-Process -Force
 ```
 
-### 2.4 MCP 配置（推荐 HTTP 常驻）
+### 2.4 MCP 配置
+
+**外部用户（推荐）**：uvx + 发布网关，见 7.1——用户只需填决策 token。
+
+**本机常驻（HTTP）**：
 
 ```json
 {
@@ -358,11 +382,54 @@ gui_agent/
 
 ---
 
-## 5. 构建、封装与发布（完整细节流程）
+## 5. 构建与发布
 
-这一节讲清楚：从源码到一台新机器上可用的常驻服务，每一步做什么、产物是什么、怎么验证。
+**现行发布流程（网关形态，2026-12-08 起对外唯一通道）**：
 
-### 5.1 流程总览
+### 5.1 发版（开发机，约 30 秒）
+
+```powershell
+# ① 测试全绿（98 项）
+python -m pytest tests -q
+# ② 构建 wheel（产物 ~600KB，在 dist/）
+uv build
+# ③ 上传到发布服务（148:8003，token 认证）
+$token = "bb04152fb8a42e9aec97a5d099740b986384425f4599379e"
+$whl = (Get-ChildItem dist\*.whl | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+Invoke-RestMethod -Method Post -Uri "http://10.170.31.148:8003/api/v1/release/upload?filename=$(Split-Path $whl -Leaf)" -Headers @{"X-Log-Token"=$token} -InFile $whl
+# ④ 验收（应输出最新版本号）
+uvx --system-certs --index "https://knowledge-a-net.his.huawei.com/GUIAgent/release/indexall/" gui-agent --version
+```
+
+发版即生效：用户的 `--index` 无版本号，uv 每次解析最新，**无需通知用户升级**。
+上传前把 `hybrid_agent/VERSION` 和 `pyproject.toml` 的 version 更新一致。
+
+### 5.2 发布服务（148:8003，已在线）
+
+日志服务（`log_server/agent_log_server.py`，v2.1.0）内置的 release 端点：
+
+| 端点 | 方法 | 认证 | 用途 |
+|---|---|---|---|
+| `/api/v1/release/upload?filename=x.whl` | POST | X-Log-Token | 发版上传（≤200MB，wheel/zip） |
+| `/api/v1/release/index/`（含 `indexall` 网关别名） | GET | 无 | PEP 503 索引，uv 解析最新版 |
+| `/api/v1/release/download/<file>` | GET/HEAD | 无 | 下载制品（HEAD 是 uv 前置探测，必须支持） |
+| `/api/v1/release/list` / `latest` | GET | 无 | 制品清单（调试用） |
+
+网关路由（`knowledge-a-net.his.huawei.com/GUIAgent/*` → 148:8003）：三条
+`${value}` 单段通配（`indexall/${pkg}`、`indexall/${pkg}/`、`download/${file}`），
+免鉴权。**索引页里下载链接写死网关完整域名**（`RELEASE_DOWNLOAD_BASE`），
+否则相对路径拼错域名 404。
+
+部署/验证脚本：`log_server/deploy_release.py`（部署+健康+传包）、
+`log_server/verify_release_multi*.py`（8 轮验证：新机器模拟/并发/鉴权/sha256）。
+
+### 5.3 备份形态（网关不可达时）
+
+**git+CodeHub**（已端到端验证）：`uvx --from git+https://工号:密码@codehub-y.huawei.com/r30040076/GTSLLM_gui_agent.git@v1.1.1`（绿区仓 `codehub-g.huawei.com/g00943168/...`）。凭证嵌 URL，CodeHub 需认证。
+
+**exe zip**（内部兜底，不再对外）：完整流程保留如下。
+
+### 5.4 exe 构建流程（兜底，仅无法装 uv 的机器）
 
 ```text
 ① 环境准备 → ② 依赖安装 → ③ 单元测试 → ④ PyInstaller 打包
@@ -371,13 +438,13 @@ gui_agent/
 → ⑩ 打 zip 分发包 → ⑪ git 提交推送
 ```
 
-### 5.2 ① 环境准备
+### 5.5 ① 环境准备
 
 - Windows 10/11 x64，Python 3.11（`python --version` 确认）；
 - 本机 Chrome（CDP 自动拉起，路径自动探测 `C:\Program Files\Google\Chrome\Application\chrome.exe`）；
 - 能访问云端模型端点（决策 `/v1/messages`、定位 `UI-Venus-2-9B`、核查 `d3-flash`）。
 
-### 5.3 ② 依赖安装
+### 5.6 ② 依赖安装
 
 ```powershell
 python -m pip install -r hybrid_agent\requirements-windows.txt
@@ -387,15 +454,15 @@ python -m pip install "pyinstaller>=6.10"
 关键依赖：`playwright`（浏览器驱动）、`mcp`（MCP 服务）、`uvicorn`（HTTP 常驻）、
 `httpx`、`pyautogui`（桌面输入）、`openpyxl`（效率报告）。
 
-### 5.4 ③ 单元测试（打包前必须全绿）
+### 5.7 ③ 单元测试（打包前必须全绿）
 
 ```powershell
 python -m pytest tests -q
 ```
 
-当前 57 个测试，全部通过才继续。改了 `hybrid_agent/**` 后必须重跑。
+当前 98 个测试，全部通过才继续。改了 `hybrid_agent/**` 后必须重跑。
 
-### 5.5 ④ PyInstaller 打包
+### 5.8 ④ PyInstaller 打包
 
 ```powershell
 python -m PyInstaller --noconfirm --clean packaging\gui_agent.spec
@@ -414,7 +481,7 @@ python -m PyInstaller --noconfirm --clean packaging\gui_agent.spec
   pyautogui 家族——这些都是运行时动态 import，PyInstaller 静态分析看不到；
 - **excludes**：显式排除 matplotlib/pandas/numpy/torch 等大件，控制体积。
 
-### 5.6 ⑤ 产物自检
+### 5.9 ⑤ 产物自检
 
 ```powershell
 dist\gui-agent\gui-agent.exe --version
@@ -422,7 +489,7 @@ dist\gui-agent\gui-agent.exe --version
 
 能打印版本即入口/依赖收集完整。
 
-### 5.7 ⑥ 安装
+### 5.10 ⑥ 安装
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging\install.ps1 -Port 8791 -Start
@@ -445,7 +512,7 @@ xcopy dist\gui-agent "$env:LOCALAPPDATA\GuiAgent\app" /E /I /Y
 Get-FileHash dist\gui-agent\gui-agent.exe, "$env:LOCALAPPDATA\GuiAgent\app\gui-agent.exe"
 ```
 
-### 5.8 ⑦ 启动
+### 5.11 ⑦ 启动
 
 ```powershell
 # 后台/开机自启（隐藏窗口）
@@ -455,7 +522,7 @@ wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 & "$env:LOCALAPPDATA\GuiAgent\app\gui-agent.exe" --serve --port 8791 --log-level INFO
 ```
 
-### 5.9 ⑧ 服务健康验证
+### 5.12 ⑧ 服务健康验证
 
 ```powershell
 Invoke-WebRequest http://127.0.0.1:8791/health -UseBasicParsing
@@ -465,7 +532,7 @@ Invoke-WebRequest http://127.0.0.1:8791/health -UseBasicParsing
 `config.max_steps`（当前默认 40；调整用 settings 的 `GUI_AGENT_MAX_STEPS`，
 MCP 调用方不再传步数预算）。
 
-### 5.10 ⑨ MCP 冒烟（一条真实任务）
+### 5.13 ⑨ MCP 冒烟（一条真实任务）
 
 ```powershell
 $env:NO_PROXY='127.0.0.1,localhost'
@@ -475,13 +542,13 @@ python samples\mcp_answer_probe.py
 预期返回：`STATUS: succeeded` + `ANSWER: 任务完成。验收文件已存入：...`。
 同时看板（`http://10.170.31.148:8003/dashboard`）应出现该任务且 `issues` 为空。
 
-### 5.11 ⑩ 打 zip 分发包
+### 5.14 ⑩ 打 zip 分发包
 
 ```powershell
 Compress-Archive -Path .\dist\gui-agent -DestinationPath .\dist\gui-agent-1.0.0-win64.zip
 ```
 
-### 5.12 ⑪ 提交推送
+### 5.15 ⑪ 提交推送
 
 ```powershell
 git add -A
@@ -489,7 +556,7 @@ git commit -m "release: <说明>"
 git push origin dev_exe
 ```
 
-### 5.13 数据目录（安装后都在这里）
+### 5.16 数据目录（安装后都在这里）
 
 ```text
 %LOCALAPPDATA%\GuiAgent\
@@ -501,7 +568,7 @@ git push origin dev_exe
     gui-agent-launch.vbs    开机自启脚本
 ```
 
-### 5.14 卸载
+### 5.17 卸载
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData
@@ -575,7 +642,43 @@ powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData
 
 ## 7. MCP 使用
 
-### 7.1 HTTP（推荐）
+### 7.1 uvx + 发布网关（外部用户推荐，零安装）
+
+```json
+{
+  "mcpServers": {
+    "gui-agent": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "--system-certs",
+        "--index", "https://knowledge-a-net.his.huawei.com/GUIAgent/release/indexall/",
+        "gui-agent", "--stdio"
+      ],
+      "env": {
+        "no_proxy": "127.0.0.1,localhost,.huawei.com",
+        "NO_PROXY": "127.0.0.1,localhost,.huawei.com",
+        "BAGENT_DECISION_URL": "https://api.maas.gts.huawei.com/gtsllm_agent/v1/messages",
+        "BAGENT_DECISION_MODEL": "common",
+        "BAGENT_DECISION_APIKEY": "用户的决策模型token"
+      }
+    }
+  }
+}
+```
+
+要点：
+
+- 前置仅需 `pip install uv`；
+- `--system-certs` 必须保留：发布域名是公司自签证书，需要系统证书库；
+- `--index` 无版本号：发新版后用户**自动升级**（uv 按内容解析最新）；
+  需要锁版本改用 `--from https://.../release/download/gui_agent-1.1.1-py3-none-any.whl`；
+- 用户唯一要填的值是 `BAGENT_DECISION_APIKEY`（端点/云网关凭证/日志上报已内置默认）；
+- 黄区/绿区用**同一个 URL**；
+- 完整接入指南与 FAQ 见 [`uvx-guide.md`](uvx-guide.md)，配置模板见
+  [`packaging/mcp-config.example.json`](packaging/mcp-config.example.json)。
+
+### 7.2 HTTP（本机常驻服务）
 
 ```json
 {
@@ -595,7 +698,13 @@ powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData
 - DSH/Cordis 用 `transport: streamable-http` + `serverUrl`；
 - 必须设置 `NO_PROXY=127.0.0.1,localhost`。
 
-### 7.2 stdio
+常驻服务启动（本机已迁移到 uv tool 安装，exe 保留兜底）：
+
+```powershell
+uvx --system-certs --index "https://knowledge-a-net.his.huawei.com/GUIAgent/release/indexall/" gui-agent --serve --port 8791
+```
+
+### 7.3 stdio（exe 直起，兜底）
 
 ```json
 {
@@ -608,11 +717,6 @@ powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData
         "BAGENT_DECISION_URL": "...",
         "BAGENT_DECISION_MODEL": "common",
         "BAGENT_DECISION_APIKEY": "...",
-        "BAGENT_GROUNDING_URL": "...",
-        "BAGENT_VERIFICATION_URL": "...",
-        "BAGENT_CLOUD_AUTHORIZATION": "...",
-        "BAGENT_CLOUD_HW_APPKEY": "...",
-        "BAGENT_CLOUD_HW_ID": "...",
         "NO_PROXY": "127.0.0.1,localhost"
       },
       "timeout": 300000
@@ -623,11 +727,12 @@ powershell -ExecutionPolicy Bypass -File packaging\uninstall.ps1 -KeepData
 
 注意：
 
+- 端点与云网关凭证已内置默认，env 里最少只需 `BAGENT_DECISION_APIKEY` + `NO_PROXY`；
 - `env` 只对 stdio 子进程有效；HTTP 配置里的 `env` 会被忽略。
 - stdio 每个客户端一个进程，多个客户端并发会争 Chrome 端口/profile；生产共享建议 HTTP。
 - `NODE_OPTIONS` 对 Python exe 无效。
 
-### 7.3 工具
+### 7.4 工具
 
 对外只暴露 6 个核心工具（browser-agent/v1 兼容别名默认关闭，
 `GUI_AGENT_LEGACY_TOOLS=1` 开启——别名会让工具列表翻倍、诱导 LLM 选错工具）：
@@ -1101,26 +1206,33 @@ wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 接手后按顺序确认：
 
 1. `git log -1` 是否是最新提交；
-2. `/health` 是否 `ok=true`，`version=1.0.0`；
-3. `settings.json` 的 `BAGENT_*` 是否齐全（不要打印 key 到日志）；
-4. `agent_status` 的 decision/grounding/verification 是否 ready；
-5. 跑一条最小任务验证 MCP（`samples/mcp_answer_probe.py`）；
-6. 跑一条文件任务验证 `expected_files` 与权威书面结果；
-7. 看日志看板是否有本次任务、截图、模型 IO，且 `issues` 为空；
-8. 全量回归 16 条（`run_cases.py --all` 或 `mcp_run_cases.py`）并生成效率报告（`make_report.py`）；
-9. 需要并发时：`settings.json` 设 `GUI_AGENT_WORKERS=N`，重启后用
-   `samples/mcp_concurrent_probe.py` 验证两任务同时执行。
+2. 发布链路是否健康：
+   `uvx --system-certs --index "https://knowledge-a-net.his.huawei.com/GUIAgent/release/indexall/" gui-agent --version`
+   （应输出当前版本号）；
+3. `/health` 是否 `ok=true`；
+4. `settings.json` 的 `BAGENT_DECISION_APIKEY` 是否有效（不要打印 key 到日志）；
+5. `agent_status` 的 decision/grounding/verification 是否 ready；
+6. 跑一条最小任务验证 MCP（`samples/mcp_answer_probe.py`）；
+7. 跑一条文件任务验证 `expected_files` 与权威书面结果；
+8. 看日志看板是否有本次任务、截图、模型 IO，且 `issues` 为空；
+9. 全量回归 16 条（`run_cases.py --all` / `mcp_run_cases.py` / `uvx_run_cases.py`）
+   并生成效率报告（`make_report.py`）；
+10. 需要并发时：`settings.json` 设 `GUI_AGENT_WORKERS=N`，重启后用
+    `samples/mcp_concurrent_probe.py` 验证两任务同时执行。
 
 ---
 
 ## 13. 相关文档
 
+- **外部接入指南（发东利等使用方）**：[`uvx-guide.md`](uvx-guide.md)
+- **MCP 配置模板（可直接发用户）**：[`packaging/mcp-config.example.json`](packaging/mcp-config.example.json)
+- **发布服务说明（网关路由/端点/发版）**：[`log_server/release-README.md`](log_server/release-README.md)
+- **内部分发说明（架构/角色/发版）**：[`uvx-分发说明.md`](uvx-分发说明.md)
 - 引擎与动作细节：[`hybrid_agent/README.md`](hybrid_agent/README.md)
-- exe 构建/安装/环境变量：[`packaging/README.md`](packaging/README.md)
+- exe 构建/安装/环境变量（兜底）：[`packaging/README.md`](packaging/README.md)
 - 日志服务接口/部署：[`log_server/README.md`](log_server/README.md)
 - 样例跑批：[`samples/README.md`](samples/README.md)
 - 倒序验证问题记录：[`samples/reverse-run-notes.md`](samples/reverse-run-notes.md)
-- 夜间跑批汇总：[`samples/overnight-summary.json`](samples/overnight-summary.json)
 - 16 条最终结果：[`samples/final-results-20261203.md`](samples/final-results-20261203.md)
 - 效率报告生成器：[`samples/make_report.py`](samples/make_report.py)（产物 `browser用户用例效率报告.xlsx`）
 
@@ -1128,10 +1240,15 @@ wscript.exe //B //Nologo "$env:LOCALAPPDATA\GuiAgent\gui-agent-launch.vbs"
 
 ## 14. 设计取舍（为什么这样）
 
+- **对外分发走发布网关而不是代码仓**：用户零凭证（免鉴权下载）、零版本管理
+  （索引自动解析最新）、双区同 URL；代码仓只当源头，不成为外部依赖。
+- **制品是 wheel 而不是 exe**：600KB vs 85MB、构建 30 秒 vs 2 分钟、
+  依赖由 uv 从默认源解析（始终最新）；exe 保留为无法装 uv 场景的兜底。
 - **MCP 只做入口，不把模型密钥放协议里**：密钥在服务端配置，客户端只连本地回环。
 - **并发靠子进程隔离，不改引擎**：`GUI_AGENT_HOME`/`GUI_AGENT_BROWSER_PORT` 是现成的
   隔离边界；worker 池只是把“每任务一个干净环境”工程化，引擎代码零改动。
-- **文件验收优先于模型自述**：模型说完成不算，文件存在且是本次新产物才算。
+- **文件验收优先于模型自述**：模型说完成不算，文件存在且是本次新产物才算；
+  无契约的下载任务用框架核实的下载事实兜底（隐式完成判定）。
 - **契约可显式传，也可从指令推断**：降低调用方负担，但推断只覆盖“目录 + 最终文件名”明确的场景。
 - **日志上传 best-effort**：服务不可达不阻塞任务，本地 events.jsonl 始终完整。
 - **测试与生产隔离 profile**：避免验证任务和用户任务抢 Chrome/profile。
