@@ -87,6 +87,20 @@ class Environment(ABC):
         """执行已路由的动作（browser_dom 通道）。默认回退 step()。"""
         return self.step(action)
 
+    def _step_file_upload(self, action, session) -> StepResult:
+        from .actions import Action, validate_action
+
+        args = dict(action.args)
+        binding = args.pop("observation_metadata", None)
+        error = validate_action(Action("upload_file", args))
+        if error or session is None:
+            result = {"action": "upload_file", "status": "rejected", "dispatched": False,
+                      "error_code": "invalid_action" if error else "browser_unavailable",
+                      "reason": error or "任务浏览器未连接"}
+        else:
+            result = session.upload_file(**args, observation_metadata=binding)
+        return StepResult(observation=self.observe(), info=result)
+
     def browser_event_metadata(self) -> dict:
         """Poll an existing session without screenshots or opening a browser."""
         session = getattr(self, "_browser_session", None)

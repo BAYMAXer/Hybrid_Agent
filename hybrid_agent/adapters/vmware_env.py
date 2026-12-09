@@ -528,6 +528,8 @@ class VMwareEnvironment(Environment):
                 'status': 'rejected', 'dispatched': False, 'channel': 'desktop',
                 'error_code': 'application_switch_unsupported',
                 'reason': '此环境不支持按 app_code 精确激活应用；请根据桌面截图使用任务栏、系统启动器或 hotkey，不能反复调用 switch_applications。'})
+        if name == "upload_file":
+            return self._step_file_upload(action, self._get_browser_session())
         if name in {"observe_desktop", "observe_browser"}:
             self._observation_surface = "desktop" if name == "observe_desktop" else "browser"
             return StepResult(observation=self.observe(), info={"status": "executed", "dispatched": False, "action": name})

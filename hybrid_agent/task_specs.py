@@ -13,6 +13,30 @@ from .paper_sources import paper_search_instruction
 TASK_ANALYSIS_VERSION = "intent-contract-v2"
 
 
+UPLOAD_CONFIRMATION = (
+    "核对目标站点是否确认本次文件上传完成，或指定目录是否新增了对应文件。"
+    "核对文件名及目标位置；本地下载、文件选择、待提交或传输中状态不能证明上传完成。"
+)
+
+
+def requests_file_upload(task):
+    """Recognize an upload instruction without treating a source URL or past upload as a goal."""
+    text = re.sub(r"https?://[A-Za-z0-9:/?#\[\]@!$&'()*+;=._%~\-]+", ' ', task or '', flags=re.I)
+    for match in re.finditer(r'上传|传(?:到|至|入)(?:另一个|目标|我的)?(?:云盘|网盘|云空间)|\bupload(?:ing)?\b', text, re.I):
+        before, after = text[:match.start()], text[match.end():]
+        if re.search(r'(?:不要|无需|不用|不必|禁止|别|不|未|已经?|之前|曾经)\s*(?:再次|再|继续|重新)?\s*$|'
+                     r"(?:\b(?:do\s+not|don['’]t|never|without|skip|no\s+need\s+to)\s+(?:re-?)?)$",
+                     before, re.I):
+            continue
+        if re.match(r'(?:过)?的|(?:目录|文件夹)(?:里|内|中)|速度|历史|日志|\s+(?:speed|history|log)\b', after, re.I):
+            continue
+        if (re.match(r'页面|界面|按钮|入口|\s+(?:page|button)\b', after, re.I)
+                and not re.search(r'点击|点选|按下|\b(?:click|press)\b', before[-20:], re.I)):
+            continue
+        return True
+    return False
+
+
 def paper_download_intent(task):
     """Order-independent planning hint, deliberately separate from check parsing."""
     if not isinstance(task, str):

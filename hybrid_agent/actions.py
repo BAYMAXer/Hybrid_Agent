@@ -20,7 +20,7 @@ from .config import ACTION_YAML, load_yaml
 # Policy capability boundary: configuration/skills cannot silently re-enable code shortcuts.
 BASIC_ACTIONS = frozenset({"cli","click", "double_click", "right_click", "type", "scroll", "press",
     "hotkey", "goto", "select", "drag_and_drop", "switch_applications", "wait", "get_page_source",
-    "run_browser_js", "inspect_frames", "click_frame", "handle_dialog", "list_tabs", "switch_tab", "close_tab", "observe_desktop", "observe_browser",
+    "run_browser_js", "inspect_frames", "click_frame", "upload_file", "handle_dialog", "list_tabs", "switch_tab", "close_tab", "observe_desktop", "observe_browser",
     "request_finish", "fail"})
 
 
@@ -232,6 +232,17 @@ def validate_action(act: Action) -> Optional[str]:
         keys = act.args.get("keys")
         if not isinstance(keys, list) or not keys:
             return "hotkey 的 keys 必须是非空列表"
+    if act.action == "upload_file":
+        supported = {"artifact_id", "selector", "frame_url", "trigger_ref"}
+        if act.args.keys() - supported:
+            return "upload_file 仅支持 artifact_id、selector、frame_url 和 trigger_ref"
+        for key, value in act.args.items():
+            if not isinstance(value, str) or not value.strip():
+                return f"upload_file 的 {key} 必须是非空字符串"
+        if any(c in act.args["artifact_id"] for c in ("/", "\\", "\x00")):
+            return "artifact_id 须取自本轮下载记录，不能传文件路径"
+        if "selector" in act.args and "trigger_ref" in act.args:
+            return "selector 用于已有文件输入框，trigger_ref 用于弹出文件框的按钮，两者只能传一个"
     if act.action == "handle_dialog":
         if type(act.args.get("accept")) is not bool:
             return "handle_dialog 的 accept 必须为 true 或 false"

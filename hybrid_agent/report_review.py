@@ -4,12 +4,13 @@ import json
 import re
 
 from .report_delivery import wants_report
+from .task_specs import requests_file_upload
 
 
 def text_only_task(task, code):
     # Conservative: mixed tasks keep fresh system/UI revalidation. A site
     # description is not proof of a download, submission, file write or login.
-    return (wants_report(task) and not re.search(
+    return (wants_report(task) and not requests_file_upload(task) and not re.search(
         r'下载|保存|写入|写到|写进|另存|重命名|改名|移动|复制|删除|提交|发送|发布|审批|购买|下单|登录|登陆|注册|填写|填单|'
         r'保持|停留|留在|截图|截屏|勾选|选中|输入|点击|打开.{0,30}(?:文件|应用|文档|窗口|txt|pdf)|'
         r'\b(?:download|save|write|rename|move|copy|delete|submit|send|publish|approve|purchase|login|register)\b', task, re.I)

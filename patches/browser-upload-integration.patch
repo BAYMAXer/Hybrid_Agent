@@ -1,0 +1,445 @@
+diff --git a/hybrid_agent/adapters/windows_env.py b/hybrid_agent/adapters/windows_env.py
+index e129f71..3ebe9c2 100644
+--- a/hybrid_agent/adapters/windows_env.py
++++ b/hybrid_agent/adapters/windows_env.py
+@@ -160 +160,2 @@
+-                                       require_focus=False, session_mode=self.browser_session_mode),
++                                       require_focus=False, session_mode=self.browser_session_mode,
++                                       local_filesystem=True),
+@@ -492,0 +494,2 @@
++        if name == "upload_file":
++            return self._step_file_upload(action, self._get_browser_session())
+diff --git a/hybrid_agent/browser_session.py b/hybrid_agent/browser_session.py
+index b44089a..286ad37 100644
+--- a/hybrid_agent/browser_session.py
++++ b/hybrid_agent/browser_session.py
+@@ -155,0 +156 @@
++    local_filesystem: bool = False  # True only when the driver and Chromium share files.
+@@ -258 +259,6 @@
+-            browser = p.chromium.connect_over_cdp(endpoint, timeout=self.options.timeout_ms)
++            chromium = p.chromium
++            connect_options = {"timeout": self.options.timeout_ms}
++            if (self.options.local_filesystem
++                    and "is_local" in inspect.signature(self._unwrap_async(chromium).connect_over_cdp).parameters):
++                connect_options["is_local"] = True
++            browser = chromium.connect_over_cdp(endpoint, **connect_options)
+@@ -550,0 +557,10 @@
++    def _artifact_file_current(self, artifact):
++        path = artifact['path']
++        try:
++            stat = os.stat(path, follow_symlinks=False)
++            return (os.path.isfile(path) and not os.path.islink(path)
++                    and [stat.st_dev, stat.st_ino] == artifact.get('file_identity')
++                    and stat.st_size == artifact.get('bytes') and self._file_hash(path) == artifact['sha256'])
++        except OSError:
++            return False
++
+@@ -554,10 +570,3 @@
+-            if not any(self._url_key(artifact.get(k, "")) == key for k in ("url", "final_url")):
+-                continue
+-            try:
+-                stat = os.stat(artifact['path'], follow_symlinks=False)
+-                if (os.path.isfile(artifact['path']) and not os.path.islink(artifact['path'])
+-                        and [stat.st_dev, stat.st_ino] == artifact.get('file_identity')
+-                        and stat.st_size == artifact.get('bytes') and self._file_hash(artifact['path']) == artifact['sha256']):
+-                    return artifact
+-            except OSError:
+-                pass
++            if (any(self._url_key(artifact.get(k, "")) == key for k in ("url", "final_url"))
++                    and self._artifact_file_current(artifact)):
++                return artifact
+@@ -1382,0 +1392 @@
++            "main_frame_ax_complete": len(retained) <= self.options.max_nodes,
+@@ -2940,0 +2951,129 @@
++    def _upload_input(self, page, selector, frame_url):
++        # Hidden file inputs behind styled buttons are eligible. Pin the element so
++        # Playwright cannot re-resolve a locator against a replacement document.
++        match = None
++        for frame in page.frames:
++            if frame_url and frame_url != "*" and frame_url not in frame.url:
++                continue
++            inputs = frame.locator('input[type="file"]:enabled:not([webkitdirectory])')
++            if selector:
++                inputs = inputs.and_(frame.locator("css=" + selector))
++            count = inputs.count()
++            if count:
++                if count != 1 or match is not None:
++                    raise BrowserActionError("Multiple file inputs match; specify the upload input or its frame",
++                                             code="ambiguous")
++                match = inputs
++        if match is None:
++            raise BrowserActionError("No matching file input; use the observed upload button's trigger_ref "
++                                     "if the site creates the input on click", code="not_found")
++        return match.element_handle(timeout=self.options.timeout_ms)
++
++    def _upload_chooser(self, page, trigger_ref, binding, frame_url):
++        from .actions import Action
++
++        node = self.nodes.get(trigger_ref)
++        if (not node or not node.get("direct") or not self.snapshot
++                or self.snapshot["snapshot_id"] != binding["snapshot_id"]
++                or trigger_ref not in binding.get("exposed_refs", self.nodes)):
++            raise BrowserActionError("Choose a clickable trigger_ref from the current observation", code="stale")
++        # Existing ref-based trusted clicks bind to the observed main-frame node.
++        if frame_url and frame_url != "*" and frame_url not in page.main_frame.url:
++            raise BrowserActionError("trigger_ref does not belong to the requested frame", code="not_found")
++        raw_page = self._unwrap_async(page)
++        opened = self._loop.create_future()
++
++        def capture(chooser):
++            if not opened.done():
++                opened.set_result(chooser)
++
++        async def update_listener(method):
++            method("filechooser", capture)
++
++        self._await(update_listener(raw_page.on))
++        try:
++            result = self.execute(Action("click", {"target_ref": trigger_ref}),
++                                  {**binding, "target_ref": trigger_ref})
++            if result.get("status") != "executed":
++                raise BrowserActionError(result.get("error", "Upload trigger could not be clicked"),
++                                         dispatched=result.get("dispatched", False),
++                                         code=result.get("error_code", "blocked"))
++            try:
++                chooser = self._wrap_async(self._await(opened, self.options.timeout_ms / 1000))
++            except TimeoutError as exc:
++                raise BrowserActionError("Upload trigger clicked but no file chooser appeared; "
++                                         "reobserve the page before retrying", dispatched=True) from exc
++            return chooser
++        finally:
++            opened.cancel()
++            self._await(update_listener(raw_page.remove_listener))
++
++    @browser_thread
++    def upload_file(self, artifact_id, *, selector=None, frame_url=None, trigger_ref=None,
++                    observation_metadata=None):
++        """Select one completed task download on the observed destination page."""
++        context = {"action": "upload_file", "artifact_id": artifact_id}
++        if selector and trigger_ref:
++            return self._failure("Specify selector or trigger_ref, not both", "unsupported", **context)
++        self._observe_artifact_renames()
++        artifact = next((a for a in self._artifacts if a["artifact_id"] == artifact_id and a["completed"]), None)
++        if not artifact:
++            return self._failure("No completed download with this artifact_id in the current task",
++                                 "artifact_unavailable", **context)
++        binding = self._observation_metadata if observation_metadata is None else observation_metadata
++        p = browser = input_element = None
++        dispatched = False
++        try:
++            self._validate_binding(binding)
++            if binding["snapshot_id"] != self._observation_metadata.get("snapshot_id"):
++                raise BrowserActionError("Upload observation changed", code="stale")
++            if self.foreground_check and not self.foreground_check():
++                raise BrowserActionError("Browser lost focus")
++            p, browser = self._connect()
++            page = self._pick_page(browser)
++            if page is None:
++                raise BrowserActionError("Task page unavailable", code="stale")
++            if any(d["page"] is page for d in self._dialogs.values()):
++                raise BrowserActionError("JavaScript dialog must be handled first")
++            self._validate_binding(binding, page, self._cdp(page))
++            target_url = page.url
++            checked = os.stat(artifact["path"], follow_symlinks=False)
++            if not self._artifact_file_current(artifact):
++                raise BrowserActionError("Downloaded file is missing or has changed", code="artifact_unavailable")
++            if trigger_ref:
++                chooser = self._upload_chooser(page, trigger_ref, binding, frame_url)
++                dispatched = True
++                input_element = chooser.element
++                if (input_element.owner_frame() is not page.main_frame or not input_element.evaluate(
++                        "e => e.matches('input[type=file]:enabled:not([webkitdirectory])')")):
++                    raise BrowserActionError("Chooser belongs to a different frame or does not accept a file")
++            else:
++                input_element = self._upload_input(page, selector, frame_url)
++            current = os.stat(artifact["path"], follow_symlinks=False)
++            if (not os.path.samestat(checked, current) or checked.st_size != current.st_size
++                    or checked.st_mtime_ns != current.st_mtime_ns):
++                raise BrowserActionError("Downloaded file changed during selection", code="artifact_unavailable")
++            self._validate_binding(binding, page, self._cdp(page))
++            dispatched = True
++            timeout = max(30_000, self.options.timeout_ms)
++            if trigger_ref:
++                chooser.set_files(artifact["path"], timeout=timeout)
++            else:
++                input_element.set_input_files(artifact["path"], timeout=timeout)
++            return {**context, "status": "executed", "dispatched": True, "channel": "browser_dom",
++                    "file_selected": True, "filename": os.path.basename(artifact["path"]),
++                    "bytes": artifact["bytes"], "page_id": binding["page_id"], "page_url": target_url}
++        except FileNotFoundError as exc:
++            return self._failure(exc, "artifact_unavailable", dispatched, **context)
++        except Exception as exc:
++            return self._failure(exc, getattr(exc, "code", "blocked"),
++                                 dispatched or getattr(exc, "dispatched", False), **context)
++        finally:
++            if input_element is not None:
++                try:
++                    input_element.dispose()
++                except Exception:
++                    pass
++            if browser is not None:
++                self._disconnect(p, browser)
++
+diff --git a/hybrid_agent/config/action.yaml b/hybrid_agent/config/action.yaml
+index 59b7a24..fc66693 100644
+--- a/hybrid_agent/config/action.yaml
++++ b/hybrid_agent/config/action.yaml
+@@ -123,0 +124,6 @@
++  upload_file:
++    params: [artifact_id]
++    description: "使用本轮已完成下载的 artifact_id，在当前目标网页选择文件。仅有一个文件输入框时直接调用；多个输入框可用已观察的 selector 定位，可选 frame_url 限定 iframe。若点击按钮才创建文件框，用该按钮的当前 AX 引用 trigger_ref，直接调用此动作；selector 与 trigger_ref 可省略，最多传一个。选中后核对目标网页的上传结果。"
++    kind: browser
++    resolve: none
++
+diff --git a/hybrid_agent/decision_context.py b/hybrid_agent/decision_context.py
+index 3663d1b..f57c561 100644
+--- a/hybrid_agent/decision_context.py
++++ b/hybrid_agent/decision_context.py
+@@ -144,0 +145,4 @@
++        if profile.surface != "browser" or not any(
++                a.get("completed") is True and a.get("artifact_id") for a in (info.get("artifacts") or [])
++                if isinstance(a, dict)):
++            names.discard("upload_file")
+@@ -209,0 +214 @@
++            "upload_file": ACTION_REGISTRY["upload_file"].description,
+diff --git a/hybrid_agent/decision_modes.py b/hybrid_agent/decision_modes.py
+index 1553b5a..e976567 100644
+--- a/hybrid_agent/decision_modes.py
++++ b/hybrid_agent/decision_modes.py
+@@ -33 +33 @@
+-                      "click_frame", "double_click", "right_click"}),
++                      "click_frame", "upload_file", "double_click", "right_click"}),
+@@ -36 +36 @@
+-                      "run_browser_js", "inspect_frames", "click_frame"}),
++                      "run_browser_js", "inspect_frames", "click_frame", "upload_file"}),
+diff --git a/hybrid_agent/mcp_service/runner.py b/hybrid_agent/mcp_service/runner.py
+index ab81334..5e89968 100644
+--- a/hybrid_agent/mcp_service/runner.py
++++ b/hybrid_agent/mcp_service/runner.py
+@@ -24,0 +25 @@
++from ..task_specs import requests_file_upload
+@@ -88 +89 @@
+-                         baseline: Optional[dict] = None) -> Dict[str, Any]:
++                         baseline: Optional[dict] = None, *, upload_required: bool = False) -> Dict[str, Any]:
+@@ -119,0 +121,3 @@
++        if upload_required and missing:
++            payload["verification"] = {"status": "failed", "source": "filesystem",
++                                       "reason": "requested local files are missing"}
+@@ -125 +129,3 @@
+-    else:
++            if upload_required and not missing:
++                payload["answer"] = "任务未完成，本地验收文件未更新：" + "、".join(Path(p).name for p in stale) + "。"
++    elif not upload_required:
+@@ -269 +275,2 @@
+-                apply_expected_files(payload, expected, baseline)
++                upload_required = requests_file_upload(record.instruction)
++                apply_expected_files(payload, expected, baseline, upload_required=upload_required)
+@@ -273 +280 @@
+-                if payload.get("resolved_files") or payload.get("missing_files"):
++                if payload.get("missing_files") or (payload.get("resolved_files") and not upload_required):
+diff --git a/hybrid_agent/pipeline.py b/hybrid_agent/pipeline.py
+index 2916c17..148dde0 100644
+--- a/hybrid_agent/pipeline.py
++++ b/hybrid_agent/pipeline.py
+@@ -43 +43 @@
+-from .scene import scene_hint
++from .scene import browser_context, scene_hint
+@@ -49 +49,2 @@
+-from .task_specs import task_profile, task_analysis, audit_requirement_proposals, TASK_ANALYSIS_VERSION
++from .task_specs import (task_profile, task_analysis, audit_requirement_proposals, TASK_ANALYSIS_VERSION,
++                         UPLOAD_CONFIRMATION, requests_file_upload)
+@@ -184 +185 @@
+-    if not _DOWNLOAD_INTENT.search(str(task_text or "")):
++    if requests_file_upload(task_text) or not _DOWNLOAD_INTENT.search(str(task_text or "")):
+@@ -502,0 +504,2 @@
++        self._selected_uploads = {}
++        self._reviewed_state = None
+@@ -722,0 +726 @@
++        upload_required = requests_file_upload(task)
+@@ -880 +884 @@
+-            if (not should_break and initial_missing
++            if (not should_break and initial_missing and not upload_required
+@@ -938 +942 @@
+-        if self.expected_files and not missing_expected_files(self.expected_files):
++        if self.expected_files and not upload_required and not missing_expected_files(self.expected_files):
+@@ -953,0 +958,9 @@
++        if upload_required and result.success and self.expected_files:
++            missing = missing_expected_files(self.expected_files)
++            if missing:
++                result.success = False
++                result.score = 0.0
++                result.termination_reason = "artifact_missing"
++                result.verification = {"status": "failed", "source": "filesystem",
++                                       "reason": "requested local files are missing"}
++                result.final_answer = "任务未完成，缺少本地验收文件：" + "、".join(missing)
+@@ -1246 +1259,2 @@
+-                files_ready = bool(self.expected_files) and not missing_expected_files(self.expected_files)
++                files_ready = (bool(self.expected_files) and not requests_file_upload(getattr(state, "task", ""))
++                               and not missing_expected_files(self.expected_files))
+@@ -1418,0 +1433,14 @@
++        if action.action == "upload_file":
++            info = state.obs.info if state.obs else {}
++            # Bind file selection to the page the model actually observed. Some
++            # adapters keep the observation timestamp only in the AX snapshot.
++            snapshot = next(iter(browser_context(state.obs)), {}) if state.obs else {}
++            binding = {key: info.get(key, snapshot.get(key)) for key in
++                       ("page_id", "document_id", "snapshot_id", "captured_at", "url")}
++            trigger = action.args.get("trigger_ref")
++            binding["exposed_refs"] = [trigger] if trigger and trigger in (info.get("exposed_refs") or ()) else []
++            action.args["observation_metadata"] = binding
++            state.route = None
++            state.resolved_action = action
++            state.last_grounding_coord = None
++            return action
+@@ -1941,0 +1970,3 @@
++        if execution.info.get('action') == 'upload_file' and execution.info.get('file_selected'):
++            selection = {key: execution.info.get(key) for key in ('artifact_id', 'filename', 'bytes', 'page_url', 'page_id')}
++            self._selected_uploads[(selection['artifact_id'], selection['page_id'])] = selection
+@@ -2754,0 +2786,8 @@
++        if self.completion.upload_review_id:
++            obs = state.obs
++            if obs is None or not (
++                obs.screenshot is not None and not (obs.info or {}).get('screenshot_stale')
++                or any(isinstance(b, dict) and b.get('kind') == 'browser_ax'
++                       and b.get('url') and b.get('nodes') for b in obs.context)
++            ):
++                return False, '需要重新观察目标网页，核对本次文件是否已上传完成'
+@@ -2785,0 +2825,3 @@
++        if requests_file_upload(state.task):
++            step['expected_evidence'] += UPLOAD_CONFIRMATION
++            code['files_selected_for_upload'] = list(getattr(self, '_selected_uploads', {}).values())
+@@ -3053 +3095 @@
+-                    "url_equals", "text_present", "element_state"} for check in checks):
++                    "url_equals", "text_present", "element_state", "upload_confirmed"} for check in checks):
+@@ -3163,2 +3204,0 @@
+-            contract = self.completion.evaluate()
+-            has_contract = bool(self.completion.spec.get("checks"))
+@@ -3165,0 +3206,4 @@
++            contract = (self.completion.evaluate(upload_verified_by_environment=True)
++                        if environment_passed and getattr(self.completion, 'upload_review_id', None)
++                        else self.completion.evaluate())
++            has_contract = bool(self.completion.spec.get("checks"))
+diff --git a/hybrid_agent/prompts.py b/hybrid_agent/prompts.py
+index 5901f7f..5db1782 100644
+--- a/hybrid_agent/prompts.py
++++ b/hybrid_agent/prompts.py
+@@ -175 +175 @@
+-9. 每个步骤增加 verification 数组：简单结果写明确谓词 url_equals(url)/url_host(host)/text_present(text)/app_open(app，真实进程名，不带路径)/element_state(name,role,states)；{download_rule}；改名/最终验收另列步骤，不能用截图猜下载成功。难以用这些条件完整核实的步骤用 {{"kind":"visual"}}。全部条件须同时满足，不能只检查最终目标的一小部分。例如“提交搜索且显示结果”不能仅验证在搜索网站域名。predicate 的期望值必须来自原始任务和明确计划目标，导航地址也可来自真实观察到的 href/targetHref；不允许使用“当前URL”等动态占位值。可选 actions 数组只列此步骤需要的基础交互动作。
++9. 每个步骤增加 verification 数组：简单结果写明确谓词 url_equals(url)/url_host(host)/text_present(text)/app_open(app，真实进程名，不带路径)/element_state(name,role,states)；{download_rule}；改名/最终验收另列步骤，不能用截图猜下载成功。下载后还要上传时，计划须覆盖在目标网页用 upload_file 选择下载产物，以及核实目标位置已完成上传。难以用这些条件完整核实的步骤用 {{"kind":"visual"}}。全部条件须同时满足，不能只检查最终目标的一小部分。例如“提交搜索且显示结果”不能仅验证在搜索网站域名。predicate 的期望值必须来自原始任务和明确计划目标，导航地址也可来自真实观察到的 href/targetHref；不允许使用“当前URL”等动态占位值。可选 actions 数组只列此步骤需要的基础交互动作。
+diff --git a/hybrid_agent/verifiers.py b/hybrid_agent/verifiers.py
+index 82635f8..730bb7f 100644
+--- a/hybrid_agent/verifiers.py
++++ b/hybrid_agent/verifiers.py
+@@ -21 +21 @@
+-from .task_specs import infer_paper_spec
++from .task_specs import UPLOAD_CONFIRMATION, infer_paper_spec, requests_file_upload
+@@ -62,0 +63 @@
++        "upload_confirmed": {"url", "filename", "text"},
+@@ -83 +84 @@
+-        elif kind == "url_equals" or (kind == "download" and "bind_to" not in check):
++        elif kind in ("url_equals", "upload_confirmed") or (kind == "download" and "bind_to" not in check):
+@@ -100,0 +102,7 @@
++        elif kind == "upload_confirmed":
++            name = _string(check.get("filename"), "filename")
++            if name in (".", "..") or any(c in name for c in ("/", "\\", "\x00")):
++                raise ValueError("filename must be a basename")
++            _string(check.get("text"), "text")
++            if check["scope"] != "final":
++                raise ValueError("upload_confirmed requires final scope")
+@@ -361,0 +370,17 @@
++        # A file receipt or navigation check cannot attest a remote write. Keep
++        # the destination as a separate review obligation unless the caller
++        # supplied an explicit destination upload check to verify independently.
++        self.upload_review_id = None
++        if requests_file_upload(task) and not any(
++            c['kind'] == 'upload_confirmed'
++            for c in self._spec['checks']
++        ):
++            cid = 'upload_destination'
++            while cid in ids:
++                cid = '_' + cid
++            requirement = {'kind': 'unresolved_requirement', 'scope': 'final', 'id': cid,
++                           'text': UPLOAD_CONFIRMATION}
++            self._public_spec['checks'].append(requirement)
++            self._public_ids.add(cid)
++            self._spec['checks'].append(dict(requirement))
++            self.upload_review_id = cid
+@@ -363,0 +389 @@
++        self._upload_selections = {}
+@@ -638,0 +665 @@
++        before_pages = self._pages
+@@ -688,0 +716 @@
++        self._observe_uploads(before_pages, info)
+@@ -695,0 +724,49 @@
++    @staticmethod
++    def _visible_text(page, text, *, frame_id=None):
++        expected = " ".join(text.split())
++        return any(" ".join(value.split()) == expected
++                   for node in page.get("nodes") or [] if isinstance(node, dict)
++                   and isinstance(node.get("states") or {}, dict)
++                   and (frame_id is None or node.get("frame_id") == frame_id)
++                   and not (node.get("ignored") or (node.get("states") or {}).get("hidden"))
++                   for value in (node.get("name"), node.get("text")) if isinstance(value, str))
++
++    def _observe_uploads(self, before_pages, info):
++        """Bind a fresh destination confirmation to the selected task artifact."""
++        for check in self._spec["checks"]:
++            if check["kind"] != "upload_confirmed":
++                continue
++            cid = check["id"]
++            if (info.get("action") == "upload_file" and info.get("file_selected") is True
++                    and info.get("status") == "executed" and info.get("dispatched") is True
++                    and info.get("filename") == check["filename"] and info.get("artifact_id")):
++                try:
++                    selection_url = _url(info.get("page_url"))
++                except ValueError:
++                    continue
++                if urlsplit(selection_url)[:2] == urlsplit(check["url"])[:2]:
++                    previous = self._upload_selections.get(cid)
++                    if not previous or previous["artifact_id"] != info["artifact_id"]:
++                        # Some sites redirect the same tab to a dedicated
++                        # receipt page, so that page has no pre-click baseline.
++                        page_id = info.get("page_id")
++                        starts_elsewhere = selection_url != check["url"] and page_id and any(
++                            p.get("page_id") == page_id and p.get("url") == selection_url for p in before_pages)
++                        self._upload_selections[cid] = {"artifact_id": info["artifact_id"], "fresh": False,
++                                                        "redirect_page_id": page_id if starts_elsewhere else None}
++                        self._observe_upload_baseline(check, before_pages)
++            self._observe_upload_baseline(check, self._pages)
++
++    def _observe_upload_baseline(self, check, pages):
++        # An already visible success banner can belong to an earlier upload.
++        # Observe its absence or a navigation to the specified confirmation page.
++        selected = self._upload_selections.get(check["id"])
++        if selected and not selected["fresh"] and any(
++            p.get("url") == check["url"] and isinstance(p.get("nodes"), list)
++            and (not p.get("warnings") or (p.get("main_frame_ax_complete") is True and p.get("frame_id")))
++            and (not self._visible_text(p, check["text"], frame_id=p.get("frame_id"))
++                 or selected["redirect_page_id"] and p.get("page_id") == selected["redirect_page_id"])
++            for p in pages
++        ):
++            selected["fresh"] = True
++
+@@ -723,4 +800,9 @@
+-        if check["kind"] == "text_present":
+-            normalize = lambda text: " ".join(text.split()) if isinstance(text, str) else ""
+-            expected = normalize(check["text"])
+-            if any(expected == normalize(n.get(field)) for n in nodes for field in ("name", "text")):
++        if check["kind"] in ("text_present", "upload_confirmed"):
++            if check["kind"] == "upload_confirmed":
++                selected = self._upload_selections.get(check["id"])
++                if not selected or not selected["fresh"]:
++                    return result("unknown", "no fresh destination confirmation for the selected upload")
++                if self._visible_text(page, check["text"], frame_id=page.get("frame_id")):
++                    return result("passed", "destination confirms the selected upload",
++                                  artifact_id=selected["artifact_id"], filename=check["filename"], actual_url=actual_url)
++            elif self._visible_text(page, check["text"]):
+@@ -890 +972 @@
+-    def evaluate(self):
++    def evaluate(self, *, upload_verified_by_environment=False):
+@@ -895 +977,4 @@
+-            if check["kind"] in ("download", "paper_download"):
++            if upload_verified_by_environment and check["id"] == self.upload_review_id:
++                result = self._result(check, 'passed', 'Independent task evaluator confirmed the upload',
++                                      'environment_evaluator')
++            elif check["kind"] in ("download", "paper_download"):
