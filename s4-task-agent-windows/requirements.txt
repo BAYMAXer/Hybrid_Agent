@@ -1,0 +1,20 @@
+# Windows GUI, image handling, and Prime Agent runtime's direct dependencies.
+PyAutoGUI==0.9.54
+Pillow==13.0.0
+comtypes==1.5.0
+mcp==2.3.0
+opentelemetry-api==1.45.2
+PyJWT==2.15.1
+tyro==1.0.17
+
+# Default modules required by the native Prime Agent 0.10.5 kernel preflight.
+requests==2.34.2
+httpx==0.28.1
+PyYAML==6.0.4
+tomli==2.5.0
+python-dotenv==1.2.4
+pandas==3.1.1
+numpy==2.5.5
+scipy==1.18.1
+beautifulsoup4==4.15.0
+lxml==6.1.3

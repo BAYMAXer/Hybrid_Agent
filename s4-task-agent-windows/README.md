@@ -1,0 +1,99 @@
+# Agent S4 Task Agent for Windows
+
+在 Windows 桌面运行本地任务，保留 S4 的 `shadow_interface` 工具发现和 Prime Agent 的持久 Python 内核。这个目录可以作为独立 GitHub 仓库的根目录，包含运行器、四类种子工具和安装脚本。
+
+在另一台电脑部署时，把 [部署指南](DEPLOYMENT.md) 交给该电脑上的 Agent。用 [`.env.example`](.env.example) 创建本地模型配置。
+
+## 安装和首次运行
+
+在 **Windows x64** 上准备 64 位 CPython 3.12。如果使用 Python 安装管理器，可以用 `py install 3.12` 安装。克隆本仓库，在仓库根目录打开 PowerShell。首次安装会下载约 2 GB，包括执行引擎、CPU 版推理服务和视觉模型权重。 [Python Windows 下载](https://www.python.org/downloads/windows/) · [安装管理器文档](https://docs.python.org/3/using/windows.html#installing-runtimes)
+
+```powershell
+py -3.12 bootstrap.py
+.\.venv\Scripts\python.exe -m s4_task_agent --notepad-text 'S4'
+```
+
+如果没有 `py` 启动器，可以直接用 Python 3.12 的 `python.exe` 执行 `bootstrap.py`。已下载的安装包可以通过 `--cache-dir` 指向其所在目录，安装脚本会校验文件。模型默认用 `llama.cpp` 在 `127.0.0.1:18765` 上运行 `qwen3.5-2b`，推理在本机进行。运行任务期间保持桌面解锁，让目标窗口留在主显示器前台。
+
+记事本测试会创建空文档，让模型输入 `S4`、保存并截图。启动器核对文档实际落盘的内容和截图文件，显示 `verified` 时表示校验通过。
+
+## 运行自己的任务
+
+```powershell
+.\.venv\Scripts\python.exe -m s4_task_agent --task '截取当前屏幕并描述前台窗口'
+.\.venv\Scripts\python.exe -m s4_task_agent --task-file .\task.txt
+```
+
+`task.txt` 使用 UTF-8 编码。普通任务显示 `completed` 时表示 Prime Agent 已执行完毕，实际效果可从目标应用、任务输出和执行轨迹核对。Python 内核以当前 Windows 用户身份运行，建议用测试文档和测试窗口练习。
+
+### 初始种子库
+
+| 模块 | Windows 上可用的能力 |
+| --- | --- |
+| `gui` | 截图、点击、快捷键、前台窗口标题、打开文件、Unicode 输入和截图元素定位。`call_grounding_model` 使用任务所选的视觉模型端点，返回相对截图的像素坐标。 |
+| `atree` | 使用 Windows UI Automation 读取前台窗口的可访问控件树和焦点元素，另可列出可见窗口。 |
+| `browser` | 通过本机 Chrome DevTools 端口列出目标、取得普通标签页和打开新标签页。 |
+| `cli_ops` | 直接从 `.docx`、`.pptx`、`.xlsx` 读取 XML 结构和文本。上游 `gsettings_get`、`gsettings_set` 需要 GNOME 的 `gsettings` 后端。 |
+
+运行以下命令查看工具名称、参数和说明。已有安装可以重新执行 `bootstrap.py` 来安装 Windows UI Automation 依赖。
+
+```powershell
+.\.venv\Scripts\python.exe -m shadow_interface capabilities
+```
+
+使用 `browser` 时，用独立的测试配置启动 Chrome 并打开本地 DevTools 端口。以下示例用 Chrome 的默认安装位置，工具默认连接 `127.0.0.1:9222`。 [Chrome 调试端口要求](https://developer.chrome.com/blog/remote-debugging-port)
+
+```powershell
+& "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" `
+    --remote-debugging-port=9222 "--user-data-dir=$env:TEMP\s4-test-chrome"
+```
+
+### 使用已有模型服务
+
+模型端点需兼容 OpenAI Chat Completions API，模型需支持图像输入和工具调用。安装时可跳过默认本地模型，在运行时指定模型端点。
+
+```powershell
+py -3.12 bootstrap.py --skip-local-model
+.\.venv\Scripts\python.exe -m s4_task_agent --task-file .\task.txt `
+  --base-url 'http://127.0.0.1:8000/v1' --model 'your-vision-model'
+```
+
+如服务需要 API Key，请在当前 PowerShell 进程中设置 `S4_MODEL_API_KEY`，并在运行命令后加上 `--api-key-env S4_MODEL_API_KEY`。任务文本和模型收到的截图会发送到指定端点。运行 `--help` 可查看超时、模型上下文窗口和输出 token 数等选项。
+
+## 用 GPT-6 Luna 和本地任务 API 测试
+
+`--provider openai` 默认以 OpenAI Responses API 调用 `gpt-6-luna`。可从 `.env.example` 复制 `.env`，填写 `OPENAI_API_KEY`，并在同一文件设置模型地址和型号。命令行选项优先于当前环境变量和 `.env`，`.env` 已加入 Git 忽略规则。只使用云端模型时，首次安装可以运行 `py -3.12 bootstrap.py --skip-local-model`。 [GPT-6 Luna API 文档](https://developers.openai.com/api/docs/models/gpt-6-luna)
+
+从模板配置好 `.env` 后，在一个 PowerShell 窗口中启动任务 API。服务监听 `127.0.0.1:8765`，一次执行一个本机桌面任务。未提供模型配置时，运行器默认使用本地 Qwen。
+
+```powershell
+.\.venv\Scripts\python.exe -m s4_task_agent.api
+```
+
+在另一个 PowerShell 窗口中提交任务。`GET /health` 可检查服务状态，`POST /tasks` 返回执行结果、运行目录和轨迹路径。浏览器任务需在任务描述中注明用于测试的 Chrome 调试端口。
+
+```powershell
+$body = @{ task = '列出本机 Chrome 调试端口 9222 中的测试标签页并返回标题。' } | ConvertTo-Json
+Invoke-RestMethod -Uri 'http://127.0.0.1:8765/tasks' -Method Post `
+    -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 480
+```
+
+也可以运行浏览器验收脚本。它启动独立的无头 Chrome 和本机测试页，通过同一个任务 API 提交两个任务，再用 Chrome DevTools 独立校验读取结果和新标签页状态。可用 `--case read-tab` 或 `--case open-tab` 单独运行一项。
+
+```powershell
+.\.venv\Scripts\python.exe .\examples\browser_api_smoke.py
+```
+
+## 查看结果
+
+每次运行会打印一个独立目录，默认保存在 `runs/`。
+
+- `result.json` 保存状态、回复、耗时、模型步数和工具调用数。
+- `trajectory.jsonl` 保存 Prime Agent 的原始执行事件。
+- 截图、记事本测试文档和诊断日志保存在同一目录。
+
+## 分享给同事
+
+把此目录中的源码、安装脚本、`.env.example` 和文档放到自己的 GitHub 仓库根目录，保留 `.gitignore`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`。本机 `.env`、`.venv/`、`.runtime/` 和 `runs/` 由 `.gitignore` 排除。提交前用 `git status --short` 检查待提交内容。同事克隆后可按 [部署指南](DEPLOYMENT.md) 初始化并验证运行。
+
+上游代码和下载组件的出处见 [第三方声明](THIRD_PARTY_NOTICES.md)。
