@@ -1,4 +1,4 @@
-"""Check Chrome discovery and navigation through the local S4 task API."""
+"""Check Chrome discovery, navigation, and page tools through the local S4 task API."""
 
 import argparse
 from contextlib import closing, contextmanager
@@ -39,7 +39,7 @@ def _request(port, path, timeout, *, task=None, token=None):
 
 
 @contextmanager
-def _fixture(titles):
+def _fixture(titles, contents):
     class FixtureServer(ThreadingHTTPServer):
         def handle_error(self, request, client_address):
             if not isinstance(sys.exception(), (ConnectionResetError, BrokenPipeError)):
@@ -47,11 +47,13 @@ def _fixture(titles):
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            title = titles.get(urlsplit(self.path).path)
+            path = urlsplit(self.path).path
+            title = titles.get(path)
             if title is None:
                 self.send_error(404)
                 return
-            body = f'<!doctype html><meta charset="utf-8"><title>{escape(title)}</title>'.encode()
+            body = (f'<!doctype html><meta charset="utf-8"><title>{escape(title)}</title>'
+                    + contents.get(path, "")).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -168,9 +170,10 @@ def _test_open_tab(args, token, cdp_port, url, title):
     initial_ids = {page["id"] for page in _pages(cdp_port)}
     _, run_dir = _run_task(args, token, (
         "Open exactly one new tab in the isolated headless test browser using the Python tool. "
-        "Run this code once, report the resulting tab, and finish. Keep the existing tabs open.\n"
+        "Run this code once, then return the exact URL and ID from its result.\n"
         "from shadow_interface.helpers import browser\n"
-        f"print(browser.open_new_tab({url!r}, port={cdp_port}))"
+        f"target = browser.open_new_tab({url!r}, port={cdp_port})\n"
+        "print({key: target[key] for key in ('url', 'id', 'error') if key in target})"
     ))
     second = _wait_for(lambda: _read_page(cdp_port, url, title),
                        10, f"The requested tab did not appear at the exact URL (run_dir={run_dir}).")
@@ -180,26 +183,99 @@ def _test_open_tab(args, token, cdp_port, url, title):
     return run_dir
 
 
+def _cdp_tool_result(run_dir):
+    prefix = "S4_CDP_RESULT "
+    results = []
+    # Require observed Python tool output. A summary in the final model reply
+    # alone cannot prove the browser operations ran.
+    with (Path(run_dir) / "trajectory.jsonl").open(encoding="utf-8-sig") as trajectory:
+        for line in trajectory:
+            event = json.loads(line)
+            if (event.get("type") != "tool_execution_end"
+                    or event.get("toolName") != "python_repl" or event.get("isError")):
+                continue
+            for item in event["result"].get("content", []):
+                for output in item.get("text", "").splitlines():
+                    if output.startswith(prefix):
+                        results.append(json.loads(output.removeprefix(prefix)))
+    if not results:
+        raise RuntimeError(f"Python tool output did not contain the CDP results (run_dir={run_dir}).")
+    return results[-1]
+
+
+def _test_cdp_flow(args, token, cdp_port, start_url, url, title, text, challenge):
+    initial = {page["id"]: page["url"] for page in _pages(cdp_port)}
+    tab_id = next((tab for tab, current_url in initial.items() if current_url == start_url), None)
+    if tab_id is None:
+        raise RuntimeError("Could not find the original tab for the CDP flow.")
+    _, run_dir = _run_task(args, token, (
+        "Navigate to the local test page in the given tab, wait for it to be ready, and read the status text. "
+        "Run this Python code once, then report the exact status text and whether the page was ready.\n"
+        "import json\n"
+        "from shadow_interface.helpers import browser\n"
+        f"p, tab = {cdp_port}, {tab_id!r}\n"
+        f"nav = browser.cdp_call('Page.navigate', {{'url': {url!r}}}, port=p, tab=tab)\n"
+        "ready = browser.wait_for('window.s4FixtureReady?.()', port=p, tab=tab, timeout=10, interval=0.1)\n"
+        "read = browser.cdp_eval(\"document.querySelector('main').dataset.challenge\", port=p, tab=tab)\n"
+        "section = browser.page_text('#status', port=p, tab=tab)\n"
+        "missing = browser.page_text('#missing', port=p, tab=tab)\n"
+        "bad = browser.wait_for(\"(() => { throw new Error('s4 smoke') })()\", port=p, tab=tab, timeout=1)\n"
+        "print('S4_CDP_RESULT ' + json.dumps({\n"
+        "    'frame': nav.get('value', {}).get('frameId'),\n"
+        "    'challenge': read.get('value'), 'text': section.get('value'),\n"
+        "    'missing_error': bool(missing.get('error')), 'ready': ready.get('ready'),\n"
+        "    'attempts': ready.get('attempts'), 'bad_ready': bad.get('ready'),\n"
+        "    'bad_error': bool(bad.get('error'))}))"
+    ))
+    observed = _cdp_tool_result(run_dir)
+    if (not observed.get("frame") or observed.get("challenge") != challenge
+            or observed.get("text") != text or observed.get("missing_error") is not True
+            or observed.get("ready") is not True or (observed.get("attempts") or 0) < 2
+            or observed.get("bad_ready") is not False or observed.get("bad_error") is not True):
+        raise RuntimeError(f"CDP results did not match the fixture: {observed!r} (run_dir={run_dir}).")
+    page = _wait_for(lambda: _read_page(cdp_port, url, title), 10,
+                     f"The CDP page did not reach the ready state (run_dir={run_dir}).")
+    expected = {**initial, tab_id: url}
+    if page["id"] != tab_id or {tab["id"]: tab["url"] for tab in _pages(cdp_port)} != expected:
+        raise RuntimeError(f"CDP navigation changed an unexpected tab (run_dir={run_dir}).")
+    return run_dir
+
+
 def _test(args, token):
     _request(args.api_port, "/health", 5, token=token)
     nonce = secrets.token_hex(4)
-    titles = {"/first": f"S4 browser fixture {nonce}", "/second": f"S4 navigation fixture {nonce}"}
-    with _fixture(titles) as base_url:
+    ready_title = f"S4 CDP fixture ready {nonce}"
+    text = f"Fixture text {secrets.token_hex(4)}"
+    challenge = secrets.token_hex(8)
+    titles = {"/first": f"S4 browser fixture {nonce}", "/second": f"S4 navigation fixture {nonce}",
+              "/cdp-flow": "S4 CDP fixture loading"}
+    # Start the delay on the first probe, so slow models cannot arrive after
+    # the state has already changed and accidentally skip the polling check.
+    contents = {"/cdp-flow": (
+        f'<main data-challenge="{escape(challenge)}"><p id="status">{escape(text)}</p>'
+        '<aside>Unrelated fixture text</aside></main>'
+        '<script>let started = false, ready = false; window.s4FixtureReady = () => {'
+        'if (!started) { started = true; setTimeout(() => {'
+        f'ready = true; document.title = {json.dumps(ready_title)};'
+        '}, 300); } return ready; };</script>'
+    )}
+    with _fixture(titles, contents) as base_url:
         first_url = base_url + "/first"
         second_url = base_url + "/second?" + urlencode({"sample": "s4 + & ✓"}) + "#destination"
         with _chrome(_chrome_path(args.chrome), first_url) as cdp_port:
             _wait_for(lambda: _read_page(cdp_port, first_url, titles["/first"]),
                       10, "The initial fixture did not load.")
             checks = (
-                ("read-tab", _test_read_tab, first_url, titles["/first"]),
-                ("open-tab", _test_open_tab, second_url, titles["/second"]),
+                ("read-tab", _test_read_tab, (first_url, titles["/first"])),
+                ("open-tab", _test_open_tab, (second_url, titles["/second"])),
+                ("cdp-flow", _test_cdp_flow, (first_url, base_url + "/cdp-flow", ready_title, text, challenge)),
             )
             success = True
-            for name, check, url, title in checks:
+            for name, check, check_args in checks:
                 if args.case not in ("all", name):
                     continue
                 try:
-                    run_dir = check(args, token, cdp_port, url, title)
+                    run_dir = check(args, token, cdp_port, *check_args)
                 except _CHECK_ERRORS as exc:
                     success = False
                     print(f"FAIL {name}. {exc}", file=sys.stderr)
@@ -214,7 +290,7 @@ def main():
     parser.add_argument("--token-env", help="Environment variable holding the optional local API token.")
     parser.add_argument("--chrome", type=Path, help="Path to chrome.exe if outside the default installation folders.")
     parser.add_argument("--timeout", type=int, default=420, help="Seconds to wait for each API call.")
-    parser.add_argument("--case", choices=("all", "read-tab", "open-tab"), default="all")
+    parser.add_argument("--case", choices=("all", "read-tab", "open-tab", "cdp-flow"), default="all")
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.error("This smoke test requires Windows and Chrome.")

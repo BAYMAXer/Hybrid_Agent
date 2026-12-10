@@ -6,6 +6,7 @@ mcp==2.3.0
 opentelemetry-api==1.45.2
 PyJWT==2.15.1
 tyro==1.0.17
+websockets==17.4
 
 # Default modules required by the native Prime Agent 0.10.5 kernel preflight.
 requests==2.34.2

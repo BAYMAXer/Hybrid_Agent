@@ -32,10 +32,10 @@ py -3.12 bootstrap.py
 | --- | --- |
 | `gui` | 截图、点击、快捷键、前台窗口标题、打开文件、Unicode 输入和截图元素定位。`call_grounding_model` 使用任务所选的视觉模型端点，返回相对截图的像素坐标。 |
 | `atree` | 使用 Windows UI Automation 读取前台窗口的可访问控件树和焦点元素，另可列出可见窗口。 |
-| `browser` | 通过本机 Chrome DevTools 端口列出目标、取得普通标签页和打开新标签页。 |
+| `browser` | 通过本机 Chrome DevTools 端口查看和打开标签页、执行 CDP 命令及页面 JavaScript、读取页面文本、等待页面状态。 |
 | `cli_ops` | 直接从 `.docx`、`.pptx`、`.xlsx` 读取 XML 结构和文本。上游 `gsettings_get`、`gsettings_set` 需要 GNOME 的 `gsettings` 后端。 |
 
-运行以下命令查看工具名称、参数和说明。已有安装可以重新执行 `bootstrap.py` 来安装 Windows UI Automation 依赖。
+运行以下命令查看工具名称、参数和说明。已有安装可重新执行 `py -3.12 bootstrap.py --skip-local-model` 更新依赖，包括浏览器工具所用的 `websockets`。
 
 ```powershell
 .\.venv\Scripts\python.exe -m shadow_interface capabilities
@@ -47,6 +47,17 @@ py -3.12 bootstrap.py
 & "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" `
     --remote-debugging-port=9222 "--user-data-dir=$env:TEMP\s4-test-chrome"
 ```
+
+在任务的 Python 工具中用 `from shadow_interface.helpers import browser` 导入，先从 `get_chrome_targets()` 获取页面的 `id`，再把它传给 `tab`。`tab` 也接受能唯一匹配 URL 或标题的子串。多标签测试优先用 ID。
+
+| 工具 | 用途 |
+| --- | --- |
+| `cdp_eval(expression, ...)` | 在指定标签页执行 JavaScript 表达式，默认等待 Promise，返回 `value` |
+| `cdp_call(method, params=None, ...)` | 向指定标签页发送一条 CDP 命令，`params` 用 Python 字典传入，协议结果在 `value` |
+| `page_text(selector=None, max_chars=20000, ...)` | 读取页面正文或 CSS 选择器所指元素的可见文本，最多返回 `max_chars` 个字符 |
+| `wait_for(expression, ..., timeout=55, interval=2.0)` | 轮询页面条件，`ready` 表示条件已达成，`attempts` 为尝试次数 |
+
+调用失败时检查 `error`。等待超时或执行报错时 `ready` 为 `False`，超时前的最后结果可用于排查。
 
 ### 使用已有模型服务
 
@@ -78,7 +89,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8765/tasks' -Method Post `
     -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 480
 ```
 
-也可以运行浏览器验收脚本。它启动独立的无头 Chrome 和本机测试页，通过同一个任务 API 提交两个任务，再用 Chrome DevTools 独立校验读取结果和新标签页状态。可用 `--case read-tab` 或 `--case open-tab` 单独运行一项。
+也可以运行浏览器验收脚本。它启动独立的无头 Chrome 和本机测试页，通过任务 API 执行 `read-tab`、`open-tab` 和 `cdp-flow`，并核对实际标签页状态及工具结果。可用 `--case cdp-flow` 单独验证同标签导航、页面读取和动态等待。
 
 ```powershell
 .\.venv\Scripts\python.exe .\examples\browser_api_smoke.py

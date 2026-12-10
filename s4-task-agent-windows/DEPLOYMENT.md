@@ -4,7 +4,7 @@
 
 ## 交给执行 Agent 的指令
 
-> 在这台 Windows 电脑解压交接包或克隆项目。进入包含 `bootstrap.py` 和 `.env.example` 的项目根目录，按本指南检查环境、安装运行时、配置模型并启动本地任务 API。真实密钥由我在这台电脑上填写。先检查 `GET /health`，再执行两项 Chrome 验收。回报模型配置、每项验收的结果和本地运行记录。遇到凭据或额度问题，完成可以独立执行的安装检查，并报告具体错误码和待验收的用例。
+> 在这台 Windows 电脑解压交接包或克隆项目。进入包含 `bootstrap.py` 和 `.env.example` 的项目根目录，按本指南检查环境、安装运行时、配置模型并启动本地任务 API。真实密钥由我在这台电脑上填写。先检查 `GET /health`，再执行 Chrome 验收的三个用例。回报模型配置、每项验收的结果和本地运行记录。遇到凭据或额度问题，完成可以独立执行的安装检查，并报告具体错误码和待验收的用例。
 
 ## 1. 准备目标电脑
 
@@ -37,7 +37,7 @@ py -3.12 bootstrap.py --skip-local-model
 .\.venv\Scripts\python.exe -X utf8 -m shadow_interface capabilities
 ```
 
-Prime Agent 应显示 `0.10.5`。工具清单应包含 `gui`、`atree`、`browser` 和 `cli_ops`。后续命令直接使用项目的 Python 解释器即可。
+Prime Agent 应显示 `0.10.5`。工具清单应包含 `gui`、`atree`、`browser` 和 `cli_ops`，其中 `browser` 应列出 `cdp_eval`、`cdp_call`、`page_text` 和 `wait_for`。如果从旧版本更新，重新执行上面的安装命令以安装 CDP WebSocket 依赖 `websockets`。后续命令直接使用项目的 Python 解释器即可。
 
 ## 3. 配置模型地址与密钥
 
@@ -123,14 +123,17 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8765/health'
 .\.venv\Scripts\python.exe -X utf8 .\examples\browser_api_smoke.py
 ```
 
-成功时应分别看到 `PASS read-tab` 和 `PASS open-tab`，退出码为 0。第一项验证标签页标题、URL 和原浏览器状态。第二项验证新标签页的实际 URL、标题及原标签页仍在。需要定位失败用例时可分别运行这两条命令。
+成功时应看到 `PASS read-tab`、`PASS open-tab` 和 `PASS cdp-flow`，退出码为 0。第一项读取标签页标题和 URL，并核对浏览器状态。第二项验证新标签页的实际 URL 和标题，并检查原标签页仍在。`cdp-flow` 在指定的现有标签页导航，校验 DOM 读取、CSS 选择器文本和动态等待，还检查找不到元素和 JavaScript 报错时的结果。需要定位失败用例时可单独运行。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 .\examples\browser_api_smoke.py --case read-tab
 .\.venv\Scripts\python.exe -X utf8 .\examples\browser_api_smoke.py --case open-tab
+.\.venv\Scripts\python.exe -X utf8 .\examples\browser_api_smoke.py --case cdp-flow
 ```
 
 更改服务端口后，给验收脚本传 `--api-port`。在验收之外驱动自己的测试 Chrome 时，使用独立用户数据目录和本机调试端口，在任务描述中注明端口。 [Chrome 调试配置说明](https://developer.chrome.com/blog/remote-debugging-port)
+
+在任务的 Python 工具中导入 `from shadow_interface.helpers import browser`。用 `get_chrome_targets(port=...)` 取到标签页 `id` 后，可以把它作为 `tab` 传入 `cdp_eval`、`cdp_call`、`page_text` 或 `wait_for`。`tab` 也接受唯一匹配的 URL 或标题子串。读取或命令结果可从 `value` 取得。执行失败时查看 `error`，等待条件成功后 `ready` 才会为 `True`。
 
 ## 6. 提交自己的任务并查看记录
 
@@ -165,4 +168,4 @@ $response.artifacts
 
 额度、组织限额和暂时性限流均可能产生 HTTP 429。按服务返回的具体错误码处理。 [OpenAI 用量和额度排查](https://help.openai.com/en/articles/6614457-troubleshooting-api-usage-and-spend-limits)
 
-验收报告记录安装检查、provider 和模型 ID、`/health` 结果、`read-tab` 和 `open-tab` 各自的通过或阻塞原因，以及可在目标电脑复查的 `run_dir` 或相对路径。需要继续交接时使用源码包和公开模板，本机凭据及执行产物留在本机。
+验收报告记录安装检查、provider 和模型 ID、`/health` 结果、`read-tab`、`open-tab` 和 `cdp-flow` 各自的通过或阻塞原因，以及可在目标电脑复查的 `run_dir` 或相对路径。需要继续交接时使用源码包和公开模板，本机凭据及执行产物留在本机。
