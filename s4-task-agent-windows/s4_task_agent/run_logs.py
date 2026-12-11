@@ -223,6 +223,8 @@ class RunLogs:
         entry = {
             "id": run_id, "task": task if detail else task[:300], "status": status, "phase": phase,
             "model": result.get("model") or state.get("model") or context.get("model"),
+            "interface_version": result.get("interface_version") or state.get("interface_version"),
+            "interface_commit": result.get("interface_commit") or state.get("interface_commit"),
             "started_at": state.get("started_at") or _iso(started),
             "updated_at": _iso(_updated_time(request_dir, run_dir / "trajectory.jsonl",
                                              run_dir / "result.json", run_dir / "run_state.json",

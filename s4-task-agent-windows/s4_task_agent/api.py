@@ -11,11 +11,14 @@ import subprocess
 import sys
 import tempfile
 import threading
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 from dotenv import dotenv_values
 
 from .config import MODEL_PROVIDERS, configure_model_args
+from .evolution import Evolution
+from .evolution_eval import MAX_WORKBOOK_BYTES
+from .evolution_store import EvolutionStore
 from .log_events import read_event_image, read_events
 from .run_logs import RunLogs
 
@@ -28,8 +31,13 @@ DASHBOARD_FILES = {
     "/logs/": ("index.html", "text/html; charset=utf-8"),
     "/logs/app.css": ("app.css", "text/css; charset=utf-8"),
     "/logs/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/evolution": ("evolution.html", "text/html; charset=utf-8"),
+    "/evolution/app.css": ("evolution.css", "text/css; charset=utf-8"),
+    "/evolution/app.js": ("evolution.js", "text/javascript; charset=utf-8"),
 }
 LOG_ROUTES = {"/api/runs", "/api/run", "/api/events", "/api/screenshot", "/api/event-image"}
+EVOLUTION_ROOT = ROOT / ".runtime" / "evolution"
+EVOLUTION_API = "/api/evolution"
 MAX_REQUEST_BYTES = 64 * 1024
 EXTRA_RUN_SECONDS = 120  # Model startup, kernel preparation, and shutdown.
 RUN_OPTIONS = (
@@ -55,7 +63,7 @@ def _stop_process_tree(process):
         process.wait()
 
 
-def _run_task(args, task, request_dir):
+def _run_task(args, task, request_dir, *, version_id=None):
     task_file = request_dir / "task.txt"
     log_file = request_dir / "runner.log"
     task_file.write_text(task, encoding="utf-8")
@@ -67,6 +75,9 @@ def _run_task(args, task, request_dir):
         value = getattr(args, option)
         if value is not None:
             command.append(f"--{option.replace('_', '-')}={value}")
+    command.append(f"--evolution-root={getattr(args, 'evolution_root', EVOLUTION_ROOT)}")
+    if version_id:
+        command.append(f"--interface-version={version_id}")
 
     artifacts = {"runner_log": str(log_file)}
     response = {"run_dir": str(request_dir), "artifacts": artifacts}
@@ -102,6 +113,12 @@ def _run_task(args, task, request_dir):
             raise ValueError("Expected a JSON object")
     except (KeyError, OSError, ValueError):
         response["error"] = f"Task runner exited with code {process.returncode} without a valid result."
+        try:
+            with log_file.open("rb") as log:
+                log.seek(max(0, log_file.stat().st_size - 1024))
+                response["error_detail"] = log.read().decode("utf-8", errors="replace")
+        except OSError:
+            pass
         return HTTPStatus.BAD_GATEWAY, response
     response["result"] = summary
     return HTTPStatus.OK, response
@@ -111,6 +128,21 @@ def _handler(args, token):
     task_lock = threading.Lock()
     active_request = None
     logs = RunLogs(args.run_root, lambda: active_request)
+    store = EvolutionStore(getattr(args, "evolution_root", EVOLUTION_ROOT), ROOT / "shadow_interface")
+
+    def invoke_evaluation(prompt, version_id, batch_dir):
+        nonlocal active_request
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        request_dir = Path(tempfile.mkdtemp(prefix="api-", dir=batch_dir))
+        active_request = request_dir
+        try:
+            _, response = _run_task(args, prompt, request_dir, version_id=version_id)
+            response["run_id"] = request_dir.relative_to(args.run_root).as_posix()
+            return response
+        finally:
+            active_request = None
+
+    evolution = Evolution(store, args, logs, task_lock, invoke_evaluation, ROOT / ".runtime")
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -176,18 +208,85 @@ def _handler(args, token):
                 else:
                     self._send(HTTPStatus.OK, body, content_type, dashboard=True)
                 return
-            if path not in LOG_ROUTES:
+            if path not in LOG_ROUTES and path != EVOLUTION_API and not path.startswith(EVOLUTION_API + "/"):
                 self._json(HTTPStatus.NOT_FOUND, {"error": "Unknown endpoint."})
                 return
             if not self._authorized():
                 return
             try:
                 query = {name: values[0] for name, values in parse_qs(query_string, max_num_fields=8).items()}
-                self._serve_log(path, query)
+                if path in LOG_ROUTES:
+                    self._serve_log(path, query)
+                else:
+                    self._serve_evolution(path.removeprefix(EVOLUTION_API), query)
             except ValueError:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": "Invalid log query."})
             except OSError:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "Run artifacts are no longer available."})
+
+        def _serve_evolution(self, route, query):
+            try:
+                if not route:
+                    value = evolution.overview()
+                elif route == "/template":
+                    body = (DASHBOARD / "evolution-template.xlsx").read_bytes()
+                    self._send(HTTPStatus.OK, body, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                    return
+                elif not store.initialized:
+                    raise KeyError("请先导入任务表，初始化接口版本库。")
+                elif route == "/version":
+                    ident = query.get("id")
+                    value = {**store.version(ident), "diff": store.diff(ident)}
+                elif route == "/job":
+                    value = store.job(query.get("id"))
+                elif route == "/dataset":
+                    value = store.dataset(query.get("id"))
+                else:
+                    raise KeyError("找不到演进入口。")
+                self._json(HTTPStatus.OK, value)
+            except KeyError as exc:
+                self._json(HTTPStatus.NOT_FOUND, {"error": exc.args[0]})
+
+        def _read_body(self, limit):
+            lengths = self.headers.get_all("Content-Length", [])
+            if len(lengths) != 1 or self.headers.get("Transfer-Encoding"):
+                raise ValueError("需要提供一个 Content-Length。")
+            length = int(lengths[0])
+            if not 0 < length <= limit:
+                raise ValueError(f"请求体须在 1 到 {limit} 字节之间。")
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ValueError("请求体不完整。")
+            return body
+
+        def _edit_evolution(self, route):
+            try:
+                if route == "/import":
+                    mime = self.headers.get_content_type()
+                    if mime not in {"application/octet-stream", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}:
+                        raise ValueError("请直接上传 .xlsx 文件。")
+                    data = self._read_body(MAX_WORKBOOK_BYTES)
+                    name = unquote(self.headers.get("X-Filename", "tasks.xlsx")).replace("\\", "/").rsplit("/", 1)[-1]
+                    self._json(HTTPStatus.OK, {"dataset": evolution.preview(name, data)})
+                    return
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("请提交 JSON 请求。")
+                request = json.loads(self._read_body(MAX_REQUEST_BYTES).decode("utf-8"))
+                if not isinstance(request, dict):
+                    raise ValueError("请提交 JSON 对象。")
+                ident = request.get("version_id")
+                if route == "/datasets" and isinstance(request.get("preview_id"), str):
+                    self._json(HTTPStatus.CREATED, evolution.save(request["preview_id"]))
+                elif route == "/jobs" and isinstance(ident, str):
+                    self._json(HTTPStatus.ACCEPTED, evolution.start(request))
+                elif route == "/activate" and isinstance(ident, str):
+                    self._json(HTTPStatus.OK, store.activate(ident))
+                else:
+                    raise ValueError("演进操作缺少有效参数。")
+            except KeyError as exc:
+                self._json(HTTPStatus.NOT_FOUND, {"error": exc.args[0]})
+            except (OSError, RuntimeError, ValueError, TypeError, RecursionError) as exc:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)[:1800]})
 
         def _serve_log(self, path, query):
             if path == "/api/runs":
@@ -230,13 +329,17 @@ def _handler(args, token):
             nonlocal active_request
             if not self._local_request():
                 return
-            if self.path != "/tasks":
+            is_evolution = self.path.startswith(EVOLUTION_API + "/")
+            if self.path != "/tasks" and not is_evolution:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "Unknown endpoint."})
                 return
             if not self._authorized():
                 return
             if args.logs_only:
                 self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "This server is displaying logs only."})
+                return
+            if is_evolution:
+                self._edit_evolution(self.path.removeprefix(EVOLUTION_API))
                 return
             if self.headers.get_content_type() != "application/json":
                 self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Use application/json."})
@@ -275,7 +378,8 @@ def _handler(args, token):
             response = {"error": "Could not start the local task runner."}
             try:
                 active_request = Path(tempfile.mkdtemp(prefix="api-", dir=args.run_root))
-                status, response = _run_task(args, task, active_request)
+                version_id = store.active()["id"] if store.initialized else None
+                status, response = _run_task(args, task, active_request, version_id=version_id)
             except OSError:
                 pass
             finally:
@@ -302,6 +406,7 @@ def main():
     parser = argparse.ArgumentParser(prog="python -m s4_task_agent.api", description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--run-root", type=Path, default=ROOT / "runs")
+    parser.add_argument("--evolution-root", type=Path, default=EVOLUTION_ROOT)
     parser.add_argument("--logs-only", action="store_true", help="View logs without configuring a model or accepting tasks.")
     parser.add_argument("--token-env", help="Environment variable holding the local API bearer token.")
     parser.add_argument("--provider", choices=MODEL_PROVIDERS)
@@ -321,6 +426,7 @@ def main():
     if not args.logs_only:
         model_env = {**dotenv_values(ROOT / ".env", interpolate=False), **os.environ}
         configure_model_args(parser, args, model_env)
+        args.model_env = model_env
     token = os.getenv(args.token_env) if args.token_env else None
     if args.token_env and not token:
         parser.error(f"Set {args.token_env} to the local API bearer token.")

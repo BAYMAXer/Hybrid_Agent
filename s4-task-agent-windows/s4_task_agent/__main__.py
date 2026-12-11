@@ -14,32 +14,32 @@ import time
 from dotenv import load_dotenv
 
 from .config import MODEL_PROVIDERS, configure_model_args
+from .evolution_store import EvolutionStore
 from .prime import model_endpoint, run_prime
 
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / ".runtime"
 SYSTEM_PROMPT = """
-Complete the user's Windows desktop task using the persistent python_repl.
+Complete the user's Windows task using the persistent python_repl.
 {tool_intro}
-Call the `gui` functions normally, without `await`. Use `await` for `attach_image`.
-See a screenshot with `print(await attach_image(gui.take_screenshot()))`.
+Call the interface functions normally and use `await` for `attach_image`.
+For a desktop screenshot, use `print(await attach_image(gui.take_screenshot()))`.
 Supply a different PNG filename if you need to keep another screenshot.
 Use Windows paths and shortcuts. Report the outcome you observed.
 """.strip()
 
 
-def _stage_interface(run_dir, module=None):
-    shutil.copytree(
-        ROOT / "shadow_interface", run_dir / "shadow_interface",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-    )
+def _stage_interface(run_dir, *, store=None, version=None):
+    if version:
+        store.stage(version["id"], run_dir)
+    else:
+        shutil.copytree(ROOT / "shadow_interface", run_dir / "shadow_interface",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     command = [sys.executable, "-X", "utf8", "-m", "shadow_interface", "capabilities", "--available-only"]
-    if module:
-        command.extend(["--module", module])
     capabilities = subprocess.check_output(
         command,
-        cwd=run_dir, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW,
+        cwd=run_dir, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW, timeout=45,
     )
     return capabilities.split("\nUse:\n", 1)[0].strip()
 
@@ -126,9 +126,10 @@ def _parse_args():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--task", help="Natural-language task for the local desktop.")
     source.add_argument("--task-file", type=Path, help="Read the task from a UTF-8 text file.")
-    source.add_argument("--notepad-text", help="Run and grade a task on a fresh Notepad document.")
     parser.add_argument("--prime", type=Path, default=RUNTIME / "prime-agent" / "prime-agent.exe")
     parser.add_argument("--run-root", type=Path, default=ROOT / "runs")
+    parser.add_argument("--evolution-root", type=Path, default=RUNTIME / "evolution")
+    parser.add_argument("--interface-version", help="Use a specific stored interface version for this run.")
     parser.add_argument("--provider", choices=MODEL_PROVIDERS,
                         help="Use a Chat Completions endpoint or OpenAI Responses.")
     parser.add_argument("--base-url", help="Model API base URL. Defaults to the selected provider's URL.")
@@ -152,8 +153,8 @@ def _parse_args():
             args.task = args.task_file.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError) as exc:
             parser.error(str(exc))
-    if not (args.task or args.notepad_text or "").strip():
-        parser.error("Supply a non-empty task or Notepad text.")
+    if not (args.task or "").strip():
+        parser.error("Supply a non-empty task.")
     return args
 
 
@@ -164,32 +165,17 @@ def main():
     run_dir = Path(tempfile.mkdtemp(prefix="s4-", dir=run_root))
     print(f"Run directory: {run_dir}", flush=True)
 
-    notepad_task = args.notepad_text is not None
-    original_task = args.notepad_text if notepad_task else args.task
-    task = original_task
+    task = args.task
     tool_intro = (
-        "Import `from shadow_interface.helpers import gui` to call the S4 GUI tools below."
-        if notepad_task else
         "Import tools from `shadow_interface.helpers`. Use `gui` for the desktop, "
-        "`atree` for accessibility, `browser` for Chrome, `pdf` for PDF files, "
-        "`docs` for Office and OpenDocument files, and `cli_ops` for basic OOXML inspection."
+        "`atree` for desktop accessibility, `pdf` for PDF files, `docs` for Office and "
+        "OpenDocument files, and `cli_ops` for basic OOXML inspection.\n"
+        "For Chrome, use the browser tools listed below. Identify the tab, inspect the page, "
+        "then choose the dedicated helper for the required action or wait. Pass the explicit tab ID "
+        "for each operation across multiple tabs. Use frame tools for iframe content and download "
+        "tools to confirm saved files. Use raw CDP or JavaScript when a listed helper does not cover the task."
     )
     system_prompt = SYSTEM_PROMPT.format(tool_intro=tool_intro)
-    notepad_file = None
-    if notepad_task:
-        notepad_file = run_dir / f"Notepad-{run_dir.name}.txt"
-        system_prompt += (
-            "\nThe assigned Notepad document is empty and already focused. "
-            "All editing and saving takes place in this editor via the GUI. "
-            "Do not read or write text files directly or launch another window. "
-            "Type with gui.type_text and save with gui.key_press('ctrl+s'). "
-            "Capture a PNG after saving with gui.take_screenshot."
-        )
-        task = (
-            f"The file {notepad_file.name} is open in Notepad. Through the GUI, "
-            f"enter the exact text {json.dumps(args.notepad_text, ensure_ascii=False)} into that editor. "
-            "Press Ctrl+S to save this document and take a screenshot."
-        )
 
     start = time.monotonic()
     state = {
@@ -203,58 +189,52 @@ def main():
     _publish_state(run_dir, state, status="running", phase="setup")
     failure = None
     status = "completed"
+    identity = {"interface_version": "bundled", "interface_commit": None}
     try:
-        from shadow_interface.helpers.gui import _open_notepad
-
-        capabilities = _stage_interface(run_dir, module="gui" if notepad_task else None)
+        store = EvolutionStore(getattr(args, "evolution_root", RUNTIME / "evolution"), ROOT / "shadow_interface")
+        requested = getattr(args, "interface_version", None)
+        if not store.initialized and not requested and shutil.which("git"):
+            store.initialize()
+        version = (store.version(requested) if requested else store.active()) if store.initialized else None
+        if requested and version is None:
+            raise ValueError(f"Interface version {requested!r} is unavailable.")
+        if version:
+            identity = {"interface_version": version["id"], "interface_commit": version["commit"]}
+        _publish_state(run_dir, state, **identity)
+        capabilities = _stage_interface(run_dir, store=store, version=version)
         system_prompt = f"{system_prompt}\n\n{capabilities}"
         model_input = {
             "task": task,
             "system_prompt": system_prompt,
             "model": args.model,
             "provider": args.provider,
+            **identity,
             "settings": {name: getattr(args, name) for name in (
                 "thinking", "context_window", "max_output_tokens", "timeout",
             )},
         }
-        if task != original_task:
-            model_input["original_task"] = original_task
         _write_metadata(run_dir / "input.json", model_input)
         _publish_state(run_dir, state, phase="model_start")
         with model_endpoint(run_dir, RUNTIME / "local-model", args.base_url, args.model):
-            if notepad_file is not None:
-                _open_notepad(notepad_file)
             _publish_state(run_dir, state, phase="executing")
-            returncode = run_prime(run_dir, args, task, system_prompt, notepad_file)
+            returncode = run_prime(run_dir, args, task, system_prompt)
         if returncode:
             failure = f"Prime Agent exited with code {returncode}. See prime-stderr.log."
     except subprocess.TimeoutExpired:
         status, failure = "timed_out", f"Prime exceeded the {args.timeout}s time limit."
     except KeyboardInterrupt:
         status, failure = "interrupted", "Run interrupted."
-    except (OSError, ImportError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, ImportError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
         failure = str(exc)
 
     _publish_state(run_dir, state, phase="finalizing")
     summary, prime_error = _read_trajectory(run_dir / "trajectory.jsonl")
     summary["screenshots"] = sorted(path.name for path in run_dir.glob("*.png") if path.is_file())
     failure = failure or prime_error
-    if not failure and notepad_file is not None:
-        try:
-            actual = notepad_file.read_text(encoding="utf-8-sig")
-        except (OSError, UnicodeError) as exc:
-            failure = f"Could not read the saved Notepad document: {exc}"
-        else:
-            expected = args.notepad_text.replace("\r\n", "\n").replace("\r", "\n")
-            if actual != expected or not summary["screenshots"]:
-                failure = "Notepad verification requires the exact saved text and a screenshot PNG."
-            else:
-                status = "verified"
-
     if failure and status == "completed":
         status = "failed"
     summary.update(status=status, error=failure, elapsed_seconds=round(time.monotonic() - start, 2),
-                   model=args.model, notepad_file=notepad_file.name if notepad_file else None)
+                   model=args.model, **identity)
     _write_json(run_dir / "result.json", summary)
     _publish_state(run_dir, state, status=status, phase="finished", error=failure,
                    elapsed_seconds=summary["elapsed_seconds"])

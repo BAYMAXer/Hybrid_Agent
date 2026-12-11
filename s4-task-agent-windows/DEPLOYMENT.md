@@ -37,7 +37,7 @@ py -3.12 bootstrap.py --skip-local-model
 .\.venv\Scripts\python.exe -X utf8 -m shadow_interface capabilities
 ```
 
-Prime Agent 应显示 `0.10.5`。工具清单应包含 `gui`、`atree`、`browser`、`cli_ops`、`pdf` 和 `docs`。如果从旧版本更新，重新执行上面的安装命令以安装 `websockets` 和 `pypdfium2`。后续命令直接使用项目的 Python 解释器即可。
+Prime Agent 应显示 `0.10.5`。工具清单应包含 `browser_tabs`、`browser_page`、`browser_actions`、`browser_frames`、`browser_downloads` 和 `browser_cdp`，以及桌面与文档工具。如果从旧版本更新，重新执行上面的安装命令以安装 `websockets` 和 `pypdfium2`。后续命令直接使用项目的 Python 解释器即可。
 
 ## 3. 配置模型地址与密钥
 
@@ -47,8 +47,9 @@ Prime Agent 应显示 `0.10.5`。工具清单应包含 `gui`、`atree`、`browse
 if (-not (Test-Path -LiteralPath '.env')) {
     Copy-Item -LiteralPath '.env.example' -Destination '.env'
 }
-notepad.exe .\.env
 ```
+
+用本地文本编辑器打开 `.env` 并填写以下配置。
 
 | 配置变量 | 填写内容 |
 | --- | --- |
@@ -133,7 +134,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8765/health'
 
 更改服务端口后，给验收脚本传 `--api-port`。在验收之外驱动自己的测试 Chrome 时，使用独立用户数据目录和本机调试端口，在任务描述中注明端口。 [Chrome 调试配置说明](https://developer.chrome.com/blog/remote-debugging-port)
 
-在任务的 Python 工具中导入 `from shadow_interface.helpers import browser`。用 `get_chrome_targets(port=...)` 取到标签页 `id` 后，可以把它作为 `tab` 传入 `cdp_eval`、`cdp_call`、`page_text` 或 `wait_for`。`tab` 也接受唯一匹配的 URL 或标题子串。读取或命令结果可从 `value` 取得。执行失败时查看 `error`，等待条件成功后 `ready` 才会为 `True`。
+在任务的 Python 工具中从 `shadow_interface.helpers` 导入需要的模块。用 `browser_tabs.list_tabs(port=...)` 取得标签页 ID，并作为 `tab` 传给后续工具。用 `browser_page` 观察页面，用 `browser_actions` 操作控件，遇到自定义页面条件或协议命令时用 `browser_cdp`。读取或命令结果可从 `value` 取得。执行失败时查看 `error`，等待条件成功后 `ready` 才会为 `True`。
 
 ## 6. 提交自己的任务并查看记录
 
@@ -148,13 +149,15 @@ $response.result | Select-Object status, reply, elapsed_seconds, tool_calls
 $response.artifacts
 ```
 
-响应的 `result` 提供任务状态。普通任务的 `completed` 表示执行循环正常结束。浏览器是否真的完成动作，按第 5 步的独立验收判断。通过命令行运行内置记事本验收时，`verified` 表示保存的文字与预期一致，而且运行目录中存在 PNG 截图文件。
+响应的 `result` 提供任务状态。`completed` 表示执行循环正常结束。浏览器是否真的完成动作，按第 5 步的独立验收判断。
 
 响应的 `run_dir` 和 `artifacts` 指向这次运行的文件。首选看 `result.json`，需要复盘工具调用时看 `trajectory.jsonl`。启动失败时看 API 响应的 `artifacts.runner_log`，或本次运行的 `prime-stderr.log`。记录默认放在项目的 `runs/`。结束后回到服务窗口按 Ctrl+C，等待正在执行的任务收尾。
 
 在浏览器打开 [任务日志查看器](http://127.0.0.1:8765/logs)。当前任务会更新执行阶段和轨迹，历史任务可切换回看。展开模型消息查看前序对话、工具输出和当前回复，展开工具调用查看参数与结果。轨迹中的图片和任务保存的截图都可以查看，启动错误和标准错误可在诊断页检查。若服务启用了 `--token-env`，按界面提示输入本地 API Token。
 
 只回看已有日志时，运行 `\.\.venv\Scripts\python.exe -m s4_task_agent.api --logs-only --port 8766` 并打开 [只读日志查看器](http://127.0.0.1:8766/logs)。自定义任务目录用同一个 `--run-root`。旧任务显示已有记录，新任务还会保存运行阶段、实际系统提示和模型设置，便于按步骤还原上下文。
+
+使用手动 Meta Agent 与 Excel 评测时，另外准备 Git for Windows，确保 PowerShell 能调用 `git`。启动任务 API 后从日志页进入「接口演进」，下载任务模板并按流程操作。迁移演进历史时，保留 `.runtime/evolution/` 以及对应的 `runs/`。 [操作说明](README.md#手动接口演进)
 
 ## 7. 故障排查与交接记录
 

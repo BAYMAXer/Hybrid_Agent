@@ -143,7 +143,8 @@ def _read_page(cdp_port, url, title):
 
 
 def _run_task(args, token, prompt):
-    envelope = _request(args.api_port, "/tasks", args.timeout, task=prompt, token=token)
+    invoke = getattr(args, "invoke", None)
+    envelope = invoke(prompt) if invoke else _request(args.api_port, "/tasks", args.timeout, task=prompt, token=token)
     result = envelope["result"]
     if result.get("status") != "completed":
         raise RuntimeError(f"Task returned {result.get('status')}. {result.get('error')} "
@@ -242,7 +243,8 @@ def _test_cdp_flow(args, token, cdp_port, start_url, url, title, text, challenge
 
 
 def _test(args, token):
-    _request(args.api_port, "/health", 5, token=token)
+    if getattr(args, "invoke", None) is None:
+        _request(args.api_port, "/health", 5, token=token)
     nonce = secrets.token_hex(4)
     ready_title = f"S4 CDP fixture ready {nonce}"
     text = f"Fixture text {secrets.token_hex(4)}"

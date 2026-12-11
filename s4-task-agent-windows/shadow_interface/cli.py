@@ -31,11 +31,12 @@ def _discover_modules():
 
 
 def _public_fns(mod):
-    """Yield (name, function) for public functions defined in `mod`."""
+    """Yield public helpers, including re-exports from explicit compatibility modules."""
+    compatibility = getattr(mod, "_compatibility_only", False)
     for name, obj in inspect.getmembers(mod, inspect.isfunction):
         if name.startswith("_"):
             continue
-        if obj.__module__ != mod.__name__:
+        if obj.__module__ != mod.__name__ and not compatibility:
             continue
         yield name, obj
 
@@ -66,6 +67,8 @@ def cmd_capabilities(args):
             if not available_only:
                 print(f"\n{mod_name}  (failed to import: {e})")
             continue
+        if not args.module and getattr(mod, "_compatibility_only", False):
+            continue
         check_availability = getattr(mod, "_unavailable_helpers", None)
         unavailable = check_availability() if check_availability is not None else {}
         functions = [(name, fn) for name, fn in _public_fns(mod)
@@ -74,6 +77,9 @@ def cmd_capabilities(args):
             continue
         print(f"\n{mod_name}")
         print("-" * 60)
+        module_doc = inspect.getdoc(mod)
+        if module_doc:
+            print(module_doc.splitlines()[0])
         for name, fn in functions:
             doc = inspect.getdoc(fn)
             first = (doc.split("\n", 1)[0] if doc else "").strip()

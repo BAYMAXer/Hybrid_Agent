@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Agent S4 · 接口演进</title>
+  <link rel="stylesheet" href="/logs/app.css">
+  <link rel="stylesheet" href="/evolution/app.css">
+  <script src="/evolution/app.js" defer></script>
+</head>
+<body class="evolution">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>Agent S4</span><span class="brand-divider"></span><span class="brand-subtitle">接口演进</span></div>
+    <div class="top-controls">
+      <span class="connection" id="connection" data-state="pending" role="status"><span class="dot"></span><span id="connection-label">正在连接</span></span>
+      <a class="button compact" href="/logs">任务日志</a>
+      <button class="button compact" type="button" id="refresh">刷新</button>
+    </div>
+  </header>
+
+  <main class="evolution-main">
+    <div class="evolution-hero">
+      <div>
+        <h1>接口演进工作台</h1>
+        <p>在本机运行训练样本，从运行记录生成候选接口，再评测和切换版本。</p>
+      </div>
+      <div class="active-version">
+        <span class="active-icon" aria-hidden="true">◈</span>
+        <div>
+          <div class="eyebrow">当前生效版本</div>
+          <strong class="mono" id="active-version">—</strong>
+          <div class="active-summary" id="active-summary">正在读取版本</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div id="mode-notice" class="notice" hidden></div>
+
+    <nav class="evolution-nav" aria-label="演进工作台">
+      <a href="#datasets">样本集</a>
+      <a href="#training">运行训练</a>
+      <a href="#candidate">生成候选</a>
+      <a href="#review">审阅与评测</a>
+      <a href="#history">运行记录</a>
+    </nav>
+
+    <div class="stage-grid">
+      <section class="stage-card" id="datasets" aria-labelledby="datasets-title">
+        <header class="stage-head">
+          <h2 id="datasets-title">样本集</h2>
+          <button class="button compact" type="button" id="template" disabled>下载 Excel 模板</button>
+        </header>
+        <div class="stage-body">
+          <label class="field">
+            <span>已保存的样本集</span>
+            <select id="dataset"><option value="">正在加载…</option></select>
+          </label>
+          <p class="field-note" id="dataset-info"></p>
+          <form id="import-form" class="import-form">
+            <label class="field">
+              <span>导入 Excel</span>
+              <input id="workbook" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+            </label>
+            <button class="button" type="submit" id="import" disabled>预览导入</button>
+          </form>
+          <div id="preview" class="preview-card" hidden>
+            <div class="stage-head">
+              <div><h3 id="preview-title">导入预览</h3><p class="field-note" id="preview-info"></p></div>
+              <button class="button primary compact" type="button" id="save-dataset" disabled>保存样本集</button>
+            </div>
+            <div class="table-wrap" id="preview-tasks"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="stage-card" id="training" aria-labelledby="training-title">
+        <header class="stage-head"><h2 id="training-title">运行训练</h2></header>
+        <div class="stage-body">
+          <label class="field">
+            <span>训练与构造的父版本</span>
+            <select id="parent-version"><option value="">正在加载…</option></select>
+          </label>
+          <div class="action-row">
+            <button class="button primary" type="button" id="train" disabled>运行训练集</button>
+            <span class="field-note" id="train-hint"></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="stage-card stage-wide" id="candidate" aria-labelledby="candidate-title">
+        <header class="stage-head"><h2 id="candidate-title">生成候选</h2></header>
+        <div class="stage-body">
+          <div class="stage-fields">
+            <label class="field">
+              <span>训练运行</span>
+              <select id="training-job"><option value="">等待训练完成</option></select>
+            </label>
+            <label class="field">
+              <span>候选生成模型 <small>可选</small></span>
+              <input id="model" placeholder="留空使用服务默认模型" autocomplete="off" maxlength="200">
+            </label>
+          </div>
+          <div id="evidence" class="table-wrap"></div>
+          <div class="action-row">
+            <button class="button primary" type="button" id="build" disabled>生成候选版本</button>
+            <span class="field-note" id="build-hint"></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="stage-card stage-wide" id="review" aria-labelledby="review-title">
+        <header class="stage-head"><h2 id="review-title">审阅与评测</h2><span class="status-badge" id="version-status" hidden></span></header>
+        <div class="stage-body">
+          <label class="field stage-select">
+            <span>接口版本</span>
+            <select id="version"><option value="">正在加载…</option></select>
+          </label>
+          <div class="version-details" id="version-details"></div>
+          <div id="evaluation-controls" class="action-row" hidden>
+            <label class="review-check"><input id="review-acknowledgement" type="checkbox" disabled>我已审阅所选版本的改动</label>
+            <button class="button primary" id="evaluate" type="button" disabled>运行兼容性与验证集评测</button>
+          </div>
+          <p class="field-note" id="evaluate-hint"></p>
+          <div id="activation-controls" class="action-row" hidden>
+            <button class="button" type="button" id="activate" disabled>切换至所选版本</button>
+            <span class="field-note" id="activate-hint"></span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section class="stage-card history-card" id="history" aria-labelledby="history-title">
+      <header class="stage-head">
+        <h2 id="history-title">运行记录</h2>
+        <span class="status-badge" id="job-status" hidden></span>
+      </header>
+      <div class="stage-body">
+        <label class="field stage-select">
+          <span>查看运行</span>
+          <select id="job"><option value="">暂无演进运行</option></select>
+        </label>
+        <div id="job-detail"><p class="blank-panel">训练、候选生成与评测的进度和结果会显示在这里。</p></div>
+      </div>
+    </section>
+  </main>
+
+  <dialog class="dialog" id="auth-dialog" aria-labelledby="auth-title">
+    <form id="auth-form">
+      <h2 id="auth-title">输入本地 API 令牌</h2>
+      <p>请输入启动任务服务时配置的 API 令牌。</p>
+      <label for="auth-token">API 令牌</label>
+      <input id="auth-token" type="password" autocomplete="off" required>
+      <div class="form-error" id="auth-error" role="alert"></div>
+      <div class="dialog-actions"><button class="button primary" type="submit">连接</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="dialog" id="activate-dialog" aria-labelledby="activate-title">
+    <h2 id="activate-title">切换接口版本</h2>
+    <p id="activate-description"></p>
+    <div class="dialog-actions">
+      <button class="button" type="button" id="cancel-activate">取消</button>
+      <button class="button primary" type="button" id="confirm-activate">确认切换</button>
+    </div>
+  </dialog>
+</body>
+</html>

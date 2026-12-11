@@ -603,6 +603,7 @@ function render() {
   const source = detail.source === 'api' ? '任务 API' : detail.source === 'cli' ? '命令行' : detail.source;
   const meta = [
     ['模型', detail.model || context.model], ['提供方', context.provider], ['入口', source],
+    ['接口版本', detail.interface_version && [detail.interface_version, detail.interface_commit?.slice(0, 8)].filter(Boolean).join(' · ')],
     ['阶段', group(detail) === 'active' ? phaseText[detail.phase] : null],
     ['开始', detail.started_at ? formatDate(detail.started_at) : '—'],
   ];

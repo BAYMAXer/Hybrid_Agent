@@ -131,11 +131,12 @@ def _prepare_kernel(run_dir):
     return kernel / "Scripts" / "python.exe"
 
 
-def run_prime(run_dir, args, task, system_prompt, notepad_file):
+def run_prime(run_dir, args, task, system_prompt):
     """Record Prime's original JSONL and clean up its run-specific daemon."""
     config_dir = run_dir / "config"
     _write_config(config_dir, args)
     env = os.environ.copy()
+    # Keep previously stored interface versions in ordinary desktop mode.
     env.pop("AGENT_S4_NOTEPAD_FILE", None)
     env.update(
         PRIME_AGENT_CODING_AGENT_DIR=str(config_dir),
@@ -148,9 +149,6 @@ def run_prime(run_dir, args, task, system_prompt, notepad_file):
         AGENT_S4_GROUNDING_API="responses" if args.provider == "openai" else "completions",
         PYTHONUTF8="1",
     )
-    if notepad_file is not None:
-        env["AGENT_S4_NOTEPAD_FILE"] = str(notepad_file)
-
     command = [
         str(args.prime), "--mode", "json", "--offline", "--no-context-files",
         "--no-skills", "--no-prompt-templates", "--cwd", str(run_dir),

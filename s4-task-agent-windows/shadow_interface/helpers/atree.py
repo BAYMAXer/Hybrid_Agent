@@ -62,7 +62,7 @@ def _worker(query):
     automation.ConnectionTimeout = 2000
     automation.TransactionTimeout = 2500
 
-    hwnd = gui._foreground(refocus=False)
+    hwnd = gui._foreground()
     if query == "tree":
         data = _snapshot(automation, hwnd)
     else:
@@ -70,7 +70,7 @@ def _worker(query):
         if not element:
             return
         data = _describe(element)
-    if gui._foreground(refocus=False) != hwnd:
+    if gui._foreground() != hwnd:
         raise RuntimeError("The foreground window changed during the UI Automation query.")
     print(json.dumps(data, ensure_ascii=False))
 
@@ -104,12 +104,11 @@ def get_window_list():
     proc_id = gui._USER32.GetWindowThreadProcessId
     proc_id.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
     proc_id.restype = wintypes.DWORD
-    fixture = gui._notepad_file()
     windows = []
 
     @gui._ENUM_WINDOWS_PROC
     def visit(hwnd, _):
-        if not gui._USER32.IsWindowVisible(hwnd) or (fixture and not gui._is_notepad(hwnd, fixture)):
+        if not gui._USER32.IsWindowVisible(hwnd):
             return True
         title = " ".join(gui._window_title(hwnd).splitlines()).strip()
         if title:
