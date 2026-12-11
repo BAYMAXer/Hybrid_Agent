@@ -50,6 +50,7 @@ def _signature(fn):
 def cmd_capabilities(args):
     """List every public helper with signature + first-line docstring."""
     modules = _discover_modules()
+    available_only = getattr(args, "available_only", False)
     if args.module:
         if args.module not in modules:
             sys.exit(f"Unknown helper module: {args.module}.")
@@ -62,20 +63,27 @@ def cmd_capabilities(args):
                 f".helpers.{mod_name}", package=__package__
             )
         except Exception as e:
-            print(f"\n{mod_name}  (failed to import: {e})")
+            if not available_only:
+                print(f"\n{mod_name}  (failed to import: {e})")
+            continue
+        check_availability = getattr(mod, "_unavailable_helpers", None)
+        unavailable = check_availability() if check_availability is not None else {}
+        functions = [(name, fn) for name, fn in _public_fns(mod)
+                     if not available_only or name not in unavailable]
+        if available_only and not functions:
             continue
         print(f"\n{mod_name}")
         print("-" * 60)
-        listed = False
-        for name, fn in _public_fns(mod):
-            listed = True
+        for name, fn in functions:
             doc = inspect.getdoc(fn)
             first = (doc.split("\n", 1)[0] if doc else "").strip()
             line = f"  {name}{_signature(fn)}"
             if first:
                 line += f"  — {first}"
+            if name in unavailable:
+                line += f"  [unavailable: {unavailable[name]}]"
             print(line)
-        if not listed:
+        if not functions:
             print("  (no public functions)")
     print()
     print("Use:")
@@ -123,6 +131,7 @@ def main():
         help="List all helpers with signatures + 1-line docs",
     )
     cap_p.add_argument("--module", help="List only one helper module")
+    cap_p.add_argument("--available-only", action="store_true", help="List helpers with available backends")
     doc_p = sub.add_parser("doc", help="Show full docstring of one helper")
     doc_p.add_argument("func_path", help="module.function")
     call_p = sub.add_parser("call", help="Call a helper function")

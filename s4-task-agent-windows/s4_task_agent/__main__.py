@@ -1,6 +1,7 @@
 """Run an S4 Task Agent on Windows with Prime and the shadow interface."""
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -33,7 +34,7 @@ def _stage_interface(run_dir, module=None):
         ROOT / "shadow_interface", run_dir / "shadow_interface",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
-    command = [sys.executable, "-X", "utf8", "-m", "shadow_interface", "capabilities"]
+    command = [sys.executable, "-X", "utf8", "-m", "shadow_interface", "capabilities", "--available-only"]
     if module:
         command.extend(["--module", module])
     capabilities = subprocess.check_output(
@@ -41,6 +42,40 @@ def _stage_interface(run_dir, module=None):
         cwd=run_dir, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW,
     )
     return capabilities.split("\nUse:\n", 1)[0].strip()
+
+
+def _write_json(path, value):
+    """Publish a complete snapshot for dashboard readers polling during a run."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=f".{path.name}.", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(value, stream, indent=2, ensure_ascii=False)
+        # A Windows reader can briefly hold the destination open without delete sharing.
+        for attempt in range(5):
+            try:
+                temporary.replace(path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.025)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _write_metadata(path, value):
+    try:
+        _write_json(path, value)
+    except (OSError, UnicodeError) as exc:
+        print(f"Could not write {path.name}: {exc}", file=sys.stderr)
+
+
+def _publish_state(run_dir, state, **updates):
+    state.update(updated_at=datetime.now(timezone.utc).isoformat(), **updates)
+    _write_metadata(run_dir / "run_state.json", state)
 
 
 def _read_trajectory(path):
@@ -129,13 +164,15 @@ def main():
     run_dir = Path(tempfile.mkdtemp(prefix="s4-", dir=run_root))
     print(f"Run directory: {run_dir}", flush=True)
 
-    task = args.task
     notepad_task = args.notepad_text is not None
+    original_task = args.notepad_text if notepad_task else args.task
+    task = original_task
     tool_intro = (
         "Import `from shadow_interface.helpers import gui` to call the S4 GUI tools below."
         if notepad_task else
         "Import tools from `shadow_interface.helpers`. Use `gui` for the desktop, "
-        "`atree` for accessibility, `browser` for Chrome tabs, and `cli_ops` for Office files."
+        "`atree` for accessibility, `browser` for Chrome, `pdf` for PDF files, "
+        "`docs` for Office and OpenDocument files, and `cli_ops` for basic OOXML inspection."
     )
     system_prompt = SYSTEM_PROMPT.format(tool_intro=tool_intro)
     notepad_file = None
@@ -155,6 +192,15 @@ def main():
         )
 
     start = time.monotonic()
+    state = {
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "pid": os.getpid(),
+        "task": task,
+        "model": args.model,
+        "provider": args.provider,
+        "timeout_seconds": args.timeout,
+    }
+    _publish_state(run_dir, state, status="running", phase="setup")
     failure = None
     status = "completed"
     try:
@@ -162,9 +208,23 @@ def main():
 
         capabilities = _stage_interface(run_dir, module="gui" if notepad_task else None)
         system_prompt = f"{system_prompt}\n\n{capabilities}"
+        model_input = {
+            "task": task,
+            "system_prompt": system_prompt,
+            "model": args.model,
+            "provider": args.provider,
+            "settings": {name: getattr(args, name) for name in (
+                "thinking", "context_window", "max_output_tokens", "timeout",
+            )},
+        }
+        if task != original_task:
+            model_input["original_task"] = original_task
+        _write_metadata(run_dir / "input.json", model_input)
+        _publish_state(run_dir, state, phase="model_start")
         with model_endpoint(run_dir, RUNTIME / "local-model", args.base_url, args.model):
             if notepad_file is not None:
                 _open_notepad(notepad_file)
+            _publish_state(run_dir, state, phase="executing")
             returncode = run_prime(run_dir, args, task, system_prompt, notepad_file)
         if returncode:
             failure = f"Prime Agent exited with code {returncode}. See prime-stderr.log."
@@ -175,6 +235,7 @@ def main():
     except (OSError, ImportError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
         failure = str(exc)
 
+    _publish_state(run_dir, state, phase="finalizing")
     summary, prime_error = _read_trajectory(run_dir / "trajectory.jsonl")
     summary["screenshots"] = sorted(path.name for path in run_dir.glob("*.png") if path.is_file())
     failure = failure or prime_error
@@ -194,7 +255,9 @@ def main():
         status = "failed"
     summary.update(status=status, error=failure, elapsed_seconds=round(time.monotonic() - start, 2),
                    model=args.model, notepad_file=notepad_file.name if notepad_file else None)
-    (run_dir / "result.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    _write_json(run_dir / "result.json", summary)
+    _publish_state(run_dir, state, status=status, phase="finished", error=failure,
+                   elapsed_seconds=summary["elapsed_seconds"])
     if summary["reply"]:
         print(summary["reply"])
     print(f"Status: {status}. Model steps: {summary['model_steps']}. "

@@ -11,13 +11,25 @@ import subprocess
 import sys
 import tempfile
 import threading
+from urllib.parse import parse_qs
 
 from dotenv import dotenv_values
 
 from .config import MODEL_PROVIDERS, configure_model_args
+from .log_events import read_event_image, read_events
+from .run_logs import RunLogs
 
 
 ROOT = Path(__file__).resolve().parents[1]
+DASHBOARD = Path(__file__).resolve().parent / "dashboard"
+DASHBOARD_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/logs": ("index.html", "text/html; charset=utf-8"),
+    "/logs/": ("index.html", "text/html; charset=utf-8"),
+    "/logs/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/logs/app.js": ("app.js", "text/javascript; charset=utf-8"),
+}
+LOG_ROUTES = {"/api/runs", "/api/run", "/api/events", "/api/screenshot", "/api/event-image"}
 MAX_REQUEST_BYTES = 64 * 1024
 EXTRA_RUN_SECONDS = 120  # Model startup, kernel preparation, and shutdown.
 RUN_OPTIONS = (
@@ -43,8 +55,7 @@ def _stop_process_tree(process):
         process.wait()
 
 
-def _run_task(args, task):
-    request_dir = Path(tempfile.mkdtemp(prefix="api-", dir=args.run_root))
+def _run_task(args, task, request_dir):
     task_file = request_dir / "task.txt"
     log_file = request_dir / "runner.log"
     task_file.write_text(task, encoding="utf-8")
@@ -98,23 +109,43 @@ def _run_task(args, task):
 
 def _handler(args, token):
     task_lock = threading.Lock()
+    active_request = None
+    logs = RunLogs(args.run_root, lambda: active_request)
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(15)
             super().setup()
 
-        def _json(self, status, value):
-            body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        def _send(self, status, body, content_type, *, dashboard=False):
             try:
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                if dashboard:
+                    self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
+                                     "style-src 'self'; img-src 'self' blob:; connect-src 'self'; base-uri 'none'; "
+                                     "form-action 'none'; frame-ancestors 'none'")
+                    self.send_header("Referrer-Policy", "no-referrer")
                 self.end_headers()
                 self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError, TimeoutError):
                 pass  # A disconnected caller can still read completed task artifacts on disk.
+
+        def _json(self, status, value):
+            self._send(status, json.dumps(value, ensure_ascii=False).encode("utf-8", errors="replace"),
+                       "application/json; charset=utf-8")
+
+        def _authorized(self):
+            if token and not hmac.compare_digest(
+                self.headers.get("Authorization", "").encode("utf-8"), f"Bearer {token}".encode("utf-8"),
+            ):
+                self._json(HTTPStatus.UNAUTHORIZED, {"error": "A valid API bearer token is required."})
+                return False
+            return True
 
         def _local_request(self):
             port = self.server.server_port
@@ -133,19 +164,79 @@ def _handler(args, token):
                 return
             if self.path == "/health":
                 self._json(HTTPStatus.OK, {"status": "ok", "busy": task_lock.locked()})
-            else:
+                return
+            path, _, query_string = self.path.partition("?")
+            page = DASHBOARD_FILES.get(path)
+            if page:
+                name, content_type = page
+                try:
+                    body = (DASHBOARD / name).read_bytes()
+                except OSError:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "Dashboard asset not found."})
+                else:
+                    self._send(HTTPStatus.OK, body, content_type, dashboard=True)
+                return
+            if path not in LOG_ROUTES:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "Unknown endpoint."})
+                return
+            if not self._authorized():
+                return
+            try:
+                query = {name: values[0] for name, values in parse_qs(query_string, max_num_fields=8).items()}
+                self._serve_log(path, query)
+            except ValueError:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": "Invalid log query."})
+            except OSError:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "Run artifacts are no longer available."})
+
+        def _serve_log(self, path, query):
+            if path == "/api/runs":
+                self._json(HTTPStatus.OK, {"runs": logs.list_runs()})
+                return
+            run_dir = logs.resolve(query.get("id", ""))
+            if run_dir is None:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "Run not found."})
+                return
+            if path == "/api/run":
+                self._json(HTTPStatus.OK, logs.detail(run_dir))
+                return
+            if path == "/api/screenshot":
+                data = logs.screenshot(run_dir, query.get("name", ""))
+                if data:
+                    self._send(HTTPStatus.OK, data, "image/png")
+                else:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "Screenshot not found."})
+                return
+            trajectory = logs.trajectory(run_dir)
+            if path == "/api/events":
+                cursor = int(query.get("cursor", "0"))
+                if cursor < 0 or cursor > 2**63 - 1:
+                    raise ValueError
+                batch = (read_events(trajectory, cursor) if trajectory else
+                         {"events": [], "cursor": 0, "has_more": False, "reset": bool(cursor)})
+                self._json(HTTPStatus.OK, batch)
+                return
+            offset, index = int(query.get("offset", "-1")), int(query.get("index", "-1"))
+            if not 0 <= offset <= 2**63 - 1 or index < 0:
+                raise ValueError
+            image = read_event_image(trajectory, offset, index) if trajectory else None
+            if image is None:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "Image not found in the event."})
+            else:
+                mime_type, data = image
+                self._send(HTTPStatus.OK, data, mime_type)
 
         def do_POST(self):
+            nonlocal active_request
             if not self._local_request():
                 return
             if self.path != "/tasks":
                 self._json(HTTPStatus.NOT_FOUND, {"error": "Unknown endpoint."})
                 return
-            if token and not hmac.compare_digest(
-                self.headers.get("Authorization", "").encode("utf-8"), f"Bearer {token}".encode("utf-8"),
-            ):
-                self._json(HTTPStatus.UNAUTHORIZED, {"error": "A valid API bearer token is required."})
+            if not self._authorized():
+                return
+            if args.logs_only:
+                self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "This server is displaying logs only."})
                 return
             if self.headers.get_content_type() != "application/json":
                 self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Use application/json."})
@@ -180,11 +271,22 @@ def _handler(args, token):
             if not task_lock.acquire(blocking=False):
                 self._json(HTTPStatus.CONFLICT, {"error": "The desktop is running another task."})
                 return
+            status = HTTPStatus.INTERNAL_SERVER_ERROR
+            response = {"error": "Could not start the local task runner."}
             try:
-                status, response = _run_task(args, task)
+                active_request = Path(tempfile.mkdtemp(prefix="api-", dir=args.run_root))
+                status, response = _run_task(args, task, active_request)
             except OSError:
-                status, response = HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Could not start the local task runner."}
+                pass
             finally:
+                if active_request is not None and status >= HTTPStatus.BAD_REQUEST:
+                    outcome = {"status": "timed_out" if status == HTTPStatus.GATEWAY_TIMEOUT else "failed",
+                               "error": response.get("error"), "http_status": status.value}
+                    try:
+                        (active_request / "api_status.json").write_text(json.dumps(outcome), encoding="utf-8")
+                    except OSError:
+                        pass
+                active_request = None
                 task_lock.release()
             self._json(status, response)
 
@@ -200,6 +302,7 @@ def main():
     parser = argparse.ArgumentParser(prog="python -m s4_task_agent.api", description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--run-root", type=Path, default=ROOT / "runs")
+    parser.add_argument("--logs-only", action="store_true", help="View logs without configuring a model or accepting tasks.")
     parser.add_argument("--token-env", help="Environment variable holding the local API bearer token.")
     parser.add_argument("--provider", choices=MODEL_PROVIDERS)
     parser.add_argument("--base-url")
@@ -215,8 +318,9 @@ def main():
         parser.error("Run this server in an interactive Windows session.")
     if not 0 <= args.port <= 65535 or args.timeout <= 0:
         parser.error("Use a port in 0–65535 and a positive timeout.")
-    model_env = {**dotenv_values(ROOT / ".env", interpolate=False), **os.environ}
-    configure_model_args(parser, args, model_env)
+    if not args.logs_only:
+        model_env = {**dotenv_values(ROOT / ".env", interpolate=False), **os.environ}
+        configure_model_args(parser, args, model_env)
     token = os.getenv(args.token_env) if args.token_env else None
     if args.token_env and not token:
         parser.error(f"Set {args.token_env} to the local API bearer token.")
@@ -227,6 +331,7 @@ def main():
 
     with _Server(("127.0.0.1", args.port), _handler(args, token)) as server:
         print(f"S4 Task Agent API listening on http://127.0.0.1:{server.server_port}", flush=True)
+        print(f"Log viewer: http://127.0.0.1:{server.server_port}/logs", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

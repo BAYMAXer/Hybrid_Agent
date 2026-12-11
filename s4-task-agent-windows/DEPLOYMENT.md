@@ -37,7 +37,7 @@ py -3.12 bootstrap.py --skip-local-model
 .\.venv\Scripts\python.exe -X utf8 -m shadow_interface capabilities
 ```
 
-Prime Agent 应显示 `0.10.5`。工具清单应包含 `gui`、`atree`、`browser` 和 `cli_ops`，其中 `browser` 应列出 `cdp_eval`、`cdp_call`、`page_text` 和 `wait_for`。如果从旧版本更新，重新执行上面的安装命令以安装 CDP WebSocket 依赖 `websockets`。后续命令直接使用项目的 Python 解释器即可。
+Prime Agent 应显示 `0.10.5`。工具清单应包含 `gui`、`atree`、`browser`、`cli_ops`、`pdf` 和 `docs`。如果从旧版本更新，重新执行上面的安装命令以安装 `websockets` 和 `pypdfium2`。后续命令直接使用项目的 Python 解释器即可。
 
 ## 3. 配置模型地址与密钥
 
@@ -148,9 +148,13 @@ $response.result | Select-Object status, reply, elapsed_seconds, tool_calls
 $response.artifacts
 ```
 
-响应的 `result` 提供任务状态。普通任务的 `completed` 表示执行循环正常结束。浏览器是否真的完成动作，按第 5 步的独立验收判断。通过命令行运行内置记事本验收时，`verified` 表示文件内容与截图已校验。
+响应的 `result` 提供任务状态。普通任务的 `completed` 表示执行循环正常结束。浏览器是否真的完成动作，按第 5 步的独立验收判断。通过命令行运行内置记事本验收时，`verified` 表示保存的文字与预期一致，而且运行目录中存在 PNG 截图文件。
 
 响应的 `run_dir` 和 `artifacts` 指向这次运行的文件。首选看 `result.json`，需要复盘工具调用时看 `trajectory.jsonl`。启动失败时看 API 响应的 `artifacts.runner_log`，或本次运行的 `prime-stderr.log`。记录默认放在项目的 `runs/`。结束后回到服务窗口按 Ctrl+C，等待正在执行的任务收尾。
+
+在浏览器打开 [任务日志查看器](http://127.0.0.1:8765/logs)。当前任务会更新执行阶段和轨迹，历史任务可切换回看。展开模型消息查看前序对话、工具输出和当前回复，展开工具调用查看参数与结果。轨迹中的图片和任务保存的截图都可以查看，启动错误和标准错误可在诊断页检查。若服务启用了 `--token-env`，按界面提示输入本地 API Token。
+
+只回看已有日志时，运行 `\.\.venv\Scripts\python.exe -m s4_task_agent.api --logs-only --port 8766` 并打开 [只读日志查看器](http://127.0.0.1:8766/logs)。自定义任务目录用同一个 `--run-root`。旧任务显示已有记录，新任务还会保存运行阶段、实际系统提示和模型设置，便于按步骤还原上下文。
 
 ## 7. 故障排查与交接记录
 
