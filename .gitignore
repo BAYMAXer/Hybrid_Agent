@@ -1,0 +1,14 @@
+/.runtime/
+/.venv/
+/runs/
+/downloads/
+
+__pycache__/
+*.py[cod]
+*.log
+*.gguf
+*.exe
+*.dll
+.env
+.env.*
+!/.env.example

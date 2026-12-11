@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Agent S4 · 任务日志</title>
+  <link rel="stylesheet" href="/logs/app.css">
+  <script src="/logs/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>Agent S4</span><span class="brand-divider"></span><span class="brand-subtitle">任务日志</span></div>
+    <div class="top-controls">
+      <a class="button compact" href="/evolution">接口演进</a>
+      <span id="connection" class="connection" data-state="pending" role="status"><span class="dot"></span><span id="connection-label">正在连接</span></span>
+      <button id="refresh" class="button compact" type="button"><span class="button-icon" aria-hidden="true">↻</span>刷新</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar" aria-label="任务记录">
+      <div class="sidebar-head">
+        <div class="sidebar-title"><h2>任务记录</h2><span class="count" id="run-count">0</span></div>
+        <label class="search-field"><span class="search-icon" aria-hidden="true"></span><input type="search" id="run-search" placeholder="搜索任务、模型或 ID" aria-label="搜索任务、模型或 ID" autocomplete="off"></label>
+        <div class="filters" id="run-filters" aria-label="筛选任务状态">
+          <button type="button" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-filter="active" aria-pressed="false">进行中</button>
+          <button type="button" data-filter="finished" aria-pressed="false">已结束</button>
+          <button type="button" data-filter="failed" aria-pressed="false">失败</button>
+        </div>
+      </div>
+      <ul id="run-list" class="run-list" aria-label="运行列表"></ul>
+      <div class="sidebar-footer" id="list-footer">正在读取任务记录…</div>
+    </aside>
+
+    <main class="main-pane" id="main-pane">
+      <div class="main-inner">
+        <div id="notice" class="notice" role="status" hidden></div>
+        <section id="empty-view" class="empty-view" aria-labelledby="empty-title">
+          <span class="empty-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+          <h1 id="empty-title">正在读取任务</h1>
+          <p id="empty-text">运行中的任务和历史任务会显示在这里。</p>
+        </section>
+
+        <div id="run-view" class="run-view" hidden>
+          <section class="run-header" aria-labelledby="run-title">
+            <div class="run-heading"><div><div id="run-id" class="run-id mono"></div><h1 id="run-title"></h1></div><span class="status-badge" id="run-status"></span></div>
+            <dl id="run-meta" class="run-meta"></dl>
+            <p class="verification" id="verification" hidden></p>
+            <div class="run-error" id="run-error" hidden></div>
+          </section>
+
+          <dl class="metrics" id="metrics"></dl>
+
+          <div class="view-bar">
+            <nav class="view-tabs" id="view-tabs" aria-label="查看任务信息">
+              <button type="button" data-view="timeline" aria-pressed="true">执行时间线</button>
+              <button type="button" data-view="context" aria-pressed="false">任务上下文</button>
+              <button type="button" data-view="screenshots" aria-pressed="false">截图 <span class="tab-count" id="screenshot-count"></span></button>
+              <button type="button" data-view="diagnostics" aria-pressed="false">诊断 <span class="tab-count" id="error-count"></span></button>
+            </nav>
+            <button type="button" id="follow" class="button compact follow-button" aria-pressed="true"><span class="button-icon" aria-hidden="true">↓</span><span id="follow-label">跟随进度</span></button>
+          </div>
+
+          <section id="panel" class="panel" aria-label="任务详情"></section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <dialog class="dialog" id="auth-dialog" aria-labelledby="auth-title">
+    <form id="auth-form">
+      <h2 id="auth-title">输入日志查看令牌</h2>
+      <p>任务 API 启用了令牌验证。请输入启动服务时配置的本地 API 令牌。</p>
+      <label for="auth-token">API 令牌</label>
+      <input id="auth-token" type="password" autocomplete="off" required>
+      <div id="auth-error" class="form-error" role="alert"></div>
+      <div class="dialog-actions"><button class="button primary" type="submit">连接</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="dialog preview-dialog" id="image-dialog" aria-labelledby="image-title">
+    <div class="preview-header"><h2 id="image-title">截图</h2><button class="button compact" type="button" id="close-image">关闭</button></div>
+    <img id="preview-image" alt="运行截图">
+  </dialog>
+</body>
+</html>
