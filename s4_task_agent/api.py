@@ -42,7 +42,7 @@ MAX_REQUEST_BYTES = 64 * 1024
 EXTRA_RUN_SECONDS = 120  # Model startup, kernel preparation, and shutdown.
 RUN_OPTIONS = (
     "provider", "base_url", "model", "api_key_env", "context_window",
-    "max_output_tokens", "thinking", "timeout", "prime", "mode",
+    "max_output_tokens", "thinking", "timeout", "prime", "mode", "browser_channel",
 )
 
 
@@ -82,6 +82,10 @@ def _run_task(args, task, request_dir, *, version_id=None, evaluation=None):
         command.append("--headed")
     if getattr(args, "touch", False):
         command.append("--touch")
+    if getattr(args, "browser_profile", False) and evaluation is None:
+        command.append("--browser-profile")
+    for host in getattr(args, "login_host", ()):
+        command.append(f"--login-host={host}")
     if evaluation is not None:
         evaluation_file = request_dir / "browser-evaluation.json"
         evaluation_file.write_text(json.dumps(evaluation, ensure_ascii=False), encoding="utf-8")
@@ -418,6 +422,11 @@ def main():
     parser.add_argument("--mode", choices=("browser", "desktop"), default="browser")
     parser.add_argument("--headed", action="store_true", help="Show browser windows for tasks.")
     parser.add_argument("--touch", action="store_true", help="Enable browser touch input.")
+    parser.add_argument("--browser-profile", action="store_true", help="Reuse the dedicated local browser profile.")
+    parser.add_argument("--browser-channel", choices=("chromium", "chrome", "msedge"),
+                        help="Use the Chromium channel used during manual sign-in.")
+    parser.add_argument("--login-host", action="append", default=[], metavar="HOST",
+                        help="Also stop browser tasks at this exact sign-in hostname. Repeat as needed.")
     parser.add_argument("--logs-only", action="store_true", help="View logs without configuring a model or accepting tasks.")
     parser.add_argument("--token-env", help="Environment variable holding the local API bearer token.")
     parser.add_argument("--provider", choices=MODEL_PROVIDERS)

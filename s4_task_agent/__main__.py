@@ -15,7 +15,8 @@ import time
 from dotenv import load_dotenv
 from playwright.async_api import Error as PlaywrightError
 
-from .browser_runtime import collect_evidence, task_browser
+from .browser_runtime import (BrowserLoginRequired, DEFAULT_LOGIN_HOSTS, LOGIN_SETTLE_SECONDS,
+                              collect_evidence, matched_login_host, task_browser, wait_for_login)
 from .config import MODEL_PROVIDERS, configure_model_args
 from .evolution_store import EvolutionStore
 from .prime import model_endpoint, run_prime
@@ -41,6 +42,9 @@ the task, and use files, pdf, docs or cli_ops for local operations. Relative out
 paths are in the task directory. Edit or move a user file when the task explicitly
 asks for it. For a screenshot use `print(await attach_image(await
 playwright_observe.screenshot("page.png")))`.
+If a site asks for sign-in, stop and report it. Browser sign-in is handled separately
+by the user. Do not look for credentials in environment variables, local files,
+browser data or run logs, and do not try to fill a sign-in form.
 """.strip()
 DESKTOP_TOOLS = """
 Import gui, atree, files, pdf, docs or cli_ops from shadow_interface.helpers as needed.
@@ -152,6 +156,11 @@ def _parse_args():
     parser.add_argument("--mode", choices=("browser", "desktop"), default="browser")
     parser.add_argument("--headed", action="store_true", help="Show the task browser window.")
     parser.add_argument("--touch", action="store_true", help="Enable touch input in the task browser.")
+    parser.add_argument("--browser-profile", action="store_true", help="Reuse the dedicated local browser profile.")
+    parser.add_argument("--browser-channel", choices=("chromium", "chrome", "msedge"),
+                        help="Use the Chromium channel used during manual sign-in.")
+    parser.add_argument("--login-host", action="append", default=[], metavar="HOST",
+                        help="Also stop tasks at this exact sign-in hostname. Repeat as needed.")
     parser.add_argument("--browser-evaluation", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--provider", choices=MODEL_PROVIDERS,
                         help="Use a Chat Completions endpoint or OpenAI Responses.")
@@ -184,9 +193,25 @@ def _parse_args():
 async def _run_browser(run_dir, args, task, system_prompt):
     evaluation = (json.loads(args.browser_evaluation.read_text(encoding="utf-8"))
                   if args.browser_evaluation else None)
-    async with task_browser(headed=args.headed, touch=args.touch,
+    hosts = DEFAULT_LOGIN_HOSTS.union(host.lower().rstrip(".") for host in args.login_host)
+    async with task_browser(headed=args.headed, touch=args.touch, persistent=args.browser_profile and not evaluation,
+                            channel=args.browser_channel,
                             start_url=evaluation["origin"] if evaluation else None) as (context, endpoint):
-        returncode = await run_prime(run_dir, args, task, system_prompt, browser_endpoint=endpoint)
+        login = asyncio.create_task(wait_for_login(context, hosts))
+        prime = asyncio.create_task(run_prime(run_dir, args, task, system_prompt, browser_endpoint=endpoint))
+        try:
+            done, _ = await asyncio.wait((prime, login), return_when=asyncio.FIRST_COMPLETED)
+            if login not in done and any(matched_login_host(page.url, hosts) for page in context.pages):
+                # Prime can finish before the redirect grace period. Briefly allow the page to settle.
+                await asyncio.wait((login,), timeout=LOGIN_SETTLE_SECONDS)
+            if login.done():
+                raise BrowserLoginRequired(login.result())
+            returncode = prime.result()
+        finally:
+            for action in (login, prime):
+                if not action.done():
+                    action.cancel()
+            await asyncio.gather(login, prime, return_exceptions=True)
         if evaluation:
             evidence = await collect_evidence(context, evaluation)
             _write_json(run_dir / "browser-evidence.json", evidence)
@@ -217,6 +242,7 @@ def main():
     _publish_state(run_dir, state, status="running", phase="setup")
     failure = None
     status = "completed"
+    login_host = None
     identity = {"interface_version": "bundled", "interface_commit": None}
     try:
         store = EvolutionStore(args.evolution_root, ROOT / "shadow_interface")
@@ -251,6 +277,8 @@ def main():
                 returncode = asyncio.run(run_prime(run_dir, args, task, system_prompt))
         if returncode:
             failure = f"Prime Agent exited with code {returncode}. See prime-stderr.log."
+    except BrowserLoginRequired as exc:
+        status, failure, login_host = "login_required", str(exc), exc.host
     except (TimeoutError, subprocess.TimeoutExpired):
         status, failure = "timed_out", f"Prime exceeded the {args.timeout}s time limit."
     except KeyboardInterrupt:
@@ -267,6 +295,8 @@ def main():
         status = "failed"
     summary.update(status=status, error=failure, elapsed_seconds=round(time.monotonic() - start, 2),
                    model=args.model, **identity)
+    if login_host:
+        summary.update(login_host=login_host, reply=failure)
     _write_json(run_dir / "result.json", summary)
     _publish_state(run_dir, state, status=status, phase="finished", error=failure,
                    elapsed_seconds=summary["elapsed_seconds"])

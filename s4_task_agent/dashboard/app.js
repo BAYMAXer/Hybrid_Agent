@@ -13,7 +13,7 @@ const state = {
 const statusText = {
   running: '运行中', starting: '启动中', queued: '等待运行', preparing: '准备中',
   completed: '运行结束', verified: '结果已校验', succeeded: '运行结束', failed: '失败',
-  error: '失败', timed_out: '已超时', timeout: '已超时', interrupted: '已中断',
+  error: '失败', timed_out: '已超时', timeout: '已超时', interrupted: '已中断', login_required: '需要登录',
   cancelled: '已取消', aborted: '已中止', incomplete: '日志未完成', unknown: '状态未知',
 };
 const stopText = {
@@ -63,7 +63,7 @@ function group(run) {
   const status = run?.status;
   if (run?.active || ['running', 'starting', 'preparing', 'queued'].includes(status)) return 'active';
   if (['verified', 'completed', 'succeeded'].includes(status)) return 'finished';
-  if (['failed', 'error', 'timed_out', 'timeout', 'interrupted', 'aborted', 'cancelled', 'incomplete'].includes(status)) return 'failed';
+  if (['failed', 'error', 'timed_out', 'timeout', 'interrupted', 'aborted', 'cancelled', 'incomplete', 'login_required'].includes(status)) return 'failed';
   return 'unknown';
 }
 

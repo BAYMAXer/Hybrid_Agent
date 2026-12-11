@@ -63,6 +63,19 @@ print(await playwright_observe.snapshot(page))
 .\.venv\Scripts\python.exe -m examples.browser_helpers_smoke
 ```
 
+### 在后台复用 W3 登录态
+
+先在专用浏览器中手动登录。看到 eMeeting 主页后，在终端按 Enter。命令会正常关闭浏览器，把配置保存在本机忽略目录 `.runtime/browser-profile`。
+
+```powershell
+.\.venv\Scripts\python.exe -m s4_task_agent.browser_auth login --url "https://w3.huawei.com/emeeting/#/"
+.\.venv\Scripts\python.exe -m s4_task_agent.api --browser-profile --timeout 1200 --context-window 98304 --max-output-tokens 8192
+```
+
+任务服务用 `--browser-profile` 时会通过 Playwright 重开同一个专用配置目录，默认仍在无头模式运行。单次 CLI 任务也可以加这个参数。一个配置同时供一个浏览器进程使用，刷新登录前先结束正在执行的任务。若登录时指定了 `--browser-channel`，任务服务也使用同一个值。
+
+持续停在 `login.huawei.com` 登录页时，任务会显示「需要登录」。企业 SSO 到期或依赖关闭浏览器就丢失的会话数据时，重新运行手动登录命令。其他站点的登录主机可通过重复传入 `--login-host HOST` 添加。
+
 ### 使用已有模型服务
 
 模型端点需兼容 OpenAI Chat Completions API，模型需支持图像输入和工具调用。安装时可跳过默认本地模型，在运行时指定模型端点。

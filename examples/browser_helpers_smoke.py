@@ -11,7 +11,10 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
+from time import time
+from unittest.mock import patch
 
+from s4_task_agent import browser_runtime
 from s4_task_agent.browser_runtime import task_browser
 from s4_task_agent.evolution_eval import _doc_fixture, _pdf_fixture
 from shadow_interface.helpers import (
@@ -48,10 +51,15 @@ def fixture():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path not in resources:
+            if self.path == "/bounce":
+                target = f"http://127.0.0.1:{self.server.server_port}/"
+                mime = "text/html"
+                data = f"<script>setTimeout(() => location.href = {json.dumps(target)}, 150)</script>".encode()
+            elif self.path in resources:
+                mime, data = resources[self.path]
+            else:
                 self.send_error(404)
                 return
-            mime, data = resources[self.path]
             self.send_response(200)
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(data)))
@@ -135,6 +143,45 @@ async def exercise(root, state, origin):
         await disconnect()
 
 
+async def exercise_profile(root, origin):
+    with patch.object(browser_runtime, "BROWSER_PROFILE", root / "browser-profile"):
+        async with task_browser(start_url=origin, persistent=True) as (context, _):
+            await context.add_cookies([
+                {"name": "smoke_profile", "value": "fixture", "url": origin, "expires": time() + 120}
+            ])
+            await context.pages[0].evaluate("localStorage.setItem('smoke_profile', 'fixture')")
+
+        async with task_browser(start_url=origin, persistent=True) as (context, endpoint):
+            env = {**os.environ, "AGENT_S4_BROWSER_ENDPOINT": endpoint}
+            result = await asyncio.to_thread(
+                subprocess.check_output,
+                [sys.executable, "-X", "utf8", "-m", "shadow_interface", "call", "playwright_pages.list_pages"],
+                encoding="utf-8", timeout=25, env=env,
+            )
+            assert json.loads(result)[0]["url"] == origin
+            assert (await context.cookies(origin))[0]["name"] == "smoke_profile"
+            assert await context.pages[0].evaluate("localStorage.getItem('smoke_profile')") == "fixture"
+            try:
+                with browser_runtime._profile_lock(browser_runtime.BROWSER_PROFILE):
+                    raise AssertionError("The same browser profile must not be opened by a second task.")
+            except RuntimeError:
+                pass
+
+            page = context.pages[0]
+            login_url = origin.replace("127.0.0.1", "localhost")
+            guard = asyncio.create_task(browser_runtime.wait_for_login(context, {"localhost"}))
+            try:
+                await page.goto(login_url + "bounce")
+                await page.wait_for_url(origin, wait_until="domcontentloaded")
+                await asyncio.wait((guard,), timeout=browser_runtime.LOGIN_SETTLE_SECONDS)
+                assert not guard.done()
+                await page.goto(login_url)
+                assert await asyncio.wait_for(guard, timeout=8) == "localhost"
+            finally:
+                guard.cancel()
+                await asyncio.gather(guard, return_exceptions=True)
+
+
 async def main():
     with TemporaryDirectory(prefix="s4 browser ") as directory, fixture() as (origin, state):
         root = Path(directory)
@@ -158,7 +205,9 @@ async def main():
                         os.environ.pop(key, None)
                     else:
                         os.environ[key] = value
+        await exercise_profile(root, origin)
     print("PASS Playwright tools, CLI, tabs, frames, dialog, downloads, upload, local files and diagnostics")
+    print("PASS persistent profile, profile lock and login detection")
 
 
 if __name__ == "__main__":
