@@ -12,8 +12,10 @@ need to edit this file as you add new helpers.
 Adapted from Agent S4's combined seed to show the Windows Python invocation.
 """
 import argparse
+import asyncio
 import importlib
 import inspect
+import json
 import os
 import sys
 
@@ -59,6 +61,10 @@ def cmd_capabilities(args):
     print("shadow_interface helpers")
     print("=" * 60)
     for mod_name in modules:
+        if args.profile == "browser" and mod_name in {"gui", "atree"}:
+            continue
+        if args.profile == "desktop" and mod_name.startswith("playwright_"):
+            continue
         try:
             mod = importlib.import_module(
                 f".helpers.{mod_name}", package=__package__
@@ -83,7 +89,8 @@ def cmd_capabilities(args):
         for name, fn in functions:
             doc = inspect.getdoc(fn)
             first = (doc.split("\n", 1)[0] if doc else "").strip()
-            line = f"  {name}{_signature(fn)}"
+            prefix = "await " if inspect.iscoroutinefunction(fn) else ""
+            line = f"  {prefix}{name}{_signature(fn)}"
             if first:
                 line += f"  — {first}"
             if name in unavailable:
@@ -111,7 +118,8 @@ def cmd_doc(args):
     fn = getattr(mod, fn_name, None)
     if fn is None or not callable(fn):
         sys.exit(f"Function '{fn_name}' not found in helpers.{mod_name}")
-    print(f"{mod_name}.{fn_name}{_signature(fn)}")
+    prefix = "await " if inspect.iscoroutinefunction(fn) else ""
+    print(f"{prefix}{mod_name}.{fn_name}{_signature(fn)}")
     print()
     doc = inspect.getdoc(fn)
     print(doc if doc else "(no docstring)")
@@ -123,10 +131,41 @@ def cmd_call(args):
     if not mod_name or not fn_name:
         sys.exit("Usage: call <module>.<function> [args ...]")
     mod = importlib.import_module(f".helpers.{mod_name}", package=__package__)
-    fn = getattr(mod, fn_name)
-    result = fn(*args.extra)
+    fn = dict(_public_fns(mod)).get(fn_name)
+    if fn is None:
+        sys.exit(f"Unknown public helper: {args.func_path}")
+    positional, keywords = args.extra, {}
+    if args.json is not None:
+        if positional:
+            sys.exit("Supply positional strings or --json arguments.")
+        try:
+            payload = json.loads(args.json)
+        except ValueError as exc:
+            sys.exit(f"Invalid JSON arguments: {exc}")
+        if isinstance(payload, dict):
+            keywords = payload
+        elif isinstance(payload, list):
+            positional = payload
+        else:
+            sys.exit("--json must be an object of named arguments or an array.")
+    is_async = inspect.iscoroutinefunction(fn)
+    try:
+        if is_async:
+            from .helpers._playwright_session import disconnect
+
+            async def invoke():
+                try:
+                    return await fn(*positional, **keywords)
+                finally:
+                    await disconnect()
+
+            result = asyncio.run(invoke())
+        else:
+            result = fn(*positional, **keywords)
+    except Exception as exc:
+        sys.exit(str(exc))
     if result is not None:
-        print(result)
+        print(json.dumps(result, ensure_ascii=False) if is_async or args.json is not None else result)
 
 
 def main():
@@ -138,11 +177,13 @@ def main():
     )
     cap_p.add_argument("--module", help="List only one helper module")
     cap_p.add_argument("--available-only", action="store_true", help="List helpers with available backends")
+    cap_p.add_argument("--profile", choices=("browser", "desktop"), help="List tools for the task mode")
     doc_p = sub.add_parser("doc", help="Show full docstring of one helper")
     doc_p.add_argument("func_path", help="module.function")
     call_p = sub.add_parser("call", help="Call a helper function")
     call_p.add_argument("func_path", help="module.function")
     call_p.add_argument("extra", nargs="*")
+    call_p.add_argument("--json", help="JSON object of named arguments or array of positional arguments")
     args = parser.parse_args()
     if args.command == "capabilities":
         cmd_capabilities(args)

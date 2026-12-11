@@ -1,5 +1,6 @@
 """Run one native Prime Agent session with a local S4 tool workspace."""
 
+import asyncio
 import json
 import os
 from contextlib import contextmanager
@@ -131,13 +132,15 @@ def _prepare_kernel(run_dir):
     return kernel / "Scripts" / "python.exe"
 
 
-def run_prime(run_dir, args, task, system_prompt):
+async def run_prime(run_dir, args, task, system_prompt, *, browser_endpoint=None):
     """Record Prime's original JSONL and clean up its run-specific daemon."""
     config_dir = run_dir / "config"
     _write_config(config_dir, args)
     env = os.environ.copy()
-    # Keep previously stored interface versions in ordinary desktop mode.
     env.pop("AGENT_S4_NOTEPAD_FILE", None)
+    env.pop("AGENT_S4_BROWSER_ENDPOINT", None)
+    if browser_endpoint:
+        env["AGENT_S4_BROWSER_ENDPOINT"] = browser_endpoint
     env.update(
         PRIME_AGENT_CODING_AGENT_DIR=str(config_dir),
         PRIME_AGENT_DAEMON_SOCKET=r"\\.\pipe\agent-s4-" + run_dir.name,
@@ -161,30 +164,35 @@ def run_prime(run_dir, args, task, system_prompt):
         (run_dir / "prime-stderr.log").open("wb") as errors,
     ):
         try:
-            with subprocess.Popen(
-                command, env=env, cwd=run_dir, stdin=subprocess.PIPE,
+            process = await asyncio.create_subprocess_exec(
+                *command, env=env, cwd=run_dir, stdin=asyncio.subprocess.PIPE,
                 stdout=trajectory, stderr=errors, creationflags=subprocess.CREATE_NO_WINDOW,
-            ) as process:
-                try:
-                    process.communicate(input=task.encode("utf-8"), timeout=args.timeout)
-                except (subprocess.TimeoutExpired, KeyboardInterrupt):
-                    if process.poll() is None:
-                        try:
-                            subprocess.run(
-                                ["taskkill.exe", "/pid", str(process.pid), "/t", "/f"],
-                                stdout=errors, stderr=errors, timeout=10, check=False,
-                                creationflags=subprocess.CREATE_NO_WINDOW,
-                            )
-                        except (OSError, subprocess.TimeoutExpired) as exc:
-                            errors.write(f"Prime process-tree shutdown failed: {exc}\n".encode("utf-8"))
-                        finally:
-                            if process.poll() is None:
+            )
+            try:
+                async with asyncio.timeout(args.timeout):
+                    await process.communicate(task.encode("utf-8"))
+            except (TimeoutError, asyncio.CancelledError, KeyboardInterrupt):
+                if process.returncode is None:
+                    try:
+                        await asyncio.to_thread(
+                            subprocess.run, ["taskkill.exe", "/pid", str(process.pid), "/t", "/f"],
+                            stdout=errors, stderr=errors, timeout=10, check=False,
+                            creationflags=subprocess.CREATE_NO_WINDOW,
+                        )
+                    except (OSError, subprocess.TimeoutExpired) as exc:
+                        errors.write(f"Prime process-tree shutdown failed: {exc}\n".encode("utf-8"))
+                    finally:
+                        if process.returncode is None:
+                            try:
                                 process.kill()
-                    raise
+                            except ProcessLookupError:
+                                pass
+                        await process.wait()
+                raise
         finally:
             try:
-                subprocess.run(
-                    [str(args.prime), "shutdown", "--force"], env=env, cwd=run_dir,
+                await asyncio.to_thread(
+                    subprocess.run, [str(args.prime), "shutdown", "--force"], env=env, cwd=run_dir,
                     stdin=subprocess.DEVNULL, stdout=errors, stderr=errors,
                     timeout=12, check=False,
                 )

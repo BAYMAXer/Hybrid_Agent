@@ -1,15 +1,15 @@
 # Agent S4 在 Windows 上的部署与验收
 
-这份指南供另一台 Windows 电脑上的执行 Agent 使用。默认部署目标是通过本地任务 API 驱动 Chrome，并用 OpenAI Responses API 上的 GPT-6 Luna 执行任务。
+这份指南供另一台 Windows 电脑上的执行 Agent 使用。默认部署目标是通过本地任务 API 驱动 Playwright Chromium，并用 OpenAI Responses API 上的 GPT-6 Luna 执行任务。
 
 ## 交给执行 Agent 的指令
 
-> 在这台 Windows 电脑解压交接包或克隆项目。进入包含 `bootstrap.py` 和 `.env.example` 的项目根目录，按本指南检查环境、安装运行时、配置模型并启动本地任务 API。真实密钥由我在这台电脑上填写。先检查 `GET /health`，再执行 Chrome 验收的三个用例。回报模型配置、每项验收的结果和本地运行记录。遇到凭据或额度问题，完成可以独立执行的安装检查，并报告具体错误码和待验收的用例。
+> 在这台 Windows 电脑解压交接包或克隆项目。进入包含 `bootstrap.py` 和 `.env.example` 的项目根目录，按本指南检查环境、安装运行时、配置模型并启动本地任务 API。真实密钥由我在这台电脑上填写。先检查 `GET /health`，再执行 Playwright 验收的三个用例。回报模型配置、每项验收的结果和本地运行记录。遇到凭据或额度问题，完成可以独立执行的安装检查，并报告具体错误码和待验收的用例。
 
 ## 1. 准备目标电脑
 
 1. 使用 Windows x64 和 64 位 CPython 3.12。通过普通用户的交互式 PowerShell 运行。GUI 和无障碍树任务需要在已解锁的 Windows 桌面上执行。
-2. 安装 Chrome 以执行浏览器验收。脚本会启动独立的无头测试实例和本机测试页。如果 Chrome 在非默认目录，可通过 `--chrome` 提供 `chrome.exe` 的路径。
+2. 由 `bootstrap.py` 安装 Playwright Chromium。浏览器任务启动独立实例。
 3. 准备可访问安装包和 Python 依赖源的网络。使用云端模型时，目标电脑也需要能连到所选模型端点。Python 安装管理器可用 `py install 3.12` 安装指定版本。 [Python Windows 安装说明](https://docs.python.org/3/using/windows.html#installing-runtimes)
 
 解压 `s4-task-agent-windows-handoff.zip` 到新的工作目录，打开 PowerShell，进入解压得到的 `s4-task-agent-windows` 目录。也可以从 GitHub 克隆源码并进入仓库根目录。交接包包含公开配置模板。目标电脑按需生成 `.env`、`.venv/`、`.runtime/` 和 `runs/`。
@@ -37,7 +37,7 @@ py -3.12 bootstrap.py --skip-local-model
 .\.venv\Scripts\python.exe -X utf8 -m shadow_interface capabilities
 ```
 
-Prime Agent 应显示 `0.10.5`。工具清单应包含 `browser_tabs`、`browser_page`、`browser_actions`、`browser_frames`、`browser_downloads` 和 `browser_cdp`，以及桌面与文档工具。如果从旧版本更新，重新执行上面的安装命令以安装 `websockets` 和 `pypdfium2`。后续命令直接使用项目的 Python 解释器即可。
+Prime Agent 应显示 `0.10.5`。能力清单应包含 `playwright_pages`、`playwright_observe`、`playwright_actions` 等浏览器模块和本地文件工具。已有安装可重新运行安装命令，更新依赖和浏览器版本。
 
 ## 3. 配置模型地址与密钥
 
@@ -118,23 +118,19 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8765/health'
 
 ## 5. 验收浏览器操作
 
-在第二个窗口运行验收脚本。它创建独立 Chrome 测试配置和本机合成页面，通过 `POST /tasks` 提交任务，再通过 Chrome DevTools 检查实际浏览器状态。
+在第二个窗口运行验收脚本。脚本提供本机合成页面，经 `POST /tasks` 执行浏览器任务。
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 .\examples\browser_api_smoke.py
+.\.venv\Scripts\python.exe -X utf8 -m examples.browser_api_smoke
 ```
 
-成功时应看到 `PASS read-tab`、`PASS open-tab` 和 `PASS cdp-flow`，退出码为 0。第一项读取标签页标题和 URL，并核对浏览器状态。第二项验证新标签页的实际 URL 和标题，并检查原标签页仍在。`cdp-flow` 在指定的现有标签页导航，校验 DOM 读取、CSS 选择器文本和动态等待，还检查找不到元素和 JavaScript 报错时的结果。需要定位失败用例时可单独运行。
+成功时输出 `PASS read-page`、`PASS new-page` 和 `PASS dynamic-page`。用 `--case` 选择单项，用 `--api-port` 指定服务端口。任务内核用 `await playwright_pages.list_pages()` 获取页面 ID，通过 Playwright 工具观察和操作。任务描述可直接给出目标 URL。
+
+用以下命令单独检查 Playwright 工具和本地文件链路。
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 .\examples\browser_api_smoke.py --case read-tab
-.\.venv\Scripts\python.exe -X utf8 .\examples\browser_api_smoke.py --case open-tab
-.\.venv\Scripts\python.exe -X utf8 .\examples\browser_api_smoke.py --case cdp-flow
+.\.venv\Scripts\python.exe -X utf8 -m examples.browser_helpers_smoke
 ```
-
-更改服务端口后，给验收脚本传 `--api-port`。在验收之外驱动自己的测试 Chrome 时，使用独立用户数据目录和本机调试端口，在任务描述中注明端口。 [Chrome 调试配置说明](https://developer.chrome.com/blog/remote-debugging-port)
-
-在任务的 Python 工具中从 `shadow_interface.helpers` 导入需要的模块。用 `browser_tabs.list_tabs(port=...)` 取得标签页 ID，并作为 `tab` 传给后续工具。用 `browser_page` 观察页面，用 `browser_actions` 操作控件，遇到自定义页面条件或协议命令时用 `browser_cdp`。读取或命令结果可从 `value` 取得。执行失败时查看 `error`，等待条件成功后 `ready` 才会为 `True`。
 
 ## 6. 提交自己的任务并查看记录
 
@@ -170,9 +166,9 @@ $response.artifacts
 | HTTP `502` 或任务 `failed` | 先根据 `runner_log` 或 `prime-stderr.log` 判断是本地启动失败还是模型服务拒绝了请求 |
 | 模型服务返回 `401`、`403` 或模型不可用 | 由操作者核对密钥所属服务、项目访问权限、API 根地址和模型 ID |
 | OpenAI 返回 `429 credit_balance_exhausted` | 账户预付额度已用完。报告额度阻塞，等操作者处理账单或更换有额度的授权密钥后重跑 |
-| Chrome 找不到或 DevTools 启动超时 | 确认 Chrome 可运行，必要时向验收脚本传 `--chrome` 和真实路径，保留独立测试配置 |
+| Playwright 浏览器未安装 | 运行 `py -3.12 bootstrap.py --skip-local-model` 安装匹配的 Chromium |
 | 浏览器脚本显示 `FAIL` | 记录失败用例名、错误码和本地运行记录。HTTP 响应正常时仍按实际浏览器状态判定 |
 
 额度、组织限额和暂时性限流均可能产生 HTTP 429。按服务返回的具体错误码处理。 [OpenAI 用量和额度排查](https://help.openai.com/en/articles/6614457-troubleshooting-api-usage-and-spend-limits)
 
-验收报告记录安装检查、provider 和模型 ID、`/health` 结果、`read-tab`、`open-tab` 和 `cdp-flow` 各自的通过或阻塞原因，以及可在目标电脑复查的 `run_dir` 或相对路径。需要继续交接时使用源码包和公开模板，本机凭据及执行产物留在本机。
+验收报告记录安装检查、provider 和模型 ID、`/health` 结果、`read-page`、`new-page` 和 `dynamic-page` 各自的通过或阻塞原因，以及可在目标电脑复查的 `run_dir` 或相对路径。需要继续交接时使用源码包和公开模板，本机凭据及执行产物留在本机。

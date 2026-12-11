@@ -1,4 +1,4 @@
-"""Serve one Windows desktop task at a time through a loopback HTTP API."""
+"""Serve one Windows browser or desktop task at a time through a loopback HTTP API."""
 
 import argparse
 import hmac
@@ -36,13 +36,13 @@ DASHBOARD_FILES = {
     "/evolution/app.js": ("evolution.js", "text/javascript; charset=utf-8"),
 }
 LOG_ROUTES = {"/api/runs", "/api/run", "/api/events", "/api/screenshot", "/api/event-image"}
-EVOLUTION_ROOT = ROOT / ".runtime" / "evolution"
+EVOLUTION_ROOT = ROOT / ".runtime" / "evolution-playwright"
 EVOLUTION_API = "/api/evolution"
 MAX_REQUEST_BYTES = 64 * 1024
 EXTRA_RUN_SECONDS = 120  # Model startup, kernel preparation, and shutdown.
 RUN_OPTIONS = (
     "provider", "base_url", "model", "api_key_env", "context_window",
-    "max_output_tokens", "thinking", "timeout", "prime",
+    "max_output_tokens", "thinking", "timeout", "prime", "mode",
 )
 
 
@@ -63,7 +63,7 @@ def _stop_process_tree(process):
         process.wait()
 
 
-def _run_task(args, task, request_dir, *, version_id=None):
+def _run_task(args, task, request_dir, *, version_id=None, evaluation=None):
     task_file = request_dir / "task.txt"
     log_file = request_dir / "runner.log"
     task_file.write_text(task, encoding="utf-8")
@@ -72,12 +72,20 @@ def _run_task(args, task, request_dir, *, version_id=None):
         "--run-root", str(request_dir),
     ]
     for option in RUN_OPTIONS:
-        value = getattr(args, option)
+        value = getattr(args, option, None)
         if value is not None:
             command.append(f"--{option.replace('_', '-')}={value}")
     command.append(f"--evolution-root={getattr(args, 'evolution_root', EVOLUTION_ROOT)}")
     if version_id:
         command.append(f"--interface-version={version_id}")
+    if getattr(args, "headed", False):
+        command.append("--headed")
+    if getattr(args, "touch", False):
+        command.append("--touch")
+    if evaluation is not None:
+        evaluation_file = request_dir / "browser-evaluation.json"
+        evaluation_file.write_text(json.dumps(evaluation, ensure_ascii=False), encoding="utf-8")
+        command.extend(("--browser-evaluation", str(evaluation_file)))
 
     artifacts = {"runner_log": str(log_file)}
     response = {"run_dir": str(request_dir), "artifacts": artifacts}
@@ -130,13 +138,13 @@ def _handler(args, token):
     logs = RunLogs(args.run_root, lambda: active_request)
     store = EvolutionStore(getattr(args, "evolution_root", EVOLUTION_ROOT), ROOT / "shadow_interface")
 
-    def invoke_evaluation(prompt, version_id, batch_dir):
+    def invoke_evaluation(prompt, version_id, batch_dir, evaluation):
         nonlocal active_request
         batch_dir.mkdir(parents=True, exist_ok=True)
         request_dir = Path(tempfile.mkdtemp(prefix="api-", dir=batch_dir))
         active_request = request_dir
         try:
-            _, response = _run_task(args, prompt, request_dir, version_id=version_id)
+            _, response = _run_task(args, prompt, request_dir, version_id=version_id, evaluation=evaluation)
             response["run_id"] = request_dir.relative_to(args.run_root).as_posix()
             return response
         finally:
@@ -407,6 +415,9 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--run-root", type=Path, default=ROOT / "runs")
     parser.add_argument("--evolution-root", type=Path, default=EVOLUTION_ROOT)
+    parser.add_argument("--mode", choices=("browser", "desktop"), default="browser")
+    parser.add_argument("--headed", action="store_true", help="Show browser windows for tasks.")
+    parser.add_argument("--touch", action="store_true", help="Enable browser touch input.")
     parser.add_argument("--logs-only", action="store_true", help="View logs without configuring a model or accepting tasks.")
     parser.add_argument("--token-env", help="Environment variable holding the local API bearer token.")
     parser.add_argument("--provider", choices=MODEL_PROVIDERS)

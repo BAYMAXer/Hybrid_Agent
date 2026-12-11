@@ -1,6 +1,7 @@
 """Run an S4 Task Agent on Windows with Prime and the shadow interface."""
 
 import argparse
+import asyncio
 from datetime import datetime, timezone
 import json
 import os
@@ -12,7 +13,9 @@ import tempfile
 import time
 
 from dotenv import load_dotenv
+from playwright.async_api import Error as PlaywrightError
 
+from .browser_runtime import collect_evidence, task_browser
 from .config import MODEL_PROVIDERS, configure_model_args
 from .evolution_store import EvolutionStore
 from .prime import model_endpoint, run_prime
@@ -20,23 +23,39 @@ from .prime import model_endpoint, run_prime
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / ".runtime"
+EVOLUTION_ROOT = RUNTIME / "evolution-playwright"
 SYSTEM_PROMPT = """
 Complete the user's Windows task using the persistent python_repl.
 {tool_intro}
-Call the interface functions normally and use `await` for `attach_image`.
-For a desktop screenshot, use `print(await attach_image(gui.take_screenshot()))`.
-Supply a different PNG filename if you need to keep another screenshot.
-Use Windows paths and shortcuts. Report the outcome you observed.
+Use Windows paths. Report the outcome you observed.
+""".strip()
+BROWSER_TOOLS = """
+Import the Playwright helpers from shadow_interface.helpers and await their functions.
+Start with playwright_pages.list_pages() and playwright_observe.snapshot(). Use the
+current page ID when handling multiple tabs. Select elements by CSS or by a dictionary
+such as {"by": "role", "value": "button", "options": {"name": "Submit"}}. An AI
+snapshot ref uses {"by": "ref", "value": "e2"} on its page. Refresh snapshots after
+navigation or changes. Use playwright_observe.frames() for frame IDs.
+Use playwright_files.download() and upload() to move files between the browser and
+the task, and use files, pdf, docs or cli_ops for local operations. Relative output
+paths are in the task directory. Edit or move a user file when the task explicitly
+asks for it. For a screenshot use `print(await attach_image(await
+playwright_observe.screenshot("page.png")))`.
+""".strip()
+DESKTOP_TOOLS = """
+Import gui, atree, files, pdf, docs or cli_ops from shadow_interface.helpers as needed.
+For a desktop screenshot use `print(await attach_image(gui.take_screenshot()))`.
 """.strip()
 
 
-def _stage_interface(run_dir, *, store=None, version=None):
+def _stage_interface(run_dir, *, store=None, version=None, mode="browser"):
     if version:
         store.stage(version["id"], run_dir)
     else:
         shutil.copytree(ROOT / "shadow_interface", run_dir / "shadow_interface",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    command = [sys.executable, "-X", "utf8", "-m", "shadow_interface", "capabilities", "--available-only"]
+    command = [sys.executable, "-X", "utf8", "-m", "shadow_interface", "capabilities",
+               "--available-only", "--profile", mode]
     capabilities = subprocess.check_output(
         command,
         cwd=run_dir, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW, timeout=45,
@@ -124,12 +143,16 @@ def _read_trajectory(path):
 def _parse_args():
     parser = argparse.ArgumentParser(prog="python -m s4_task_agent", description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--task", help="Natural-language task for the local desktop.")
+    source.add_argument("--task", help="Natural-language task for the assigned browser or desktop.")
     source.add_argument("--task-file", type=Path, help="Read the task from a UTF-8 text file.")
     parser.add_argument("--prime", type=Path, default=RUNTIME / "prime-agent" / "prime-agent.exe")
     parser.add_argument("--run-root", type=Path, default=ROOT / "runs")
-    parser.add_argument("--evolution-root", type=Path, default=RUNTIME / "evolution")
+    parser.add_argument("--evolution-root", type=Path, default=EVOLUTION_ROOT)
     parser.add_argument("--interface-version", help="Use a specific stored interface version for this run.")
+    parser.add_argument("--mode", choices=("browser", "desktop"), default="browser")
+    parser.add_argument("--headed", action="store_true", help="Show the task browser window.")
+    parser.add_argument("--touch", action="store_true", help="Enable touch input in the task browser.")
+    parser.add_argument("--browser-evaluation", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--provider", choices=MODEL_PROVIDERS,
                         help="Use a Chat Completions endpoint or OpenAI Responses.")
     parser.add_argument("--base-url", help="Model API base URL. Defaults to the selected provider's URL.")
@@ -158,6 +181,18 @@ def _parse_args():
     return args
 
 
+async def _run_browser(run_dir, args, task, system_prompt):
+    evaluation = (json.loads(args.browser_evaluation.read_text(encoding="utf-8"))
+                  if args.browser_evaluation else None)
+    async with task_browser(headed=args.headed, touch=args.touch,
+                            start_url=evaluation["origin"] if evaluation else None) as (context, endpoint):
+        returncode = await run_prime(run_dir, args, task, system_prompt, browser_endpoint=endpoint)
+        if evaluation:
+            evidence = await collect_evidence(context, evaluation)
+            _write_json(run_dir / "browser-evidence.json", evidence)
+        return returncode
+
+
 def main():
     args = _parse_args()
     run_root = args.run_root.resolve()
@@ -166,15 +201,8 @@ def main():
     print(f"Run directory: {run_dir}", flush=True)
 
     task = args.task
-    tool_intro = (
-        "Import tools from `shadow_interface.helpers`. Use `gui` for the desktop, "
-        "`atree` for desktop accessibility, `pdf` for PDF files, `docs` for Office and "
-        "OpenDocument files, and `cli_ops` for basic OOXML inspection.\n"
-        "For Chrome, use the browser tools listed below. Identify the tab, inspect the page, "
-        "then choose the dedicated helper for the required action or wait. Pass the explicit tab ID "
-        "for each operation across multiple tabs. Use frame tools for iframe content and download "
-        "tools to confirm saved files. Use raw CDP or JavaScript when a listed helper does not cover the task."
-    )
+    mode = "browser" if args.browser_evaluation else args.mode
+    tool_intro = BROWSER_TOOLS if mode == "browser" else DESKTOP_TOOLS
     system_prompt = SYSTEM_PROMPT.format(tool_intro=tool_intro)
 
     start = time.monotonic()
@@ -191,7 +219,7 @@ def main():
     status = "completed"
     identity = {"interface_version": "bundled", "interface_commit": None}
     try:
-        store = EvolutionStore(getattr(args, "evolution_root", RUNTIME / "evolution"), ROOT / "shadow_interface")
+        store = EvolutionStore(args.evolution_root, ROOT / "shadow_interface")
         requested = getattr(args, "interface_version", None)
         if not store.initialized and not requested and shutil.which("git"):
             store.initialize()
@@ -201,7 +229,7 @@ def main():
         if version:
             identity = {"interface_version": version["id"], "interface_commit": version["commit"]}
         _publish_state(run_dir, state, **identity)
-        capabilities = _stage_interface(run_dir, store=store, version=version)
+        capabilities = _stage_interface(run_dir, store=store, version=version, mode=mode)
         system_prompt = f"{system_prompt}\n\n{capabilities}"
         model_input = {
             "task": task,
@@ -217,14 +245,18 @@ def main():
         _publish_state(run_dir, state, phase="model_start")
         with model_endpoint(run_dir, RUNTIME / "local-model", args.base_url, args.model):
             _publish_state(run_dir, state, phase="executing")
-            returncode = run_prime(run_dir, args, task, system_prompt)
+            if mode == "browser":
+                returncode = asyncio.run(_run_browser(run_dir, args, task, system_prompt))
+            else:
+                returncode = asyncio.run(run_prime(run_dir, args, task, system_prompt))
         if returncode:
             failure = f"Prime Agent exited with code {returncode}. See prime-stderr.log."
-    except subprocess.TimeoutExpired:
+    except (TimeoutError, subprocess.TimeoutExpired):
         status, failure = "timed_out", f"Prime exceeded the {args.timeout}s time limit."
     except KeyboardInterrupt:
         status, failure = "interrupted", "Run interrupted."
-    except (OSError, ImportError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+    except (OSError, ImportError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError,
+            PlaywrightError) as exc:
         failure = str(exc)
 
     _publish_state(run_dir, state, phase="finalizing")

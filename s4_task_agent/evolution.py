@@ -1,6 +1,5 @@
 """Manually initiated Builder and paired Windows evaluation jobs."""
 
-from argparse import Namespace
 from collections import deque
 from pathlib import Path
 from threading import Lock, Thread
@@ -11,8 +10,7 @@ import re
 
 import httpx
 
-from examples.browser_api_smoke import _test as browser_smoke
-from .evolution_eval import CHECKS, SCENES, execute_case, parse_workbook
+from .evolution_eval import CHECKS, SCENES, compatibility_cases, execute_case, parse_workbook
 from .evolution_store import UPSTREAM, helper_path, packed
 from .log_events import read_events
 from .prime import model_endpoint
@@ -299,7 +297,7 @@ class Evolution:
             for index, task in enumerate(tasks, 1):
                 self.store.update_job(job, message=f"{version['id']} · {task['id']} · {index}/{len(tasks)}")
                 row = execute_case(task, data / version["id"] / str(index),
-                                   lambda prompt: self.invoke(prompt, version["id"], data))
+                                   lambda prompt, settings: self.invoke(prompt, version["id"], data, settings))
                 row.update(task_id=task["id"], split=task["split"], instruction=task["instruction"],
                            version_id=version["id"], commit=version["commit"])
                 self.store.add_result(job, row)
@@ -313,18 +311,19 @@ class Evolution:
         incomplete = [task["id"] for task in tasks if any(arm[task["id"]]["score"] is None for arm in (baseline, candidate))]
         compatibility = []
         if not incomplete:
-            self.store.update_job(job, message="候选正在运行 Chrome 兼容性验收。")
+            self.store.update_job(job, message="候选正在运行 Playwright 兼容性验收。")
             ident = versions[-1]["id"]
 
-            def invoke_smoke(prompt):
-                return self.invoke(prompt, ident, data)
+            def invoke_smoke(prompt, settings):
+                return self.invoke(prompt, ident, data, settings)
 
-            for case in ("read-tab", "open-tab", "cdp-flow"):
+            for case in compatibility_cases():
                 try:
-                    passed = browser_smoke(Namespace(invoke=invoke_smoke, chrome=None, case=case), None)
-                    compatibility.append({"case": case, "passed": passed})
+                    result = execute_case(case, data / ident / "compatibility" / case["id"], invoke_smoke)
+                    compatibility.append({"case": case["id"], "passed": result["passed"],
+                                          "error": result.get("error")})
                 except (KeyError, OSError, RuntimeError, ValueError) as exc:
-                    compatibility.append({"case": case, "passed": False, "error": str(exc)})
+                    compatibility.append({"case": case["id"], "passed": False, "error": str(exc)})
         eligible = not regressions and not incomplete and len(compatibility) == 3 and all(c["passed"] for c in compatibility)
         return {"summary": summaries, "regressions": regressions, "incomplete": incomplete,
                 "compatibility": compatibility, "eligible": eligible}

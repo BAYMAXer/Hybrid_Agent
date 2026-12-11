@@ -1,20 +1,17 @@
 """Import Windows evaluation tasks and verify their actual browser end state."""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
 import math
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 from zipfile import BadZipFile, ZipFile
 
-from websockets.sync.client import connect
-
-from examples.browser_api_smoke import _chrome, _chrome_path, _pages, _request, _wait_for
-from shadow_interface.helpers import browser_cdp, docs, pdf
+from shadow_interface.helpers import docs, pdf
 
 
 MAX_WORKBOOK_BYTES = 4 * 1024 * 1024
@@ -195,7 +192,7 @@ def _scenario(scene):
             thread.join()
 
 
-def _observe(check, targets, port, origin, downloads, state, reply):
+def _observe(check, evidence, origin, downloads, state, reply):
     kind, target, expected = (check[key] for key in ("kind", "target", "expected"))
     if kind == "reply_text":
         return reply[:1200], expected in reply
@@ -212,54 +209,26 @@ def _observe(check, targets, port, origin, downloads, state, reply):
         except (ValueError, OSError, RuntimeError, BadZipFile) as exc:
             return f"文件无法读取：{exc}", False
     elif kind == "url":
-        urls = [item["url"] for item in targets]
+        urls = evidence["urls"]
         wanted = origin.rstrip("/") + expected if expected.startswith("/") else expected
         return urls, wanted in urls
     else:
-        actual = []
-        for page in targets:
-            property_name = "innerText" if kind == "text" else "value"
-            expression = f"document.querySelector({json.dumps(target)})?.{property_name}"
-            result = browser_cdp.cdp_eval(expression, port=port, tab=page["id"], timeout=4)
-            if "error" in result:
-                raise RuntimeError(result["error"])
-            if result.get("value") is not None:
-                actual.append(str(result["value"]))
+        actual = evidence[kind].get(target, [])
         return actual, any(expected in value if kind == "text" else expected == value for value in actual)
     return actual[:1200], expected in actual
-
-
-@contextmanager
-def _download_session(port, folder):
-    # Chrome applies this policy to the browser connection. Keep it alive
-    # until the task and its file checks have both finished.
-    details = _request(port, "/json/version", timeout=4)
-    path = urlsplit(details["webSocketDebuggerUrl"]).path
-    with connect(f"ws://127.0.0.1:{port}{path}", proxy=None, open_timeout=5) as connection:
-        connection.send(json.dumps({"id": 1, "method": "Browser.setDownloadBehavior",
-                                    "params": {"behavior": "allow", "downloadPath": str(folder)}}))
-        result = json.loads(connection.recv(timeout=5))
-        if "error" in result:
-            raise RuntimeError(f"Chrome 下载配置失败: {result['error']}")
-        yield
 
 
 def execute_case(task, work_dir, invoke):
     """Invoke the production runner, then score actual local browser/file state."""
     outcome = {"score": None, "passed": False, "failure_type": None, "checks": [], "run_id": None}
-    downloads = (work_dir / "downloads").resolve()
-    downloads.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
     try:
         scene = task["scene"]
-        with _scenario(scene) as (start_url, state), _chrome(_chrome_path(None), start_url) as port, (
-            _download_session(port, downloads) if scene in {"pdf", "docx"} else nullcontext()
-        ):
-            tab = _wait_for(lambda: next((page for page in _pages(port) if page["url"] == start_url), None),
-                            12, "本地评测页未能打开。")
-            prompt = (f"{task['instruction']}\n\nLocal fixture: {start_url}\nChrome CDP port: {port}\n"
-                      f"Initial tab ID: {tab['id']}\nDownload directory: {downloads}\n"
-                      "Use the assigned Chrome instance and the local test page for this task.")
-            run = invoke(prompt)
+        with _scenario(scene) as (start_url, state):
+            prompt = (f"{task['instruction']}\n\nLocal fixture: {start_url}\n"
+                      "The fixture is open in the assigned Playwright browser. "
+                      "Save downloads under the task's downloads directory.")
+            run = invoke(prompt, {"origin": start_url, "checks": task["checks"]})
             result = run.get("result") or {}
             outcome["run_id"] = run.get("run_id")
             outcome["run_status"] = result.get("status")
@@ -268,15 +237,17 @@ def execute_case(task, work_dir, invoke):
             error = str(result.get("error") or run.get("error_detail") or run.get("error") or "")
             if not result or any(reason in error.lower() for reason in ("429", "401", "403", "credit_balance", "connection", "local model", "no model", "internal server", "api key")):
                 return {**outcome, "failure_type": "infrastructure", "error": error or "没有任务结果。"}
-            targets = [page for page in _pages(port) if page.get("url", "").startswith(start_url)]
-            if scene in {"pdf", "docx"} and any(c["kind"] in _FILE_CHECKS for c in task["checks"]):
-                expected_file = downloads / f"report.{scene}"
-                try:
-                    _wait_for(lambda: True if expected_file.is_file() else None, 3, "下载文件未出现。")
-                except RuntimeError:
-                    pass  # Missing artifacts are scored by the configured checks.
+            run_dir = Path(run["run_dir"]).resolve()
+            downloads = (run_dir / "downloads").resolve()
+            evidence_file = run_dir / "browser-evidence.json"
+            if evidence_file.is_file():
+                evidence = json.loads(evidence_file.read_text(encoding="utf-8"))
+            elif result.get("status") in {"completed", "verified"}:
+                raise RuntimeError("The task runner did not save browser evidence.")
+            else:
+                evidence = {"urls": [], "text": {}, "value": {}}
             for check in task["checks"]:
-                actual, passed = _observe(check, targets, port, start_url, downloads, state, result.get("reply", ""))
+                actual, passed = _observe(check, evidence, start_url, downloads, state, result.get("reply", ""))
                 outcome["checks"].append({**check, "actual": actual, "passed": passed,
                                           "score": float(passed), "detail": f"Found {str(actual)[:1200]}; expected {check['expected']}"})
     except (OSError, RuntimeError, ValueError, BadZipFile, KeyError) as exc:
@@ -290,3 +261,19 @@ def execute_case(task, work_dir, invoke):
         outcome["failure_type"] = "task_execution"
         outcome["error"] = error
     return outcome
+
+
+def compatibility_cases():
+    """Check page reading, independent tabs and dynamic content on the candidate."""
+    scenarios = [
+        ("read-page", "read", "Read the order number and return it in your reply.",
+         [("reply_text", "", "A123")]),
+        ("new-page", "navigate", "Read the order-details link and open it in a new tab. Keep both tabs open.",
+         [("url", "", "/"), ("url", "", "/details"), ("text", "#title", "Order details")]),
+        ("dynamic-page", "wait", "Click Load status and wait until the page says ready.",
+         [("text", "#status", "ready")]),
+    ]
+    for name, scene, instruction, checks in scenarios:
+        yield {"id": name, "scene": scene, "instruction": instruction,
+               "checks": [{"kind": kind, "target": target, "expected": value, "weight": 1}
+                          for kind, target, value in checks]}

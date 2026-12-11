@@ -2,7 +2,7 @@
 
 ## Agent S4
 
-`shadow_interface/` 沿用 Simular AI 的 Agent-S 初始种子，按 Apache License 2.0 发布。来源是提交 `fa8a86a866b85e6a98f15376382a98dcc22d3140` 的 `osworld_setup/s4/seeds/combined/`。本目录适配了 CLI 入口、Windows GUI 和可访问性实现、视觉定位端点及 Chrome 连接，保留上游的 OOXML 读取实现。`pdf` 和 `docs` 的公开接口参考 `qwen_syn30v15_fixed` 的 `if-005` 归档。 [上游 Seed Interface](https://github.com/simular-ai/Agent-S/tree/fa8a86a866b85e6a98f15376382a98dcc22d3140/osworld_setup/s4/seeds/combined) · [上游许可证](https://github.com/simular-ai/Agent-S/blob/fa8a86a866b85e6a98f15376382a98dcc22d3140/LICENSE) · [if-005 归档](https://huggingface.co/datasets/TobyYang7/shadow-interface-evolution-trajectories/tree/main)
+`shadow_interface/` 沿用 Simular AI 的 Agent-S 初始种子，按 Apache License 2.0 发布。来源是提交 `fa8a86a866b85e6a98f15376382a98dcc22d3140` 的 `osworld_setup/s4/seeds/combined/`。本目录适配了 CLI 入口、Windows GUI 和可访问性实现、视觉定位端点及 Playwright 浏览器接口，保留上游的 OOXML 读取实现。`pdf` 和 `docs` 的公开接口参考 `qwen_syn30v15_fixed` 的 `if-005` 归档。 [上游 Seed Interface](https://github.com/simular-ai/Agent-S/tree/fa8a86a866b85e6a98f15376382a98dcc22d3140/osworld_setup/s4/seeds/combined) · [上游许可证](https://github.com/simular-ai/Agent-S/blob/fa8a86a866b85e6a98f15376382a98dcc22d3140/LICENSE) · [if-005 归档](https://huggingface.co/datasets/TobyYang7/shadow-interface-evolution-trajectories/tree/main)
 
 ## 安装时获取的组件
 
@@ -12,3 +12,5 @@
 - **pypdfium2**，Python 绑定和预构建 PDFium，由 `pip` 安装。相关许可随发行包提供。 [pypdfium2 许可说明](https://pypi.org/project/pypdfium2/#licensing)
 
 Python 依赖的许可信息随各自的发行包安装。
+
+- **Playwright Python `1.66.0`**，Microsoft，Apache License 2.0。安装脚本通过 Playwright 安装匹配的 Chromium。 [Playwright Python 发布记录](https://pypi.org/project/playwright/1.66.0/)

@@ -142,6 +142,7 @@ def install_python():
         "import requests, httpx, yaml, tomli, dotenv, pandas, numpy, scipy, bs4, lxml, pydantic, tyro"
     )
     subprocess.run([str(python), "-c", preflight], check=True)
+    subprocess.run([str(python), "-m", "playwright", "install", "chromium"], check=True)
 
 
 def install(skip_local_model, cache_dir):
