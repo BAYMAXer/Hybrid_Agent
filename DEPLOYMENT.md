@@ -1,174 +1,159 @@
-# Agent S4 在 Windows 上的部署与验收
+# 在另一台 Windows 电脑部署 S4 Hybrid 并验证 Qwen3.8 27B
 
-这份指南供另一台 Windows 电脑上的执行 Agent 使用。默认部署目标是通过本地任务 API 驱动 Playwright Chromium，并用 OpenAI Responses API 上的 GPT-6 Luna 执行任务。
+## 交给目标机 Agent 的任务
 
-## 交给执行 Agent 的指令
+> 请在本机部署 `BAYMAXer/Hybrid_Agent` 的 `hybrid` 分支，按本文从环境检查执行到验收报告。使用现有 Qwen3.8 27B 网关，跳过本地模型下载。先做离线测试，再确认实际模型 ID，最后用合成任务验证真实模型。保护已有的 `.env`、接口演进历史、浏览器 Profile 和用户文件。缺少地址、模型 ID 或凭据时先完成离线部分，明确记录阻塞项。不要猜地址、打印密钥或悄悄改用其他模型。不要把固定响应的测试结果计入模型成绩。
 
-> 在这台 Windows 电脑解压交接包或克隆项目。进入包含 `bootstrap.py` 和 `.env.example` 的项目根目录，按本指南检查环境、安装运行时、配置模型并启动本地任务 API。真实密钥由我在这台电脑上填写。先检查 `GET /health`，再执行 Playwright 验收的三个用例。回报模型配置、每项验收的结果和本地运行记录。遇到凭据或额度问题，完成可以独立执行的安装检查，并报告具体错误码和待验收的用例。
+本次改动在 `5c3720f` 上实施。普通任务使用一个 Prime 对话和持久 Python 内核，可在文件、文档、浏览器、Python、CLI、GUI、Windows UI Automation 之间切换。API 和命令行共享串行服务。Chrome 在首次浏览器调用时按需启动，每项任务使用新窗口，结束时关闭任务页，保留专用配置和进程。登录等待与浏览器恢复由运行时处理。
 
-## 1. 准备目标电脑
+[实现边界、目录与回退](HYBRID.md) · [2B 测试记录和已知失败](HYBRID_RESULTS.md) · [Qwen 配置模板](.env.qwen.example)
 
-1. 使用 Windows x64 和 64 位 CPython 3.12。通过普通用户的交互式 PowerShell 运行。GUI 和无障碍树任务需要在已解锁的 Windows 桌面上执行。
-2. 由 `bootstrap.py` 安装 Playwright Chromium。浏览器任务启动独立实例。
-3. 准备可访问安装包和 Python 依赖源的网络。使用云端模型时，目标电脑也需要能连到所选模型端点。Python 安装管理器可用 `py install 3.12` 安装指定版本。 [Python Windows 安装说明](https://docs.python.org/3/using/windows.html#installing-runtimes)
+**此次重点验收跨工具任务。** 本机 2B 版本在六个纯网页样本中全部通过，四次自然语言跨工具尝试均超时。27B 验证要独立核对文件内容、原网页复用和桌面查询。不要用模型自报完成或 `completed` 代替验收。
 
-解压 `s4-task-agent-windows-handoff.zip` 到新的工作目录，打开 PowerShell，进入解压得到的 `s4-task-agent-windows` 目录。也可以从 GitHub 克隆源码并进入仓库根目录。交接包包含公开配置模板。目标电脑按需生成 `.env`、`.venv/`、`.runtime/` 和 `runs/`。
+## 1. 取得源码并检查 Windows
+
+使用 Windows x64、64 位 CPython 3.12、Git for Windows 和本机 Google Chrome。以交互式普通用户运行 PowerShell，保持桌面解锁。桌面测试会临时打开测试应用并切换焦点。不要在使用者正在编辑文档的桌面上跑自动化。
+
+在新的工作目录克隆，保留历史供 `5c3720f` 基线对照使用。
 
 ```powershell
-Get-Item -LiteralPath .\bootstrap.py, .\.env.example, .\DEPLOYMENT.md
-py -3.12 -c "import platform, struct, sys; print(platform.python_implementation(), sys.version.split()[0], platform.machine(), struct.calcsize('P') * 8)"
+git clone --branch hybrid --single-branch https://github.com/BAYMAXer/Hybrid_Agent.git S4-Hybrid
+Set-Location -LiteralPath .\S4-Hybrid
+git branch --show-current
+git rev-parse HEAD
+git status --short
 ```
 
-确认输出为 CPython 3.12.x，架构为 AMD64 或 x86_64，指针位数为 64。如果没有 `py`，用实际安装的 64 位 CPython 3.12 的 `python.exe` 执行同一个版本检查，并在后续安装命令中用该解释器替换 `py -3.12`。
+也可解压本次提供的源代码 ZIP，进入包含 `bootstrap.py` 的目录。ZIP 不含 Git 历史，可执行当前版本验收。即便使用 ZIP，工具版本库仍需要本机能执行 `git`。不要把本机的 `.venv`、`.runtime`、Chrome Profile、日志或凭据复制到目标机。
 
-## 2. 安装运行环境
+```powershell
+Get-Item -LiteralPath .\bootstrap.py, .\.env.qwen.example, .\examples\hybrid_dev.py
+git --version
+py -3.12 -c "import platform,struct,sys; print(platform.python_implementation(),sys.version,platform.machine(),struct.calcsize('P')*8)"
+```
 
-使用 GPT-6 Luna 或已有模型 API 时，执行云端模式安装。
+若没有 `py`，使用已验证的 64 位 CPython 3.12 的 `python.exe` 替换后续 `py -3.12`。安装和模型推理是两条网络路径，分别确认目标机能访问依赖源、Prime 安装包、Playwright 浏览器资源以及获授权的模型网关。
+
+## 2. 安装并进行离线验收
+
+以下命令均在项目根目录执行。不同 PowerShell 窗口需各自定义 `$py`。
 
 ```powershell
 py -3.12 bootstrap.py --skip-local-model
+if ($LASTEXITCODE -ne 0) { throw "bootstrap failed" }
+$py = ".\.venv\Scripts\python.exe"
+& $py -m pip check
+& .\.runtime\prime-agent\prime-agent.exe --version
+& $py -X utf8 -m shadow_interface capabilities --summary
+& $py -X utf8 -m examples.hybrid_unit
+& $py -X utf8 examples\hybrid_gateway_smoke.py
+& $py -X utf8 -m examples.browser_helpers_smoke
+& $py -X utf8 examples\hybrid_smoke.py
+& $py -X utf8 examples\hybrid_order_smoke.py
 ```
 
-如果 `python.exe` 已经通过上一步的版本检查，也可以执行 `python.exe bootstrap.py --skip-local-model`。安装脚本会建立项目自己的虚拟环境，安装 Python 依赖，并下载和校验固定版本的 Prime Agent。安装结束后检查这三个入口。
+- 安装会准备 Python 环境、Prime Agent 0.10.5 和评测用 Chromium。不会下载 Qwen 权重或启动 llama.cpp。普通 Hybrid 任务默认使用已安装的本机 Chrome。
+- 检查每个命令的退出码。`hybrid_gateway_smoke.py` 用本机临时网关验证 Bearer、流式工具调用、工具结果回传和参数，不接触真实 27B。`hybrid_smoke.py` 检查跨工具会话、登录暂停和超时。`hybrid_order_smoke.py` 核验合成订单、ZIP、原页、桌面回读和重复提交拦截。
+- 若需进一步复核，执行 `examples\hybrid_cli_smoke.py`、`examples\hybrid_recovery_smoke.py` 和 `examples\hybrid_compat_smoke.py`。最后一项会复制已有接口库到隔离目录，请在原服务空闲时运行。
+
+## 3. 配置 Qwen3.8 27B 网关
+
+本项目已保留两种传输协议。默认按目标网关提供 OpenAI 兼容 Chat Completions 来部署。若实际网关协议不同，请先确认接口契约。这里的「Qwen3.8 27B」是部署目标名称，**不能据此推断网关的精确模型 ID、上下文上限或视觉支持**。
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip check
-.\.runtime\prime-agent\prime-agent.exe --version
-.\.venv\Scripts\python.exe -X utf8 -m shadow_interface capabilities
-```
-
-Prime Agent 应显示 `0.10.5`。能力清单应包含 `playwright_pages`、`playwright_observe`、`playwright_actions` 等浏览器模块和本地文件工具。已有安装可重新运行安装命令，更新依赖和浏览器版本。
-
-## 3. 配置模型地址与密钥
-
-从模板创建目标电脑自己的配置。如果已有 `.env`，打开它并按所选模型修改对应字段。
-
-```powershell
-if (-not (Test-Path -LiteralPath '.env')) {
-    Copy-Item -LiteralPath '.env.example' -Destination '.env'
+if (-not (Test-Path -LiteralPath .\.env)) {
+    Copy-Item -LiteralPath .\.env.qwen.example -Destination .\.env
 }
+Get-ChildItem Env: | Where-Object Name -like 'S4_MODEL_*' | Select-Object Name
 ```
 
-用本地文本编辑器打开 `.env` 并填写以下配置。
+请由操作者在目标机本地填写 `.env` 或配置当前进程环境变量。已有 `.env` 时保留其他配置，只处理下表列出的项。进程环境变量优先于文件。不要把真实密钥放入聊天、提交、启动参数或报告。
 
-| 配置变量 | 填写内容 |
+| 变量 | 填法 |
 | --- | --- |
-| `S4_MODEL_PROVIDER` | `openai` 走 Responses API，`compatible` 走兼容的 Chat Completions API |
-| `S4_MODEL_BASE_URL` | 模型服务根地址，例如 `https://api.openai.com/v1`。具体请求路径由客户端添加 |
-| `S4_MODEL_ID` | 服务支持的模型 ID，例如 `gpt-6-luna` |
-| `S4_MODEL_API_KEY_ENV` | 保存密钥的变量名。可填写 `OPENAI_API_KEY` 或 `S4_MODEL_API_KEY`，分别对应所选服务 |
-| `OPENAI_API_KEY`、`S4_MODEL_API_KEY` | 由操作者在目标电脑填写的实际密钥 |
+| `S4_MODEL_PROVIDER` | 兼容 Chat Completions 时填 `compatible`。只在网关确实提供 Responses API 时选择 `openai`。 |
+| `S4_MODEL_BASE_URL` | 填网关给出的 API 根地址，含其真实路径前缀，例如 `https://gateway.example.invalid/v1`。示例地址不可用。不要附加 `/chat/completions`、`/responses`、查询参数或密钥。 |
+| `S4_MODEL_ID` | 填网关指定的 Qwen3.8 27B 部署 ID 或别名，保留大小写、斜杠和版本后缀。可向网关管理员确认，或使用该服务已授权的模型清单。 |
+| `S4_MODEL_API_KEY_ENV` | 填存放密钥的变量名，建议 `S4_MODEL_API_KEY`。不要在这里填密钥本身。 |
+| `S4_MODEL_API_KEY` | 填本机专用密钥，或通过同名环境变量提供。只有确认网关允许匿名调用时才同时清空此项和上一项。 |
 
-每项配置按「命令行参数 → 当前进程环境变量 → 项目根目录 `.env` → 应用默认值」取值。仍支持 `--provider`、`--base-url`、`--model` 和 `--api-key-env`。切换现有配置的 provider 时，一起检查地址、模型和密钥变量名。修改配置后重新启动任务 API 服务。
+兼容接口请求会发到 `<BASE_URL>/chat/completions`。网关需要支持流式响应、`tools`、流式 `tool_calls`、`tool_call_id` 与工具结果回传，并接受 `max_tokens`。需要截图理解或视觉定位时另测图像输入。如果网关只提供文本能力，先测试结构化浏览器、文件和 AX；不要据此报告视觉验收通过。
 
-操作者将密钥粘贴到目标电脑的本地编辑器或在本地设置环境变量。交接报告只记录服务类型、模型 ID、错误码和验收结果。密钥和包含敏感内容的原始日志留在目标机。
+### 推理参数和入口
 
-### 方案 A 使用官方 GPT-6 Luna
-
-保留交接模板的官方配置，填入 `OPENAI_API_KEY`。官方 Responses 端点会默认使用这个变量名。模型支持函数调用和图像输入，账户需具备对应 API 访问权限和可用额度。 [GPT-6 Luna 官方文档](https://developers.openai.com/api/docs/models/gpt-6-luna) · [OpenAI API Key 管理](https://platform.openai.com/api-keys)
-
-```dotenv
-S4_MODEL_PROVIDER=openai
-S4_MODEL_BASE_URL=https://api.openai.com/v1
-S4_MODEL_ID=gpt-6-luna
-S4_MODEL_API_KEY_ENV=
-OPENAI_API_KEY=
-```
-
-### 方案 B 使用已有的兼容模型服务
-
-把下面的示例地址和模型 ID 换成服务方提供的值。用于视觉任务的模型应支持图像输入和工具调用。服务需要认证时，指定自己的密钥变量。公开模板保留空值。
-
-```dotenv
-S4_MODEL_PROVIDER=compatible
-S4_MODEL_BASE_URL=https://example.com/v1
-S4_MODEL_ID=your-vision-model
-S4_MODEL_API_KEY_ENV=S4_MODEL_API_KEY
-S4_MODEL_API_KEY=
-```
-
-若兼容服务允许免密钥访问，把 `S4_MODEL_API_KEY_ENV` 留空。自定义 Responses API 端点可用 `S4_MODEL_PROVIDER=openai`，并显式指定其专用密钥变量名。
-
-### 可选 使用本地 Qwen
-
-运行 `py -3.12 bootstrap.py` 安装本地推理服务和模型权重，再使用以下配置。默认本地服务由任务运行器启动。浏览器验收仍走同一个本地任务 API。
-
-```dotenv
-S4_MODEL_PROVIDER=compatible
-S4_MODEL_BASE_URL=http://127.0.0.1:18765/v1
-S4_MODEL_ID=qwen3.5-2b
-S4_MODEL_API_KEY_ENV=
-```
-
-## 4. 启动本地任务 API
-
-在第一个 PowerShell 窗口保持服务运行。模型配置来自上一步。任务入口默认绑定本机 `127.0.0.1:8765`，其中一个桌面任务结束后即可提交下一项。
-
-```powershell
-.\.venv\Scripts\python.exe -X utf8 -m s4_task_agent.api
-```
-
-在第二个 PowerShell 窗口进入同一个项目根目录，检查服务状态。健康检查通过表示任务入口已启动，模型授权和能力仍需用真实任务验收。
-
-```powershell
-Invoke-RestMethod -Uri 'http://127.0.0.1:8765/health'
-```
-
-预期返回 `status = ok`，空闲时 `busy = False`。端口 8765 已占用时，启动服务加上 `--port 8766`，并把下面各命令中的端口一并改为 8766。
-
-## 5. 验收浏览器操作
-
-在第二个窗口运行验收脚本。脚本提供本机合成页面，经 `POST /tasks` 执行浏览器任务。
-
-```powershell
-.\.venv\Scripts\python.exe -X utf8 -m examples.browser_api_smoke
-```
-
-成功时输出 `PASS read-page`、`PASS new-page` 和 `PASS dynamic-page`。用 `--case` 选择单项，用 `--api-port` 指定服务端口。任务内核用 `await playwright_pages.list_pages()` 获取页面 ID，通过 Playwright 工具观察和操作。任务描述可直接给出目标 URL。
-
-用以下命令单独检查 Playwright 工具和本地文件链路。
-
-```powershell
-.\.venv\Scripts\python.exe -X utf8 -m examples.browser_helpers_smoke
-```
-
-## 6. 提交自己的任务并查看记录
-
-`POST /tasks` 接受 UTF-8 JSON。下面用一个简单文本任务检查 API 调用方式，可把 `task` 改成自己的任务。
-
-```powershell
-$body = @{ task = '请回复 S4-API-OK。' } | ConvertTo-Json -Compress
-$response = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/tasks' -Method Post `
-    -ContentType 'application/json; charset=utf-8' `
-    -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 500
-$response.result | Select-Object status, reply, elapsed_seconds, tool_calls
-$response.artifacts
-```
-
-响应的 `result` 提供任务状态。`completed` 表示执行循环正常结束。浏览器是否真的完成动作，按第 5 步的独立验收判断。
-
-响应的 `run_dir` 和 `artifacts` 指向这次运行的文件。首选看 `result.json`，需要复盘工具调用时看 `trajectory.jsonl`。启动失败时看 API 响应的 `artifacts.runner_log`，或本次运行的 `prime-stderr.log`。记录默认放在项目的 `runs/`。结束后回到服务窗口按 Ctrl+C，等待正在执行的任务收尾。
-
-在浏览器打开 [任务日志查看器](http://127.0.0.1:8765/logs)。当前任务会更新执行阶段和轨迹，历史任务可切换回看。展开模型消息查看前序对话、工具输出和当前回复，展开工具调用查看参数与结果。轨迹中的图片和任务保存的截图都可以查看，启动错误和标准错误可在诊断页检查。若服务启用了 `--token-env`，按界面提示输入本地 API Token。
-
-只回看已有日志时，运行 `\.\.venv\Scripts\python.exe -m s4_task_agent.api --logs-only --port 8766` 并打开 [只读日志查看器](http://127.0.0.1:8766/logs)。自定义任务目录用同一个 `--run-root`。旧任务显示已有记录，新任务还会保存运行阶段、实际系统提示和模型设置，便于按步骤还原上下文。
-
-使用手动 Meta Agent 与 Excel 评测时，另外准备 Git for Windows，确保 PowerShell 能调用 `git`。启动任务 API 后从日志页进入「接口演进」，下载任务模板并按流程操作。迁移演进历史时，保留 `.runtime/evolution/` 以及对应的 `runs/`。 [操作说明](README.md#手动接口演进)
-
-## 7. 故障排查与交接记录
-
-| 现象 | 排查方式 |
+| 入口 | 模型来源与用途 |
 | --- | --- |
-| `py` 找不到或解释器版本错误 | 用已安装的 64 位 CPython 3.12 可执行文件重复版本检查，再运行安装脚本 |
-| 服务拒绝启动并提示缺少密钥 | 核对所选服务、密钥变量名以及 `.env` 是否位于项目根目录。如果真实密钥还没在目标机设置，报告「凭据待补，真实模型验收未执行」 |
-| `GET /health` 无法连接 | 检查服务窗口和端口，确保从同一台电脑使用 `127.0.0.1` 调用 |
-| 本地任务 API 返回 `409` | 当前有任务执行。等 `busy` 恢复为假再提交 |
-| HTTP `502` 或任务 `failed` | 先根据 `runner_log` 或 `prime-stderr.log` 判断是本地启动失败还是模型服务拒绝了请求 |
-| 模型服务返回 `401`、`403` 或模型不可用 | 由操作者核对密钥所属服务、项目访问权限、API 根地址和模型 ID |
-| OpenAI 返回 `429 credit_balance_exhausted` | 账户预付额度已用完。报告额度阻塞，等操作者处理账单或更换有额度的授权密钥后重跑 |
-| Playwright 浏览器未安装 | 运行 `py -3.12 bootstrap.py --skip-local-model` 安装匹配的 Chromium |
-| 浏览器脚本显示 `FAIL` | 记录失败用例名、错误码和本地运行记录。HTTP 响应正常时仍按实际浏览器状态判定 |
+| `examples\hybrid_dev.py --configured --serve` | 本轮推荐。加载显式网关配置并锁定工作区接口。默认端口 8876。 |
+| `examples\hybrid_dev.py --serve` | 保留原 2B 本地对照，端口 18765，需已安装本地模型。**目标机调用 27B 时务必加 `--configured`。** |
+| `python -m s4_task_agent.api` | 通用 API，读取环境和 `.env`，默认端口 8765，尊重原有演进库启用版本。支持显式 `--provider`、`--base-url`、`--model`、`--api-key-env` 以及推理参数。 |
+| `.env.example` | 保留既有 Responses API 模板。通过 `--provider openai` 使用原接口。 |
 
-额度、组织限额和暂时性限流均可能产生 HTTP 429。按服务返回的具体错误码处理。 [OpenAI 用量和额度排查](https://help.openai.com/en/articles/6614457-troubleshooting-api-usage-and-spend-limits)
+为了与 2B 对照保持一致，`--configured` 验证入口固定上下文 24576、最大输出 2048、Prime 的 `thinking=off`、任务执行预算 120 秒。这是客户端请求配置，服务端真实模型版本、采样、上下文和思考策略需要由网关确认。网关容量不足时，可在通用 API 单独实验其他参数，另行记录，避免混入固定条件对照。
 
-验收报告记录安装检查、provider 和模型 ID、`/health` 结果、`read-page`、`new-page` 和 `dynamic-page` 各自的通过或阻塞原因，以及可在目标电脑复查的 `run_dir` 或相对路径。需要继续交接时使用源码包和公开模板，本机凭据及执行产物留在本机。
+## 4. 预检和启动服务
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+& $py -X utf8 examples\hybrid_dev.py --configured
+if ($LASTEXITCODE -ne 0) { throw "Check gateway settings before starting S4" }
+& $py -X utf8 examples\hybrid_dev.py --configured --serve --port 8876
+```
+
+第一条 Python 命令只检查配置、导出接口并比对 Python 源码，不向网关发请求。确认打印的 provider、模型 ID、推理参数和 `Pinned` 提交符合预期。不同电脑首次创建的 seed 提交哈希可能不同，以本机比对通过的导出内容和实际运行记录为准。第二条命令保持前台运行。
+
+- 工具版本在 `.runtime/hybrid-validation/stores/<摘要>`，任务与专用 Chrome 配置在 `.runtime/hybrid-validation/configured/`。原 `.runtime/evolution-playwright` 不切换版本。
+- 内网应用可在启动命令后增加 `--login-host 实际登录主机名 --login-timeout 300`。首次访问请在专用任务窗口人工登录。确认账号后再执行真实业务。身份核验配置见 [登录和异常处理](HYBRID.md#登录和异常处理)。
+- S4 仅监听回环地址。如需给本机任务 API 加鉴权，可在服务和客户端进程中分别设置 `S4_TASK_API_TOKEN`，启动服务加 `--token-env S4_TASK_API_TOKEN`。这是本机任务令牌，与模型网关密钥分开使用。
+
+## 5. 验收真实模型
+
+另开 PowerShell，回到项目根目录。先检查服务连通性，再发送只含合成数据的模型任务。工具调用可能把提示词、测试页内容、文件路径、前台标题或图像发送给配置的模型服务。请使用已授权的网关和无敏感信息的测试桌面。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+$base = "http://127.0.0.1:8876"
+Invoke-RestMethod -Uri "$base/health"
+$headers = @{}
+if ($env:S4_TASK_API_TOKEN) { $headers.Authorization = "Bearer $env:S4_TASK_API_TOKEN" }
+$body = @{task='Use the files helper to write the text S4-API-OK to check.txt in the task folder, read it back and report it.'} | ConvertTo-Json -Compress
+$r = Invoke-RestMethod -Uri "$base/tasks" -Method Post -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 600
+$r.result | Select-Object status, provider, model, interface_commit, tool_calls, tool_errors, elapsed_seconds
+$r.run_dir
+if ($r.result.status -ne 'completed' -or $r.result.tool_calls -lt 1) { throw 'Model or tool call failed' }
+if ((Get-Content -LiteralPath (Join-Path $r.run_dir 'check.txt') -Raw -Encoding UTF8).Trim() -ne 'S4-API-OK') { throw 'Wrong file content' }
+& $py -X utf8 -m examples.browser_api_smoke --api-port 8876 --timeout 600
+```
+
+`GET /health` 只说明本地服务状态。检查第一项真实任务的 `model` 与所要求的部署 ID 完全相符，`interface_commit` 与预检的 `Pinned` 一致。检查 `check.txt` 是实际文件，并确认没有浏览器任务窗口。接着核对网页读取、详情新标签和表单三项。可在 [本机任务日志](http://127.0.0.1:8876/logs) 查看进度。
+
+CLI 同样支持 `.\.venv\Scripts\python.exe -m s4_task_agent --port 8876 --task "任务内容"`。若有本地鉴权，附加 `--token-env S4_TASK_API_TOKEN`。先确认 8876 服务正在运行，避免 CLI 自动启动另一套默认配置。
+
+### 跨工具任务与可复测的网页对照
+
+结束上面的任务后，用 Ctrl+C 关闭开发服务。下面的脚本各自启动临时 S4 服务，在独立目录中执行，模型仍由 `--configured` 选择。每项会消耗真实模型额度，按顺序执行。先看自然语言任务，再单列带提示的结果。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+& $py -X utf8 examples\hybrid_model_smoke.py --configured
+& $py -X utf8 examples\hybrid_model_smoke.py --configured --guided
+$label = "qwen27-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
+& $py -X utf8 examples\browser_first_step.py --configured --label $label --rounds 2
+& $py -X utf8 examples\hybrid_report.py $label
+```
+
+- `hybrid_model_smoke.py` 检查纯文件和 Files → Browser → Files → 原网页 → GUI。核对 `outcome_verified` 与 `success`。后者还要求零工具错误。记录失败位置及实际产物。脚本正常退出也可能含失败样本。
+- `browser_first_step.py` 每类先预热一次，再按 `--rounds` 运行。两轮共 9 次任务，正式样本 6 个。检查摘要、每个 `results.jsonl`、`browser-events.jsonl` 和必要的 `trajectory.jsonl`。网页总分以实际内容、两页共存和提交次数为据。
+- 需要严格回归时，在同一台机器同一网关执行 `& $py examples\browser_first_step.py --configured --baseline --label "$label-base" --rounds 2`，然后执行 `& $py examples\hybrid_report.py "$label-base" $label`。对照需要 Git 历史中的 `5c3720f`。原始提交的持久浏览器配置位于专用归档目录，跨次比较请记录冷启动和登录条件。不要直接用另一台机器的 2B 耗时推断代码改动收益。
+
+## 6. 排障和交接
+
+| 现象 | 处理 |
+| --- | --- |
+| 启动行显示 `qwen3.5-2b` 或进入本地模型启动 | 检查 `--configured`、当前进程的旧环境变量、服务端口和实际 `input.json`。修改配置后重启服务。 |
+| 模型服务 401、403 或 404 | 核对鉴权变量名、部署访问权限、网关根地址、协议和模型 ID。不要回显完整请求头。 |
+| 400、422 或生成文本但没有工具调用 | 核对流式 Chat Completions 工具参数、模型工具调用能力、`max_tokens` 和上下文限制。文本探测成功不足以确认工具协议可用。 |
+| 429、超时、证书或网络故障 | 检查配额、服务负载、目标机网关连通性和企业证书链。保留原始失败样本。 |
+| S4 409、`waiting_login`、`needs_review` | 服务正在执行另一任务、等待原窗口登录或需要人工核对业务结果。提交状态未知时先查记录。 |
+| 找不到 Chrome 或 Profile 被锁定 | 检查本机 Chrome、交互桌面和专用配置占用。预装的 Chromium 可用于原受控评测。 |
+
+交接报告列出源码提交、Python/Prime/Chrome 版本、接口摘要、实际 provider 和模型 ID、参数、各项通过数、首次有效操作耗时中位数、总耗时、工具错误、失败原因及可复核的本地运行目录。区分固定响应测试、自然语言真实模型任务和带提示任务。不要附带密钥、Cookie、内部页面截图或整份原始日志。

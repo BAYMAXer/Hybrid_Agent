@@ -214,6 +214,8 @@ class RunLogs:
         status = (result.get("status") or api_result.get("status") or ("running" if active else None)
                   or (state.get("status") if state.get("status") != "running" else "interrupted") or "incomplete")
         phase = state.get("phase") or ("setup" if active else None)
+        if active and (_read_json(request_dir, "browser-state.json") or {}).get("waiting_since"):
+            phase = "waiting_login"
         input_task = state.get("task") or context.get("task")
         if not input_task and is_api:
             task_file = _read_text(request_dir, "task.txt")

@@ -25,7 +25,7 @@ def _profile_lock(path):
         try:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as exc:
-            raise RuntimeError("The task browser profile is in use. Close the other browser task or login window.") from exc
+            raise RuntimeError("The profile is in use. Sign in in the current task window, or stop the service before offline setup.") from exc
         try:
             yield
         finally:

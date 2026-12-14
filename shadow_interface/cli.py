@@ -52,6 +52,10 @@ def _signature(fn):
 
 def cmd_capabilities(args):
     """List every public helper with signature + first-line docstring."""
+    if getattr(args, "summary", False):
+        from .catalog import summary
+        print(json.dumps(summary(), ensure_ascii=False))
+        return
     modules = _discover_modules()
     available_only = getattr(args, "available_only", False)
     if args.module:
@@ -63,7 +67,7 @@ def cmd_capabilities(args):
     for mod_name in modules:
         if args.profile == "browser" and mod_name in {"gui", "atree"}:
             continue
-        if args.profile == "desktop" and mod_name.startswith("playwright_"):
+        if args.profile == "desktop" and (mod_name == "browser" or mod_name.startswith("playwright_")):
             continue
         try:
             mod = importlib.import_module(
@@ -176,6 +180,7 @@ def main():
         help="List all helpers with signatures + 1-line docs",
     )
     cap_p.add_argument("--module", help="List only one helper module")
+    cap_p.add_argument("--summary", action="store_true", help="Summarize all available categories")
     cap_p.add_argument("--available-only", action="store_true", help="List helpers with available backends")
     cap_p.add_argument("--profile", choices=("browser", "desktop"), help="List tools for the task mode")
     doc_p = sub.add_parser("doc", help="Show full docstring of one helper")

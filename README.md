@@ -1,8 +1,8 @@
 # Agent S4 Task Agent for Windows
 
-在 Windows 上通过 Playwright 运行浏览器任务并处理本地文件，保留 S4 的 `shadow_interface` 工具发现和 Prime Agent 的持久 Python 内核。这个目录可以作为独立 GitHub 仓库的根目录，包含运行器、接口工具库和安装脚本。
+S4 在一个 Prime 对话和持久 Python 内核中按步骤选用浏览器、文件、文档、Python、桌面 GUI 和 Windows UI Automation。CLI 与 HTTP API 共用一个串行服务。见 [Hybrid 实施与验证](HYBRID.md) 和 [本地评测记录](HYBRID_RESULTS.md)。
 
-在另一台电脑部署时，把 [部署指南](DEPLOYMENT.md) 交给该电脑上的 Agent。用 [`.env.example`](.env.example) 创建本地模型配置。
+**另一台 Windows 电脑验证 Qwen3.8 27B**　请直接将 [部署指南](DEPLOYMENT.md) 交给该机 Agent。使用 [`.env.qwen.example`](.env.qwen.example) 和网关实际部署 ID，执行 `py -3.12 bootstrap.py --skip-local-model`。配置后通过 `.\.venv\Scripts\python.exe examples\hybrid_dev.py --configured --serve` 启动隔离服务。省略 `--configured` 会使用本地 2B 对照配置。原有 Responses API 配置见 [`.env.example`](.env.example)。
 
 ## 安装
 
@@ -12,7 +12,7 @@
 py -3.12 bootstrap.py
 ```
 
-如果没有 `py` 启动器，可以直接用 Python 3.12 的 `python.exe` 执行 `bootstrap.py`。已下载的安装包可以通过 `--cache-dir` 指向其所在目录，安装脚本会校验文件。模型默认用 `llama.cpp` 在 `127.0.0.1:18765` 上运行 `qwen3.5-2b`，推理在本机进行。浏览器任务默认无头运行。桌面任务需保持桌面解锁，并让目标窗口位于前台。
+如果没有 `py` 启动器，可以直接用 Python 3.12 的 `python.exe` 执行 `bootstrap.py`。已下载的安装包可用 `--cache-dir` 指定目录。模型默认用 `llama.cpp` 在 `127.0.0.1:18765` 上运行 `qwen3.5-2b`。普通网页操作默认使用已安装的本机 Chrome。没有 Chrome 时可在启动服务时显式选 `--browser-channel chromium`。请在解锁的交互式桌面运行。
 
 ## 运行自己的任务
 
@@ -25,10 +25,13 @@ py -3.12 bootstrap.py
 
 ### 接口工具库
 
-Task Agent 为每次浏览器任务启动独立 Playwright 上下文。Prime 的持久 Python 内核通过命名管道连接。用 `--headed` 显示浏览器，`--touch` 启用触摸，或用 `--mode desktop` 运行桌面任务。
+普通任务从实际启用的接口版本发现全部可用类别。`--mode` 仅用于兼容旧命令，不再筛选工具。第一次调用浏览器工具时，服务用 Playwright 在专用 Chrome 中新建任务窗口，在同一任务内复用。结束时关闭任务标签和弹窗，保留专用 Profile。只使用文件或桌面工具无需启动 Chrome。
+
+CLI 默认连接 `127.0.0.1:8765`。端口空闲时会自动启动有鉴权的本机服务，再次调用会复用它。`python -m s4_task_agent --stop-service` 可以停止空闲的 CLI 自启服务。手动启动的 API 用 Ctrl+C 停止。服务配置和模型参数不匹配时会拒绝请求，退出旧服务后再切换。任务提交后关闭客户端不会撤销任务，重试前请查日志。
 
 | 模块 | 能力 |
 | --- | --- |
+| `browser` | 导航并观察、读链接、新标签页、填表和点击。仅在所选版本包含该模块时提供。 |
 | `playwright_pages` | 标签页管理、导航、历史记录和视口。 |
 | `playwright_observe` | 页面快照、正文、HTML、截图和 iframe。 |
 | `playwright_locators` | 元素属性、状态、匹配结果、局部快照和条件等待。 |
@@ -41,7 +44,7 @@ Task Agent 为每次浏览器任务启动独立 Playwright 上下文。Prime 的
 | `gui`、`atree` | 桌面截图、操作和 Windows UI Automation。 |
 
 ```powershell
-.\.venv\Scripts\python.exe -m shadow_interface capabilities --profile browser --available-only
+.\.venv\Scripts\python.exe -m shadow_interface capabilities --summary
 .\.venv\Scripts\python.exe -m shadow_interface doc playwright_actions.fill
 ```
 
@@ -63,18 +66,18 @@ print(await playwright_observe.snapshot(page))
 .\.venv\Scripts\python.exe -m examples.browser_helpers_smoke
 ```
 
-### 在后台复用 W3 登录态
+### 复用 W3 登录态
 
-先在专用浏览器中手动登录。看到 eMeeting 主页后，在终端按 Enter。命令会正常关闭浏览器，把配置保存在本机忽略目录 `.runtime/browser-profile`。
+首次访问或登录过期时，在原任务窗口手动登录。也可以在服务停止后执行下列第一条命令预登录，看到应用主页后在终端按 Enter。第二条命令启动服务。
 
 ```powershell
 .\.venv\Scripts\python.exe -m s4_task_agent.browser_auth login --url "https://w3.huawei.com/emeeting/#/"
-.\.venv\Scripts\python.exe -m s4_task_agent.api --browser-profile --timeout 1200 --context-window 98304 --max-output-tokens 8192
+.\.venv\Scripts\python.exe -m s4_task_agent.api --browser-channel chrome --login-timeout 300 --context-window 24576 --max-output-tokens 2048
 ```
 
-任务服务用 `--browser-profile` 时会通过 Playwright 重开同一个专用配置目录，默认仍在无头模式运行。单次 CLI 任务也可以加这个参数。一个配置同时供一个浏览器进程使用，刷新登录前先结束正在执行的任务。若登录时指定了 `--browser-channel`，任务服务也使用同一个值。
+默认目录为 `.runtime/browser-profile`。预登录与服务使用同一浏览器通道。若旧目录使用其他通道，保留它，另选 `--profile-dir` 并在新窗口登录。禁止指向日常浏览器配置。站点 Cookie 和本地存储会跨任务共享，窗口分离不提供账号隔离。原有受控评测始终使用独立临时上下文。
 
-持续停在 `login.huawei.com` 登录页时，任务会显示「需要登录」。企业 SSO 到期或依赖关闭浏览器就丢失的会话数据时，重新运行手动登录命令。其他站点的登录主机可通过重复传入 `--login-host HOST` 添加。
+停留在 `login.huawei.com` 或 `--login-host HOST` 指定的登录主机超过 3 秒后，任务显示等待登录。返回目标应用并通过核验后，原任务继续。等待时间有独立预算，登录超时或写入后浏览器断开时请先核对业务结果。详见 [账号核验配置](HYBRID.md)。
 
 ### 使用已有模型服务
 

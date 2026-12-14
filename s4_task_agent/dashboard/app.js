@@ -14,6 +14,7 @@ const statusText = {
   running: '运行中', starting: '启动中', queued: '等待运行', preparing: '准备中',
   completed: '运行结束', verified: '结果已校验', succeeded: '运行结束', failed: '失败',
   error: '失败', timed_out: '已超时', timeout: '已超时', interrupted: '已中断', login_required: '需要登录',
+  login_timeout: '等待登录超时', needs_review: '需要人工核验', browser_failed: '浏览器故障',
   cancelled: '已取消', aborted: '已中止', incomplete: '日志未完成', unknown: '状态未知',
 };
 const stopText = {
@@ -21,7 +22,7 @@ const stopText = {
   length: '达到长度限制', error: '执行出错', aborted: '已中止',
   content_filter: '内容过滤', max_tokens: '达到输出限制',
 };
-const phaseText = { setup: '准备工具', model_start: '启动模型', executing: '执行任务', finalizing: '整理结果', finished: '结束' };
+const phaseText = { setup: '准备工具', model_start: '启动模型', executing: '执行任务', waiting_login: '请在任务窗口登录，验证后自动继续', finalizing: '整理结果', finished: '结束' };
 const roleText = { user: '用户', system: '系统', assistant: '模型', toolResult: '工具结果', tool: '工具结果', developer: '运行指令' };
 const numberFormat = new Intl.NumberFormat('zh-CN');
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -63,7 +64,7 @@ function group(run) {
   const status = run?.status;
   if (run?.active || ['running', 'starting', 'preparing', 'queued'].includes(status)) return 'active';
   if (['verified', 'completed', 'succeeded'].includes(status)) return 'finished';
-  if (['failed', 'error', 'timed_out', 'timeout', 'interrupted', 'aborted', 'cancelled', 'incomplete', 'login_required'].includes(status)) return 'failed';
+  if (['failed', 'error', 'timed_out', 'timeout', 'interrupted', 'aborted', 'cancelled', 'incomplete', 'login_required', 'login_timeout', 'needs_review', 'browser_failed'].includes(status)) return 'failed';
   return 'unknown';
 }
 

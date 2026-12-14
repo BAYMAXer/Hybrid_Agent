@@ -3,9 +3,33 @@
 from ._playwright_targets import get_locator, get_scope, resolve
 
 
+async def _reserve_submit(locator, timeout):
+    """Claim a normal HTML form once per task. Never transmit field contents to the service."""
+    import hashlib
+    import os
+    if not os.getenv("AGENT_S4_RUNTIME"):
+        return
+    from s4_runtime_client import request
+
+    data = await locator.evaluate("""element => {
+        const button = element.closest('button, input[type=submit], input[type=image]');
+        if (!button || !button.form || !['submit','image'].includes(button.type)) return null;
+        const form = button.form;
+        const controls = Array.from(form.elements).filter(e =>
+            !e.disabled && !['hidden','password','button','submit','image','reset'].includes(e.type));
+        return JSON.stringify([button.formAction || form.action, form.method, form.id, button.name, button.value,
+            controls.map(e => [e.name || e.id, e.type, e.value, e.checked])]);
+    }""", timeout=timeout)
+    if data is not None:
+        await request("reserve", url=hashlib.sha256(data.encode()).hexdigest())
+
+
 async def click(selector, *, page=None, frame=None, **options):
     """Click a matching element. Playwright options include button, click_count and timeout."""
-    await (await get_locator(page, selector, frame)).click(**options)
+    locator = await get_locator(page, selector, frame)
+    if not options.get("trial") and options.get("button", "left") == "left":
+        await _reserve_submit(locator, options.get("timeout", 10_000))
+    await locator.click(**options)
 
 
 async def double_click(selector, *, page=None, frame=None, **options):

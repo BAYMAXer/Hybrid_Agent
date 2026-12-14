@@ -1,4 +1,4 @@
-"""Inspect and edit the ZIP parts in OpenDocument and Office files."""
+"""Read Excel rows and inspect or edit OpenDocument and Office files."""
 
 from contextlib import contextmanager
 from copy import copy
@@ -16,6 +16,28 @@ _ODF_SUFFIXES = {".odt", ".ods", ".odp", ".odg", ".ott", ".ots", ".otp", ".otg"}
 _OOXML_SUFFIXES = {".docx", ".xlsx", ".pptx"}
 _TEXT_SUFFIXES = (".xml", ".rels", ".txt", ".json", ".svg")
 _ODF_MIMETYPE_PREFIX = b"application/vnd.oasis.opendocument."
+
+
+def excel_cell(path, sheet, header, row, *, header_row=1):
+    """Read a cell by exact sheet and unique column name, with 1-based row numbers.
+
+    Preserve text and blank columns. Formulas return their saved result, if available.
+    """
+    from openpyxl import load_workbook
+    from ._playwright_session import task_path
+
+    if not 1 <= header_row < row <= 1048576 or not header:
+        raise ValueError("Specify a nonempty header and a data row below the header.")
+    book = load_workbook(task_path(path), read_only=True, data_only=True, keep_links=False)
+    try:
+        table = book[sheet]
+        headers = next(table.iter_rows(min_row=header_row, max_row=header_row, values_only=True), ())
+        matching = [i for i, name in enumerate(headers, 1) if name == header]
+        if len(matching) != 1:
+            raise ValueError("Column name is missing or ambiguous.")
+        return table.cell(row=row, column=matching[0]).value
+    finally:
+        book.close()
 
 
 def _new_temporary_file(path):

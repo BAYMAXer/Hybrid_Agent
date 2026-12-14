@@ -31,7 +31,7 @@ async def wait_for_function(expression, arg=None, *, page=None, frame=None, time
     scope = await get_scope(page, frame)
     if not hasattr(scope, "wait_for_function"):
         raise ValueError("Use a frame ID from playwright_observe.frames().")
-    handle = await scope.wait_for_function(expression, arg, timeout=timeout)
+    handle = await scope.wait_for_function(expression, arg=arg, timeout=timeout)
     try:
         return await handle.json_value()
     finally:

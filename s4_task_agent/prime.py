@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import shutil
 from contextlib import contextmanager
 from pathlib import Path
 import subprocess
@@ -11,6 +12,8 @@ import time
 from urllib.error import URLError
 from urllib.request import urlopen
 import venv
+
+from .runtime_state import login_elapsed, read_state
 
 
 LOCAL_BASE_URL = "http://127.0.0.1:18765/v1"
@@ -128,6 +131,9 @@ def _prepare_kernel(run_dir):
         [f"sys.path.insert(0, {str(run_dir)!a})"]
         + [f"site.addsitedir({path!a})" for path in sorted(packages)]
     )
+    if os.getenv("AGENT_S4_RUNTIME"):
+        shutil.copyfile(Path(__file__).with_name("runtime_client.py"), run_dir / "s4_runtime_client.py")
+        site_setup += "; import s4_runtime_client; s4_runtime_client.install()"
     (kernel / "Lib" / "site-packages" / "s4_task.pth").write_text(site_setup + "\n", encoding="ascii")
     return kernel / "Scripts" / "python.exe"
 
@@ -169,8 +175,30 @@ async def run_prime(run_dir, args, task, system_prompt, *, browser_endpoint=None
                 stdout=trajectory, stderr=errors, creationflags=subprocess.CREATE_NO_WINDOW,
             )
             try:
-                async with asyncio.timeout(args.timeout):
-                    await process.communicate(task.encode("utf-8"))
+                state_path = os.getenv("AGENT_S4_RUNTIME_STATE")
+                started = time.monotonic()
+                async with asyncio.timeout(args.timeout) as limit:
+                    if state_path:
+                        loop = asyncio.get_running_loop()
+                        extra = int(os.getenv("AGENT_S4_LOGIN_TIMEOUT", "300"))
+
+                        def update_timeout():
+                            nonlocal timer
+                            state = read_state(Path(state_path))
+                            if state.get("failure"):
+                                limit.reschedule(loop.time())
+                                return
+                            waited = extra if state.get("waiting_since") else min(login_elapsed(state), extra)
+                            remaining = args.timeout + waited - (time.monotonic() - started)
+                            limit.reschedule(loop.time() + remaining)
+                            timer = loop.call_later(.1, update_timeout)
+
+                        timer = loop.call_soon(update_timeout)
+                    try:
+                        await process.communicate(task.encode("utf-8"))
+                    finally:
+                        if state_path:
+                            timer.cancel()
             except (TimeoutError, asyncio.CancelledError, KeyboardInterrupt):
                 if process.returncode is None:
                     try:

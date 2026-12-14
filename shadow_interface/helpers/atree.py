@@ -65,6 +65,20 @@ def _worker(query):
     hwnd = gui._foreground()
     if query == "tree":
         data = _snapshot(automation, hwnd)
+    elif query == "set_value":
+        request = json.load(sys.stdin)
+        element = automation.GetFocusedElement()
+        if (not element or hwnd != request["hwnd"] or gui._window_title(hwnd) != request["title"]
+                or element.CurrentAutomationId != request["control"] or element.CurrentIsPassword
+                or element.CurrentControlType != uia.UIA_EditControlTypeId):
+            raise RuntimeError("The expected foreground edit control is not focused.")
+        value = element.GetCurrentPattern(uia.UIA_ValuePatternId).QueryInterface(uia.IUIAutomationValuePattern)
+        if value.CurrentIsReadOnly or not element.CurrentHasKeyboardFocus or gui._foreground() != hwnd:
+            raise RuntimeError("The edit control is read-only or lost focus.")
+        value.SetValue(request["value"])
+        if value.CurrentValue != request["value"]:
+            raise RuntimeError("Value could not be verified. Inspect before retrying.")
+        data = {"verified": True, "control": request["control"]}
     else:
         element = automation.GetFocusedElement()
         if not element:
@@ -75,18 +89,28 @@ def _worker(query):
     print(json.dumps(data, ensure_ascii=False))
 
 
-def _query(query):
+def _query(query, payload=None):
     # A UI Automation provider can block while answering. Use a short-lived
     # process so the task's Python kernel can always recover from a timeout.
     command = [sys.executable, "-X", "utf8", "-m", "shadow_interface.helpers.atree", query]
     try:
         result = subprocess.run(
-            command, capture_output=True, encoding="utf-8", errors="replace",
+            command, capture_output=True, encoding="utf-8", errors="replace", input=payload,
             timeout=_QUERY_TIMEOUT, creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"stdout": "", "stderr": f"UI Automation query failed: {exc}", "returncode": 2}
     return {"stdout": result.stdout, "stderr": result.stderr, "returncode": result.returncode}
+
+
+def set_focused_value(hwnd, title, automation_id, value):
+    """Set and verify an exact foreground UIA edit control. Inspect focus and handle before calling."""
+    if not title or not automation_id or not isinstance(value, str):
+        raise ValueError("Supply the window title, automation ID and a text value.")
+    result = _query("set_value", json.dumps(dict(hwnd=hwnd, title=title, control=automation_id, value=value)))
+    if result["returncode"]:
+        raise RuntimeError(result["stderr"].strip())
+    return json.loads(result["stdout"])
 
 
 def get_accessibility_tree():

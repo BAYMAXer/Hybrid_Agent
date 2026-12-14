@@ -2,20 +2,25 @@
 
 import argparse
 import hmac
+import hashlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import secrets
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import parse_qs, unquote
 
 from dotenv import dotenv_values
 
 from .config import MODEL_PROVIDERS, configure_model_args
+from .browser_service import BrowserService
+from .runtime_state import read_state, login_elapsed
 from .evolution import Evolution
 from .evolution_eval import MAX_WORKBOOK_BYTES
 from .evolution_store import EvolutionStore
@@ -24,6 +29,7 @@ from .run_logs import RunLogs
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PROJECT = hashlib.sha256(os.fsencode(str(ROOT).casefold())).hexdigest()
 DASHBOARD = Path(__file__).resolve().parent / "dashboard"
 DASHBOARD_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -63,12 +69,12 @@ def _stop_process_tree(process):
         process.wait()
 
 
-def _run_task(args, task, request_dir, *, version_id=None, evaluation=None):
+def _run_task(args, task, request_dir, *, version_id=None, evaluation=None, runtime=None):
     task_file = request_dir / "task.txt"
     log_file = request_dir / "runner.log"
     task_file.write_text(task, encoding="utf-8")
     command = [
-        sys.executable, "-m", "s4_task_agent", "--task-file", str(task_file),
+        sys.executable, "-m", "s4_task_agent.worker", "--task-file", str(task_file),
         "--run-root", str(request_dir),
     ]
     for option in RUN_OPTIONS:
@@ -93,17 +99,30 @@ def _run_task(args, task, request_dir, *, version_id=None, evaluation=None):
 
     artifacts = {"runner_log": str(log_file)}
     response = {"run_dir": str(request_dir), "artifacts": artifacts}
+    env = os.environ.copy()
+    env.pop("AGENT_S4_RUNTIME", None)
+    env.pop("AGENT_S4_RUNTIME_STATE", None)
+    env["AGENT_S4_TASK_ID"] = request_dir.name
+    if runtime and evaluation is None:
+        env["AGENT_S4_RUNTIME"] = runtime
+        env["AGENT_S4_RUNTIME_STATE"] = str(request_dir / "browser-state.json")
+        env["AGENT_S4_LOGIN_TIMEOUT"] = str(getattr(args, "login_timeout", 300))
+    started = time.monotonic()
     with log_file.open("wb") as log:
         with subprocess.Popen(
-            command, cwd=ROOT, stdin=subprocess.DEVNULL,
+            command, cwd=ROOT, stdin=subprocess.DEVNULL, env=env,
             stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
         ) as process:
-            try:
-                process.wait(timeout=args.timeout + EXTRA_RUN_SECONDS)
-            except subprocess.TimeoutExpired:
-                _stop_process_tree(process)
-                response["error"] = "Task runner exceeded its wall-clock deadline."
-                return HTTPStatus.GATEWAY_TIMEOUT, response
+            while process.poll() is None:
+                wait = login_elapsed(read_state(request_dir / "browser-state.json")) if runtime else 0
+                if time.monotonic() - started > args.timeout + EXTRA_RUN_SECONDS + min(wait, getattr(args, "login_timeout", 300)):
+                    _stop_process_tree(process)
+                    response["error"] = "Task runner exceeded its wall-clock deadline."
+                    return HTTPStatus.GATEWAY_TIMEOUT, response
+                try:
+                    process.wait(timeout=.25)
+                except subprocess.TimeoutExpired:
+                    continue
 
     run_dir = next(request_dir.glob("s4-*"), request_dir).resolve()
     if not run_dir.is_relative_to(request_dir):
@@ -138,6 +157,8 @@ def _run_task(args, task, request_dir, *, version_id=None, evaluation=None):
 
 def _handler(args, token):
     task_lock = threading.Lock()
+    stopping = threading.Event()
+    browsers = BrowserService(args)
     active_request = None
     logs = RunLogs(args.run_root, lambda: active_request)
     store = EvolutionStore(getattr(args, "evolution_root", EVOLUTION_ROOT), ROOT / "shadow_interface")
@@ -157,6 +178,7 @@ def _handler(args, token):
     evolution = Evolution(store, args, logs, task_lock, invoke_evaluation, ROOT / ".runtime")
 
     class Handler(BaseHTTPRequestHandler):
+        runtime = browsers
         def setup(self):
             self.request.settimeout(15)
             super().setup()
@@ -207,7 +229,13 @@ def _handler(args, token):
             if not self._local_request():
                 return
             if self.path == "/health":
-                self._json(HTTPStatus.OK, {"status": "ok", "busy": task_lock.locked()})
+                current = active_request
+                state = read_state(current / "browser-state.json") if current else {}
+                self._json(HTTPStatus.OK, {"status": "ok", "busy": task_lock.locked(),
+                                           "service": "s4-hybrid", "project": PROJECT,
+                                           "managed_token": getattr(args, "managed_token", False),
+                                           "accepting": not args.logs_only and not stopping.is_set(),
+                                           "waiting_login": bool(state.get("waiting_since"))})
                 return
             path, _, query_string = self.path.partition("?")
             page = DASHBOARD_FILES.get(path)
@@ -342,12 +370,22 @@ def _handler(args, token):
             if not self._local_request():
                 return
             is_evolution = self.path.startswith(EVOLUTION_API + "/")
+            if self.path == "/shutdown" and token and getattr(args, "managed", False):
+                if not self._authorized():
+                    return
+                if not task_lock.acquire(blocking=False):
+                    self._json(HTTPStatus.CONFLICT, {"error": "Wait for the current task to finish."})
+                    return
+                stopping.set()
+                self._json(HTTPStatus.OK, {"status": "stopping"})
+                self.server.shutdown()
+                return
             if self.path != "/tasks" and not is_evolution:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "Unknown endpoint."})
                 return
             if not self._authorized():
                 return
-            if args.logs_only:
+            if args.logs_only or stopping.is_set():
                 self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "This server is displaying logs only."})
                 return
             if is_evolution:
@@ -374,9 +412,20 @@ def _handler(args, token):
                 if len(body) != length:
                     raise ValueError
                 request = json.loads(body.decode("utf-8"))
-                if not isinstance(request, dict) or set(request) != {"task"}:
+                if not isinstance(request, dict) or "task" not in request or set(request) - {"task", "interface_version", "require"}:
                     raise ValueError
                 task = request["task"]
+                version_id = request.get("interface_version")
+                if version_id is not None and (not isinstance(version_id, str) or not version_id.strip()):
+                    raise ValueError
+                required = request.get("require", {})
+                if not isinstance(required, dict):
+                    raise ValueError
+                for name, value in required.items():
+                    if name not in (*RUN_OPTIONS, "profile_dir", "login_host", "login_timeout", "run_root",
+                                    "evolution_root", "touch") or str(getattr(args, name, None)) != str(value):
+                        self._json(HTTPStatus.CONFLICT, {"error": f"Service setting differs: {name}. Restart with matching options."})
+                        return
                 if not isinstance(task, str) or not task.strip():
                     raise ValueError
                 task.encode("utf-8")  # Reject JSON escapes for invalid Unicode surrogates.
@@ -390,10 +439,14 @@ def _handler(args, token):
             response = {"error": "Could not start the local task runner."}
             try:
                 active_request = Path(tempfile.mkdtemp(prefix="api-", dir=args.run_root))
-                version_id = store.active()["id"] if store.initialized else None
-                status, response = _run_task(args, task, active_request, version_id=version_id)
-            except OSError:
-                pass
+                if version_id is None:
+                    version_id = store.active()["id"] if store.initialized else None
+                with browsers.task(active_request) as runtime:
+                    status, response = _run_task(args, task, active_request, version_id=version_id, runtime=runtime)
+                response["task_id"] = active_request.name
+            except (OSError, RuntimeError, TimeoutError) as exc:
+                status = HTTPStatus.INTERNAL_SERVER_ERROR
+                response = {"error": str(exc)}
             finally:
                 if active_request is not None and status >= HTTPStatus.BAD_REQUEST:
                     outcome = {"status": "timed_out" if status == HTTPStatus.GATEWAY_TIMEOUT else "failed",
@@ -413,21 +466,25 @@ class _Server(ThreadingHTTPServer):
     # Wait for accepted tasks to finish writing artifacts on a normal shutdown.
     daemon_threads = False
 
+    def server_close(self):
+        super().server_close()
+        self.RequestHandlerClass.runtime.close()
 
-def main():
-    parser = argparse.ArgumentParser(prog="python -m s4_task_agent.api", description=__doc__)
+
+def add_settings(parser):
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--run-root", type=Path, default=ROOT / "runs")
     parser.add_argument("--evolution-root", type=Path, default=EVOLUTION_ROOT)
-    parser.add_argument("--mode", choices=("browser", "desktop"), default="browser")
+    parser.add_argument("--mode", choices=("browser", "desktop"), help="Deprecated. Ordinary tasks use all available tools.")
+    parser.add_argument("--profile-dir", type=Path, help="Dedicated task Chrome profile.")
+    parser.add_argument("--login-timeout", type=int, default=300, help="Manual sign-in budget in seconds.")
     parser.add_argument("--headed", action="store_true", help="Show browser windows for tasks.")
     parser.add_argument("--touch", action="store_true", help="Enable browser touch input.")
     parser.add_argument("--browser-profile", action="store_true", help="Reuse the dedicated local browser profile.")
     parser.add_argument("--browser-channel", choices=("chromium", "chrome", "msedge"),
                         help="Use the Chromium channel used during manual sign-in.")
     parser.add_argument("--login-host", action="append", default=[], metavar="HOST",
-                        help="Also stop browser tasks at this exact sign-in hostname. Repeat as needed.")
-    parser.add_argument("--logs-only", action="store_true", help="View logs without configuring a model or accepting tasks.")
+                        help="Pause at this exact sign-in hostname. Repeat for multiple hosts.")
     parser.add_argument("--token-env", help="Environment variable holding the local API bearer token.")
     parser.add_argument("--provider", choices=MODEL_PROVIDERS)
     parser.add_argument("--base-url")
@@ -438,10 +495,17 @@ def main():
     parser.add_argument("--max-output-tokens", type=int)
     parser.add_argument("--thinking", choices=("off", "low", "medium", "high", "xhigh", "max"))
     parser.add_argument("--timeout", type=int, default=360, help="Prime turn timeout in seconds.")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="python -m s4_task_agent.api", description=__doc__)
+    add_settings(parser)
+    parser.add_argument("--logs-only", action="store_true", help="View logs without configuring a model or accepting tasks.")
+    parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.error("Run this server in an interactive Windows session.")
-    if not 0 <= args.port <= 65535 or args.timeout <= 0:
+    if not 0 <= args.port <= 65535 or min(args.timeout, args.login_timeout) <= 0:
         parser.error("Use a port in 0–65535 and a positive timeout.")
     if not args.logs_only:
         model_env = {**dotenv_values(ROOT / ".env", interpolate=False), **os.environ}
@@ -450,18 +514,31 @@ def main():
     token = os.getenv(args.token_env) if args.token_env else None
     if args.token_env and not token:
         parser.error(f"Set {args.token_env} to the local API bearer token.")
+    args.managed_token = args.managed and not token
+    if args.managed_token:
+        token = secrets.token_hex(32)
     args.run_root = args.run_root.resolve()
+    args.evolution_root = args.evolution_root.resolve()
+    if args.profile_dir:
+        args.profile_dir = args.profile_dir.resolve()
     args.run_root.mkdir(parents=True, exist_ok=True)
     if args.prime:
         args.prime = args.prime.resolve()
 
     with _Server(("127.0.0.1", args.port), _handler(args, token)) as server:
+        key_path = ROOT / ".runtime" / f"service-{server.server_port}.token"
+        if args.managed_token:
+            key_path.parent.mkdir(exist_ok=True)
+            key_path.write_text(token, encoding="ascii")
         print(f"S4 Task Agent API listening on http://127.0.0.1:{server.server_port}", flush=True)
         print(f"Log viewer: http://127.0.0.1:{server.server_port}/logs", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            if args.managed_token:
+                key_path.unlink(missing_ok=True)
     return 0
 
 

@@ -44,6 +44,15 @@ _loop = None
 
 
 async def session():
+    """Acquire on demand in ordinary tasks. Evaluations already own their endpoint."""
+    if os.getenv("AGENT_S4_RUNTIME"):
+        import sys
+        from s4_runtime_client import connect
+        return await connect(sys.modules[__name__], _endpoint_session)
+    return await _endpoint_session()
+
+
+async def _endpoint_session():
     global _session, _lock, _loop
     loop = asyncio.get_running_loop()
     if loop is not _loop:
